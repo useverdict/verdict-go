@@ -1,0 +1,127 @@
+package pg
+
+import (
+	"fmt"
+	"strings"
+
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/values"
+)
+
+// proofDomain restricts witness construction to the ancestors of one requested
+// resource. The domain itself contains typed nodes only, so distinct evidence
+// paths cannot enlarge its recursive state.
+type proofDomain struct {
+	walk     engine.GrantWalk
+	nodes    string
+	admitted string
+	actor    string
+}
+
+type mappedProofGraph struct {
+	walk                    engine.GrantWalk
+	actor, node             values.GroundTerm
+	action, requestedAction values.GroundTerm
+	nodePosition            int
+	wrapper                 *engine.Definition
+}
+
+func (r *renderer) describeProofDomain(definitions []*engine.Definition, root engine.Relation) (mappedProofGraph, bool) {
+	if !r.proof || r.request.Fragment || len(r.request.Context) != 0 || len(r.request.Candidates) != 0 {
+		return mappedProofGraph{}, false
+	}
+	path, nodePosition := root, 1
+	var action values.GroundTerm
+	var wrapper *engine.Definition
+	if root.Arity == 3 {
+		var ruleFound bool
+		for _, definition := range definitions {
+			if definition.Relation == root {
+				path, action, ruleFound = forwardedWalkAction(definition)
+				wrapper = definition
+				break
+			}
+		}
+		if !ruleFound {
+			return mappedProofGraph{}, false
+		}
+		nodePosition = 2
+	} else if root.Arity != 2 {
+		return mappedProofGraph{}, false
+	}
+	actor, actorBound := r.request.Query.Terms[0].(values.GroundTerm)
+	node, nodeBound := r.request.Query.Terms[nodePosition].(values.GroundTerm)
+	if !actorBound || !nodeBound {
+		return mappedProofGraph{}, false
+	}
+	walk, eligible := r.plan.MappedTextReachability(path, actor, node)
+	if !eligible {
+		return mappedProofGraph{}, false
+	}
+	for _, grant := range walk.Grants {
+		if grant.Predicate == walk.Edges.Predicate {
+			return mappedProofGraph{}, false
+		}
+	}
+	var requestedAction values.GroundTerm
+	if root.Arity == 3 {
+		var bound bool
+		requestedAction, bound = r.request.Query.Terms[1].(values.GroundTerm)
+		if !bound || requestedAction.Tag() != action.Tag() {
+			return mappedProofGraph{}, false
+		}
+	}
+	return mappedProofGraph{walk, actor, node, action, requestedAction, nodePosition, wrapper}, true
+}
+
+func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root engine.Relation, reserved map[string]bool) []string {
+	graph, ok := r.describeProofDomain(definitions, root)
+	if !ok {
+		return nil
+	}
+	walk, actor, node := graph.walk, graph.actor, graph.node
+	nodePosition := graph.nodePosition
+	r.groundBinds = make(map[int]termSQL)
+	domain := proofDomain{
+		walk:     walk,
+		nodes:    allocateName(reserved, "verdict_proof_nodes"),
+		admitted: allocateName(reserved, "verdict_proof_admitted"),
+		actor:    r.queryGround(0, actor).value,
+	}
+	r.proofDomain = &domain
+	start := r.queryGround(nodePosition, node).value
+	filter := ""
+	if root.Arity == 3 {
+		requested := r.queryGround(1, graph.requestedAction).value
+		filter = ` WHERE ` + requested + ` COLLATE "C" = ` + r.parameter(graph.action.Text(), "program")
+	}
+	edge := walk.Edges
+	walkSQL := fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT e.%s COLLATE "C" FROM %s AS w JOIN %s AS e ON e.%s COLLATE "C" = w.node WHERE e.%s IS NOT NULL)`,
+		domain.nodes, start, filter, Quote(edge.Columns[1].Name), domain.nodes, RelationName(edge.Schema, edge.Table), Quote(edge.Columns[0].Name), Quote(edge.Columns[1].Name))
+	grants := make([]string, 0, len(walk.Grants))
+	for _, grant := range walk.Grants {
+		grants = append(grants, fmt.Sprintf(`EXISTS (SELECT 1 FROM %s AS g WHERE g.%s COLLATE "C" = %s AND g.%s COLLATE "C" = w.node)`,
+			RelationName(grant.Schema, grant.Table), Quote(grant.Columns[0].Name), domain.actor, Quote(grant.Columns[1].Name)))
+	}
+	return []string{walkSQL, fmt.Sprintf("%s AS (SELECT 1 FROM %s AS w WHERE %s LIMIT 1)", domain.admitted, domain.nodes, strings.Join(grants, " OR "))}
+}
+
+// sourceTests preserves the original evidence rows while excluding tuples that
+// cannot support the admitted root. It is used only for the verified walk's
+// stored edges and grants.
+func (d *proofDomain) sourceTests(source language.Source) []string {
+	inDomain := func(column language.Column) string {
+		return fmt.Sprintf(`%s COLLATE "C" IN (SELECT node FROM %s)`, Quote(column.Name), d.nodes)
+	}
+	admitted := "EXISTS (SELECT 1 FROM " + d.admitted + ")"
+	if source.Predicate == d.walk.Edges.Predicate && len(source.Columns) == 2 {
+		return []string{admitted, inDomain(source.Columns[0]), inDomain(source.Columns[1])}
+	}
+	for _, grant := range d.walk.Grants {
+		if source.Predicate == grant.Predicate && len(source.Columns) == 2 {
+			return []string{admitted, Quote(source.Columns[0].Name) + ` COLLATE "C" = ` + d.actor, inDomain(source.Columns[1])}
+		}
+	}
+	return nil
+}

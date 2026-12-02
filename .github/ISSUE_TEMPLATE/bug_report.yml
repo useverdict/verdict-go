@@ -1,0 +1,27 @@
+name: Bug report
+description: Report incorrect policy compilation, SQL generation, or PostgreSQL adapter behavior
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Check existing issues first and omit any database credentials or production data.
+  - type: input
+    id: versions
+    attributes:
+      label: Module and runtime versions
+      placeholder: "useverdict.dev/go/verdict v0.1.0, Go 1.25, pgx v5.7.6, PostgreSQL 18"
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Reproduction
+      description: Include the minimal .vd policy, table mapping or catalog, failing Go call, and expected vs actual behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error output
+      render: text

@@ -1,0 +1,29 @@
+@database("postgres")
+
+@table("documents", id: "text", workspace_id: "text")
+declare in_workspace(Document, Workspace);
+
+@table("workspace_members", user_id: "text", workspace_id: "text")
+declare member(User, Workspace);
+
+@table("document_shares", document_id: "text", user_id: "text")
+declare shared_with(Document, User);
+
+allow(user: User, "read", doc: Document) if
+  in_workspace(doc, ws) and
+  member(user, ws);
+
+allow(user: User, "read", doc: Document) if
+  shared_with(doc, user);
+
+test "membership and direct sharing" {
+  in_workspace(Document:handbook, Workspace:acme);
+  in_workspace(Document:roadmap, Workspace:acme);
+  member(User:alice, Workspace:acme);
+  shared_with(Document:handbook, User:bob);
+
+  assert allow(User:alice, "read", Document:roadmap);
+  assert allow(User:bob, "read", Document:handbook);
+  assert not allow(User:bob, "read", Document:roadmap);
+  assert not allow(User:carol, "read", Document:handbook);
+}

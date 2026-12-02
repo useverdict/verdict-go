@@ -1,0 +1,153 @@
+package pg
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/values"
+)
+
+// Compiler owns reusable statement templates for one immutable plan.
+type Compiler struct {
+	plan                       *engine.Plan
+	templates                  *engine.Cache[template]
+	maxParameters, maxSQLBytes int
+}
+
+type template struct {
+	statement Statement
+	slots     []slot
+}
+
+type slot struct {
+	origin   string
+	index    int
+	position int
+	key      string
+	static   any
+}
+
+// NewCompiler assembles PostgreSQL preparation with program-scoped cache limits.
+func NewCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes int) *Compiler {
+	return &Compiler{plan: plan, templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
+}
+
+// Prepare reuses SQL templates without retaining request values.
+func (c *Compiler) Prepare(request Request) (Statement, error) {
+	key := shape(request)
+	if action, ok := c.plan.BoundAction(request.Query); ok && request.Mode != Proof {
+		key += c.plan.ActionClass(action)
+	}
+	if cached, ok := c.templates.Get(key); ok {
+		return cached.bind(request)
+	}
+	statement, err := render(c.plan, request, c.maxParameters, c.maxSQLBytes)
+	if err != nil {
+		return Statement{}, err
+	}
+	cached := template{
+		statement: Statement{SQL: statement.SQL, Origins: statement.Origins, Bindings: statement.Bindings, ComparisonValidation: statement.ComparisonValidation, StaticFalse: statement.StaticFalse, NativeProjection: statement.NativeProjection, ProofPath: statement.ProofPath},
+		slots:     make([]slot, len(statement.Origins)),
+	}
+	for i, origin := range statement.Origins {
+		cached.slots[i] = parameterSlot(origin, statement.Parameters[i])
+	}
+	c.templates.Put(key, cached, len(statement.SQL)+len(cached.slots)*64)
+	return statement, nil
+}
+
+// VerifyFragment checks the caller's highest bind index and final SQL length.
+func (c *Compiler) VerifyFragment(sql string, start, parameters int) error {
+	if parameters != 0 && start+parameters-1 > c.maxParameters {
+		return engine.Invalid("parameter-limit-exceeded", "SQL fragment exceeds PostgreSQL bind index %d", c.maxParameters)
+	}
+	if len(sql) > c.maxSQLBytes {
+		return engine.Invalid("sql-length-limit-exceeded", "SQL fragment exceeds %d bytes", c.maxSQLBytes)
+	}
+	return nil
+}
+
+func (t template) bind(request Request) (Statement, error) {
+	result := t.statement
+	result.Parameters = make([]any, len(t.slots))
+	for i, slot := range t.slots {
+		var term values.GroundTerm
+		switch slot.origin {
+		case "query":
+			term = request.Query.Terms[slot.index].(values.GroundTerm)
+		case "context":
+			term = request.Context[slot.index].Terms[slot.position]
+		case "candidate":
+			term = request.Candidates[slot.index]
+		case "runtime":
+			term = request.Runtime[slot.key]
+		default:
+			result.Parameters[i] = slot.static
+			continue
+		}
+		if err := term.Validate(); err != nil {
+			return Statement{}, engine.Invalid("invalid-term", "%v", err)
+		}
+		result.Parameters[i] = term.Text()
+	}
+	return result, nil
+}
+
+func parameterSlot(origin string, value any) slot {
+	kind, arg, _ := strings.Cut(origin, ":")
+	switch kind {
+	case "query", "candidate":
+		index, _ := strconv.Atoi(arg)
+		return slot{origin: kind, index: index}
+	case "context":
+		fact, term, _ := strings.Cut(arg, ":")
+		index, _ := strconv.Atoi(fact)
+		position, _ := strconv.Atoi(term)
+		return slot{origin: kind, index: index, position: position}
+	case "runtime":
+		return slot{origin: kind, key: arg}
+	default:
+		return slot{origin: kind, static: value}
+	}
+}
+
+func shape(request Request) string {
+	var key strings.Builder
+	fmt.Fprintf(&key, "%d/%t/%d/%d/%t/%q", request.Mode, request.Distinct, request.Limit, request.Start, request.Fragment, request.Query.Name)
+	if request.Outer != nil {
+		fmt.Fprintf(&key, "/outer:%q:%d:%q:%q", request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
+	}
+	if projection := request.Projection; projection != nil {
+		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
+	}
+	for _, term := range request.Query.Terms {
+		switch term := term.(type) {
+		case values.GroundTerm:
+			fmt.Fprintf(&key, "/g%q", term.Tag())
+		case values.Variable:
+			fmt.Fprintf(&key, "/v%q:%q", term.Name, term.Type)
+		case values.Runtime:
+			fmt.Fprintf(&key, "/r%q", term)
+		default:
+			key.WriteString("/invalid")
+		}
+	}
+	for _, fact := range request.Context {
+		fmt.Fprintf(&key, "/f%q", fact.Name)
+		for _, term := range fact.Terms {
+			fmt.Fprintf(&key, ":%q", term.Tag())
+		}
+	}
+	for _, term := range request.Candidates {
+		fmt.Fprintf(&key, "/c%q", term.Tag())
+	}
+	// The SQL embeds each runtime term's type but binds its value at execution.
+	for _, name := range slices.Sorted(maps.Keys(request.Runtime)) {
+		fmt.Fprintf(&key, "/b%q:%q", name, request.Runtime[name].Tag())
+	}
+	return key.String()
+}

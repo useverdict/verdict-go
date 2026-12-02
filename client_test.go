@@ -1,0 +1,208 @@
+package verdict_test
+
+import (
+	"context"
+	"errors"
+	"math"
+	"strconv"
+	"testing"
+
+	"useverdict.dev/go/verdict"
+	"useverdict.dev/go/verdict/postgres"
+)
+
+func TestConcurrentTemplateBindsCurrentInt64(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: echoAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(verdict.Config{
+		Backend: backend,
+		Program: `@database("postgres")
+			@context declare number(value: int);
+			projected(value) if number(value);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, value := range []int64{math.MinInt64, 0, math.MaxInt64} {
+		t.Run(strconv.FormatInt(value, 10), func(t *testing.T) {
+			t.Parallel()
+			want := verdict.Int(value)
+			facts := verdict.WithContextFacts([]verdict.Fact{{Name: "number", Terms: []verdict.GroundTerm{want}}})
+			for range 32 {
+				result, err := client.Query(t.Context(), verdict.Query{Name: "projected", Terms: []verdict.Term{verdict.Var("value")}}, facts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(result.Bindings) != 1 || result.Bindings[0]["value"] != want {
+					t.Fatalf("cached template bound wrong request value: %+v", result)
+				}
+			}
+		})
+	}
+}
+
+func TestFilterFallbackAndDenialErrors(t *testing.T) {
+	adapter := rejectAdapter{}
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: adapter})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{
+		Backend: backend,
+		Program: `@database("postgres")
+			@table("grants", actor_id: "text", resource_id: "text")
+			declare grant(actor: User, resource: Document);
+			allow(actor, "read", resource) if grant(actor, resource);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, resource := verdict.Identity("User", "alice"), verdict.Identity("Document", "a")
+	_, err = verdict.Filter(t.Context(), client, actor, "read", []verdict.GroundTerm{resource})
+	if !errors.Is(err, rejected) {
+		t.Fatalf("filter must propagate adapter failures, got %v", err)
+	}
+	if err := client.Enforce(t.Context(), actor, "read", resource); !errors.Is(err, rejected) {
+		t.Fatalf("enforce must propagate adapter failures, got %v", err)
+	}
+	_, err = verdict.Filter(t.Context(), client, actor, "read", []verdict.GroundTerm{},
+		verdict.WithFilterOptions[verdict.GroundTerm](verdict.WithContextFacts([]verdict.Fact{{Name: "authorize"}})))
+	var invalid *verdict.EngineError
+	if !errors.As(err, &invalid) || invalid.Code != "reserved-predicate" {
+		t.Fatalf("empty filter must reject reserved context facts, got %v", err)
+	}
+}
+
+type echoAdapter struct{}
+
+func (echoAdapter) Query(_ context.Context, _ string, args ...any) (verdict.Rows, error) {
+	if len(args) != 1 {
+		return nil, errors.New("expected exactly one bound context parameter")
+	}
+	return &echoRows{value: args[0].(string)}, nil
+}
+
+type echoRows struct {
+	value string
+	done  bool
+}
+
+func (r *echoRows) Next() bool {
+	next := !r.done
+	r.done = true
+	return next
+}
+func (r *echoRows) Columns() ([]string, error) { return []string{"t0_tag", "t0_value"}, nil }
+func (r *echoRows) Scan(dest ...any) error {
+	*dest[0].(*string), *dest[1].(*string) = "integer", r.value
+	return nil
+}
+func (r *echoRows) Err() error   { return nil }
+func (r *echoRows) Close() error { return nil }
+
+var rejected = errors.New("adapter rejected query")
+
+type rejectAdapter struct{}
+
+func (rejectAdapter) Query(context.Context, string, ...any) (verdict.Rows, error) {
+	return nil, rejected
+}
+
+func TestUnresolvedSourcesFailPolicyConstruction(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: rejectAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, declaration := range []string{"", "declare suspended(actor: User);"} {
+		t.Run("suspended "+declaration, func(t *testing.T) {
+			_, err := verdict.NewAuthorizationClient(verdict.Config{
+				Backend: backend,
+				Program: `@database("postgres")
+					@table("grants", actor_id: "text", resource_id: "text")
+					declare grant(actor: User, resource: Document);` + declaration + `
+					allow(actor, "read", resource) if grant(actor, resource) and not suspended(actor);`,
+			})
+			if err == nil {
+				t.Fatal("policy with no suspension source compiled")
+			}
+		})
+	}
+}
+
+func TestContextSupportsWildcardAndExactLiteral(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: rejectAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(verdict.Config{
+		Backend: backend, Program: `@database("postgres")
+			@context declare input(actor, flag: primitive, limit: 9223372036854775807);
+			matched() if input(actor, flag, limit);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := verdict.Query{Name: "matched"}
+	actor := verdict.Identity("User", "alice")
+	leaf := []verdict.GroundTerm{actor, verdict.Bool(false), verdict.Int(math.MaxInt64)}
+	_, err = client.Check(t.Context(), request, verdict.WithContextFacts([]verdict.Fact{{Name: "input", Terms: leaf}}))
+	if !errors.Is(err, rejected) {
+		t.Fatalf("valid wildcard context did not reach execution: %v", err)
+	}
+	for _, invalid := range [][]verdict.GroundTerm{
+		{actor, actor, verdict.Int(math.MaxInt64)},
+		{actor, verdict.Bool(false), verdict.Int(math.MaxInt64 - 1)},
+	} {
+		_, err = client.Check(t.Context(), request, verdict.WithContextFacts([]verdict.Fact{{Name: "input", Terms: invalid}}))
+		var mismatch *verdict.EngineError
+		if !errors.As(err, &mismatch) || mismatch.Code != "invalid-context-fact" {
+			t.Fatalf("invalid context accepted: %v", err)
+		}
+	}
+}
+
+func TestFragmentsRejectDynamicComparisonAndFinalBindOverflow(t *testing.T) {
+	actor := verdict.Identity("User", "alice")
+	client, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{
+		Authorization: true,
+		Program: `@database("postgres")
+			@table("grants", id: "text") declare visible(resource: Document);
+			@context declare signal(value);
+			allow(User:alice, "read", resource) if visible(resource) and signal(value) and value > 0;`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
+		ContextFacts: []verdict.Fact{{Name: "signal", Terms: []verdict.GroundTerm{actor}}},
+	})
+	var classified *verdict.EngineError
+	if !errors.As(err, &classified) || classified.Code != "unsupported-subquery-comparison" {
+		t.Fatalf("dynamic ordering was not rejected: %v", err)
+	}
+
+	client, err = verdict.NewSQLCompiler(verdict.SQLCompilerConfig{
+		Authorization:  true,
+		RuntimeOptions: &verdict.RuntimeOptions{MaxParameters: 4},
+		Program: `@database("postgres")
+			@table("grants", id: "text") declare visible(resource: Document);
+			allow(User:alice, "read", resource) if visible(resource);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	column, err := verdict.Column("documents.élève$1", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	if err != nil || fragment.PhysicalType != "text" {
+		t.Fatalf("unique output qualifier was not inferred: %v, %v", fragment.PhysicalType, err)
+	}
+	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{StartParameter: 4})
+	if !errors.As(err, &classified) || classified.Code != "parameter-limit-exceeded" {
+		t.Fatalf("final shifted bind limit enforced incorrectly: %v", err)
+	}
+}
