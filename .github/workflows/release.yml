@@ -81,7 +81,7 @@ jobs:
         run: go mod tidy -diff
       - name: Run tests
         run: CGO_ENABLED=1 go test -race ./...
-      - name: Create GitHub Release
+      - name: Create draft GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
@@ -89,7 +89,7 @@ jobs:
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} already exists."
           else
-            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --generate-notes
+            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --draft --generate-notes
           fi
       - name: Warm Go module proxy
         env:
