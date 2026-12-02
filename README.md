@@ -146,22 +146,24 @@ See [`examples/document-sharing/`](examples/document-sharing/) for a complete ru
 
 ## Authoring and testing policies locally
 
-The [`@useverdict/cli`](https://github.com/useverdict/verdict) package provides policy validation, formatting, an editor language server, and an in-memory runner for inline `test` blocks. It is optional and used only during authoring or CI (requires Node.js 24 or later):
+The [Verdict CLI](https://github.com/useverdict/verdict/tree/main/packages/cli#readme) provides policy validation, formatting, an editor language server, and a test runner for inline `test` blocks. It is optional and used only during authoring or CI:
 
 ```sh
-npm install -g @useverdict/cli
+# Homebrew
+brew install useverdict/tap/verdict
+
+# Shell installer (installs to ~/.local/bin by default)
+curl -fsSL https://useverdict.dev/install.sh | sh
 ```
 
-Or run commands on demand with `npx @useverdict/cli <command>`:
+See the [CLI documentation](https://github.com/useverdict/verdict/tree/main/packages/cli#readme) for supported platforms and additional installation options.
 
 ```sh
 verdict validate policy.vd         # static diagnostics and type checks
-verdict test policy.vd             # run inline test { ... } blocks in memory
+verdict test policy.vd             # run inline test { ... } blocks
 verdict fmt policy.vd              # format .vd files
 verdict lsp                        # start the Language Server Protocol server for editors
 ```
-
-If you share a generated JSON table catalog across services (`verdict generate catalog policy.vd --output verdict.catalog.json`), pass its bytes to `verdictpgx.Config{SourcesJSON: catalogBytes, Pool: pool}` or `postgres.Config{SourcesJSON: catalogBytes, Adapter: adapter}`.
 
 ## General logic programs
 
