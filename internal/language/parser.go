@@ -54,7 +54,7 @@ func ParseAtom(text string) (values.Atom, error) {
 		return values.Atom{}, err
 	}
 	p := parser{tokens: tokens}
-	atom := p.atom()
+	atom := p.atom(true)
 	p.take(";")
 	if p.peek() != "" {
 		p.fail("unexpected token %q", p.peek())
@@ -156,7 +156,7 @@ func (p *parser) declarationTerm() SignatureTerm {
 	colon := p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == ":"
 	identity := unicode.IsUpper(r)
 	if strings.HasPrefix(text, `"`) || numeric(text) || text == "true" || text == "false" || identity && colon {
-		if term, ok := p.term().(values.GroundTerm); ok {
+		if term, ok := p.term(false).(values.GroundTerm); ok {
 			return SignatureTerm{Tag: term.Tag(), Literal: &term}
 		}
 		p.fail("expected a declaration literal")
@@ -186,7 +186,7 @@ func (p *parser) rule(program *Program) {
 		p.name()
 		p.require(":")
 	}
-	head := p.atom()
+	head := p.atom(false)
 	if !p.take("if") {
 		fact := values.Fact{Name: head.Name}
 		for _, term := range head.Terms {
@@ -247,16 +247,16 @@ func (p *parser) disjunction() [][]Goal {
 func (p *parser) goal() Goal {
 	negated := p.take("not")
 	if p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == "(" {
-		return Goal{Atom: p.atom(), Negated: negated}
+		return Goal{Atom: p.atom(true), Negated: negated}
 	}
-	left := p.term()
+	left := p.term(false)
 	op := p.next()
 	switch op {
 	case "=", "==", "!=", "<", "<=", ">", ">=":
 	default:
 		p.fail("expected comparison, got %q", op)
 	}
-	right := p.term()
+	right := p.term(false)
 	for _, operand := range []values.Term{left, right} {
 		if variable, ok := operand.(values.Variable); ok && variable.Type != "" {
 			p.fail("qualified variables are only supported in predicate arguments")
@@ -265,12 +265,12 @@ func (p *parser) goal() Goal {
 	return Goal{Negated: negated, Comparison: op, Left: left, Right: right}
 }
 
-func (p *parser) atom() values.Atom {
+func (p *parser) atom(allowWildcard bool) values.Atom {
 	atom := values.Atom{Name: p.name()}
 	p.require("(")
 	if p.peek() != ")" {
 		for {
-			atom.Terms = append(atom.Terms, p.term())
+			atom.Terms = append(atom.Terms, p.term(allowWildcard))
 			if !p.take(",") {
 				break
 			}
@@ -280,7 +280,7 @@ func (p *parser) atom() values.Atom {
 	return atom
 }
 
-func (p *parser) term() values.Term {
+func (p *parser) term(allowWildcard bool) values.Term {
 	text := p.next()
 	switch {
 	case strings.HasPrefix(text, `"`):
@@ -297,6 +297,11 @@ func (p *parser) term() values.Term {
 		return values.Int(n)
 	case text == "":
 		p.fail("expected term")
+	case text == "_":
+		if !allowWildcard || p.peek() == ":" || p.peek() == "." {
+			p.fail("wildcards require an unqualified predicate argument in a rule body or query")
+		}
+		return values.Variable{Name: fmt.Sprintf("#%d", p.index)}
 	case p.take(":"):
 		r, _ := utf8.DecodeRuneInString(text)
 		if !unicode.IsUpper(r) {
@@ -322,9 +327,6 @@ func (p *parser) term() values.Term {
 		}}})
 		return value
 	default:
-		if text == "_" {
-			return values.Variable{Name: fmt.Sprintf("#%d", p.index)}
-		}
 		return values.Variable{Name: text}
 	}
 	return values.GroundTerm{}

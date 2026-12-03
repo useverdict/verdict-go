@@ -51,3 +51,17 @@ func TestProfileHeader(t *testing.T) {
 		}
 	}
 }
+
+func TestPolicyWildcardPositions(t *testing.T) {
+	for _, rule := range []string{
+		"allowed(_) if blocked(1);",
+		"allowed(x) if blocked(x) and x = _;",
+		"allowed(x) if blocked(x, _: Environment);",
+	} {
+		t.Run(rule, func(t *testing.T) {
+			if _, err := Parse("@database(\"postgres\")\n" + rule); err == nil {
+				t.Fatal("expected a policy wildcard position error")
+			}
+		})
+	}
+}
