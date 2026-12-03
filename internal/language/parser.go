@@ -31,13 +31,11 @@ func Parse(text string) (Program, error) {
 	}
 	p := parser{tokens: tokens}
 	var program Program
-	p.require("@database")
-	p.require("(")
-	p.require(`"postgres"`)
-	p.require(")")
-	p.take(";")
+	p.header(&program)
 	for p.peek() != "" && p.err == nil {
 		switch p.peek() {
+		case "@profile", "@database":
+			p.fail("%s must appear once before declarations", p.peek())
 		case "@table", "@context", "declare":
 			p.declaration(&program)
 		case "test":
@@ -62,6 +60,37 @@ func ParseAtom(text string) (values.Atom, error) {
 		p.fail("unexpected token %q", p.peek())
 	}
 	return atom, p.err
+}
+
+// header reads file-wide directives before the first declaration or rule.
+func (p *parser) header(program *Program) {
+	hasDatabase := false
+	for p.err == nil && (p.peek() == "@database" || p.peek() == "@profile") {
+		directive := p.next()
+		p.require("(")
+		switch directive {
+		case "@database":
+			if hasDatabase {
+				p.fail("@database must appear once before declarations")
+			}
+			p.require(`"postgres"`)
+			hasDatabase = true
+		case "@profile":
+			if program.Profile != "" {
+				p.fail("@profile must appear once before declarations")
+			}
+			profile := p.quoted()
+			if profile != "authorization" && profile != "general" {
+				p.fail("unknown validation profile %q", profile)
+			}
+			program.Profile = profile
+		}
+		p.require(")")
+		p.take(";")
+	}
+	if !hasDatabase {
+		p.fail("expected @database before declarations")
+	}
 }
 
 func (p *parser) declaration(program *Program) {
@@ -311,6 +340,8 @@ func (p *parser) skipTest() {
 			depth++
 		case "}":
 			depth--
+		case "@profile":
+			p.fail("@profile must appear once before declarations")
 		case "":
 			p.fail("unterminated test block")
 		}
