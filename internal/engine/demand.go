@@ -2,6 +2,9 @@ package engine
 
 import (
 	"slices"
+	"strings"
+
+	"useverdict.dev/go/verdict/internal/language"
 
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -80,7 +83,7 @@ func hasRuntime(terms []values.Term) bool {
 // A shared or recursive authorization relation retains its full definition.
 func (p *Plan) SelectAction(definitions []*Definition, root Relation, action values.GroundTerm) []*Definition {
 	byRelation := make(map[Relation]*Definition, len(definitions))
-	uses := relationUses(definitions)
+	uses := RelationUses(definitions)
 	changed := false
 	for _, definition := range definitions {
 		id := definition.Relation
@@ -134,7 +137,8 @@ func (p *Plan) SelectAction(definitions []*Definition, root Relation, action val
 	return selected
 }
 
-func relationUses(definitions []*Definition) map[Relation]int {
+// RelationUses counts positive and negative consumers, including recursive steps.
+func RelationUses(definitions []*Definition) map[Relation]int {
 	uses := make(map[Relation]int)
 	for _, definition := range definitions {
 		for _, clause := range definition.Clauses {
@@ -149,4 +153,152 @@ func relationUses(definitions []*Definition) map[Relation]int {
 		}
 	}
 	return uses
+}
+
+// Demand constrains one relation position. Query is the one-based position of
+// a ground, correlated, or candidate input, or zero when only the logical type is known.
+type Demand struct {
+	Tag   string
+	Query int
+}
+
+// SpecializeDemands selects producers compatible with every use of a relation.
+// Shared definitions receive only the demands common to all their call sites.
+// A surviving recursive step keeps its entire definition unrestricted.
+func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand) {
+	demands := map[Relation][]Demand{root: input}
+	selected := slices.Clone(definitions)
+	for i := len(definitions) - 1; i >= 0; i-- {
+		definition := definitions[i]
+		id := definition.Relation
+		demand, reached := demands[id]
+		if !reached {
+			selected[i] = nil
+			continue
+		}
+		view := p.selectDemand(definition, demand)
+		selected[i] = view
+		for _, clause := range view.Clauses {
+			var bound map[string]Demand
+			if !view.Recursive {
+				bound = clauseDemands(clause, demand)
+			}
+			for _, join := range clause.Joins {
+				if !join.Self {
+					mergeCallDemand(demands, join.Relation, join.Terms, bound)
+				}
+			}
+			for _, test := range clause.Tests {
+				if test.Goal.Comparison == "" {
+					atom := test.Goal.Atom
+					mergeCallDemand(demands, Of(atom), atom.Terms, bound)
+				}
+			}
+		}
+		if view.Recursive {
+			demands[id] = nil
+		}
+	}
+	return slices.DeleteFunc(selected, func(definition *Definition) bool { return definition == nil }), demands
+}
+
+func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition {
+	view := *definition
+	view.Clauses = nil
+	for _, clause := range definition.Clauses {
+		bound := p.typeBindings(clause)
+		compatible := true
+		for i, arg := range demand {
+			tags := termTypes(clause.Head.Terms[i], bound)
+			if arg.Tag != "" && len(tags) != 0 && !tags[arg.Tag] && !tags["any"] &&
+				!(tags["primitive"] && !strings.HasPrefix(arg.Tag, "identity:")) {
+				compatible = false
+				break
+			}
+		}
+		if compatible {
+			if clause.Recursive {
+				return definition
+			}
+			view.Clauses = append(view.Clauses, clause)
+		}
+	}
+	view.Recursive = false
+	view.Sources = slices.DeleteFunc(slices.Clone(definition.Sources), func(source language.Source) bool {
+		for i, arg := range demand {
+			if arg.Tag != "" && arg.Tag != source.Columns[i].Tag {
+				return true
+			}
+		}
+		return false
+	})
+	view.Facts = slices.DeleteFunc(slices.Clone(definition.Facts), func(fact values.Fact) bool {
+		for i, arg := range demand {
+			if arg.Tag != "" && arg.Tag != fact.Terms[i].Tag() {
+				return true
+			}
+		}
+		return false
+	})
+	if len(view.Clauses) != len(definition.Rules) {
+		rules := make(map[int]bool, len(view.Clauses))
+		for _, clause := range view.Clauses {
+			rules[clause.Index] = true
+		}
+		view.Rules = slices.DeleteFunc(slices.Clone(definition.Rules), func(rule language.Rule) bool {
+			return !rules[rule.Index]
+		})
+	}
+	return &view
+}
+
+// clauseDemands follows projections and binding assignments back to the
+// variables used by calls. Any demanded occurrence constrains a repeated variable.
+func clauseDemands(clause Clause, demand []Demand) map[string]Demand {
+	bound := make(map[string]Demand)
+	for i, arg := range demand {
+		if variable, ok := clause.Head.Terms[i].(values.Variable); ok && arg != (Demand{}) {
+			bound[variable.Name] = arg
+		}
+	}
+	for i := len(clause.Equalities) - 1; i >= 0; i-- {
+		assignment := clause.Equalities[i]
+		if variable, ok := assignment.Term.(values.Variable); ok && bound[assignment.Name] != (Demand{}) {
+			bound[variable.Name] = bound[assignment.Name]
+		}
+	}
+	return bound
+}
+
+func mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.Term, bound map[string]Demand) {
+	previous, seen := demands[id]
+	if !seen {
+		previous = make([]Demand, id.Arity)
+	}
+	for i, term := range terms {
+		var next Demand
+		switch term := term.(type) {
+		case values.Variable:
+			next = bound[term.Name]
+			if term.Type != "" {
+				next.Tag = language.Tag(term.Type)
+			}
+		case values.GroundTerm:
+			next.Tag = term.Tag()
+		}
+		if next.Tag == "any" || next.Tag == "primitive" {
+			next.Tag = ""
+		}
+		if !seen {
+			previous[i] = next
+			continue
+		}
+		if previous[i].Tag != next.Tag {
+			previous[i].Tag = ""
+		}
+		if previous[i].Query != next.Query {
+			previous[i].Query = 0
+		}
+	}
+	demands[id] = previous
 }
