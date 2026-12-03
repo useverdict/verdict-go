@@ -93,6 +93,13 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 	if err != nil {
 		return nil, engine.Invalid("invalid-program", "%v", err)
 	}
+	requestedProfile := "general"
+	if authorization {
+		requestedProfile = "authorization"
+	}
+	if program.Profile != "" && program.Profile != requestedProfile {
+		return nil, engine.Invalid("profile-mismatch", "File declares @profile(%q), which conflicts with the requested '%s' profile", program.Profile, requestedProfile)
+	}
 	sources, err := CaptureSources(input)
 	if err != nil {
 		return nil, err

@@ -206,3 +206,45 @@ func TestFragmentsRejectDynamicComparisonAndFinalBindOverflow(t *testing.T) {
 		t.Fatalf("final shifted bind limit enforced incorrectly: %v", err)
 	}
 }
+
+func TestConstructorsRequireMatchingProfile(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: echoAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, requested := range []string{"authorization", "general"} {
+		for _, declared := range []string{"authorization", "general", ""} {
+			t.Run(requested+"/header="+declared, func(t *testing.T) {
+				source := `@database("postgres") @context declare number(value: int);`
+				if declared != "" {
+					source = "@profile(" + strconv.Quote(declared) + ") " + source
+				}
+				cfg := verdict.Config{Backend: backend, Program: source}
+				authorization := requested == "authorization"
+				var clientErr error
+				if authorization {
+					_, clientErr = verdict.NewAuthorizationClient(cfg)
+				} else {
+					_, clientErr = verdict.NewGeneralClient(cfg)
+				}
+				_, compilerErr := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+					Program: source, Authorization: authorization,
+				})
+				for entry, err := range map[string]error{"client": clientErr, "compiler": compilerErr} {
+					if declared == "" || declared == requested {
+						if err != nil {
+							t.Errorf("%s rejected compatible profile: %v", entry, err)
+						}
+						continue
+					}
+					var invalid *verdict.EngineError
+					want := "File declares @profile(" + strconv.Quote(declared) +
+						"), which conflicts with the requested '" + requested + "' profile"
+					if !errors.As(err, &invalid) || invalid.Code != "profile-mismatch" || invalid.Error() != want {
+						t.Errorf("%s error = %v, want profile-mismatch: %s", entry, err, want)
+					}
+				}
+			})
+		}
+	}
+}
