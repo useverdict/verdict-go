@@ -1,6 +1,7 @@
 package language
 
 import (
+	"strings"
 	"testing"
 
 	"useverdict.dev/go/verdict/internal/values"
@@ -54,14 +55,33 @@ func TestProfileHeader(t *testing.T) {
 
 func TestPolicyWildcardPositions(t *testing.T) {
 	for _, rule := range []string{
-		"allowed(_) if blocked(1);",
+		"allowed(x) if blocked(_.field);",
+		"_allowed(x) if blocked(x);",
+		"allowed(x) if _blocked(x);",
 		"allowed(x) if blocked(x) and x = _;",
-		"allowed(x) if blocked(x, _: Environment);",
 	} {
 		t.Run(rule, func(t *testing.T) {
 			if _, err := Parse("@database(\"postgres\")\n" + rule); err == nil {
 				t.Fatal("expected a policy wildcard position error")
 			}
 		})
+	}
+}
+
+func TestPolicyWildcardBindings(t *testing.T) {
+	program, err := Parse(`@database("postgres")
+ p(_: Document, _env: string) if q(_env, _: int);
+ `)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rule := program.Rules[0]
+	head := rule.Head.Terms[0].(values.Variable)
+	body := rule.Body[0].Atom.Terms[1].(values.Variable)
+	if !strings.HasPrefix(head.Name, "#") || !strings.HasPrefix(body.Name, "#") || head.Name == body.Name || head.Type != "Document" || body.Type != "int" {
+		t.Fatalf("wildcard terms = %#v, %#v", head, body)
+	}
+	if rule.Head.Terms[1] != (values.Variable{Name: "_env", Type: "string"}) || rule.Body[0].Atom.Terms[0] != (values.Variable{Name: "_env"}) {
+		t.Fatalf("named terms = %#v, %#v", rule.Head.Terms[1], rule.Body[0].Atom.Terms[0])
 	}
 }

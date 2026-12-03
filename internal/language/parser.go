@@ -54,7 +54,7 @@ func ParseAtom(text string) (values.Atom, error) {
 		return values.Atom{}, err
 	}
 	p := parser{tokens: tokens}
-	atom := p.atom(true)
+	atom := p.atom()
 	p.take(";")
 	if p.peek() != "" {
 		p.fail("unexpected token %q", p.peek())
@@ -119,7 +119,7 @@ func (p *parser) declaration(program *Program) {
 		p.require(")")
 	}
 	p.require("declare")
-	name := p.name()
+	name := p.predicateName()
 	p.require("(")
 	var terms []SignatureTerm
 	if p.peek() != ")" {
@@ -186,7 +186,7 @@ func (p *parser) rule(program *Program) {
 		p.name()
 		p.require(":")
 	}
-	head := p.atom(false)
+	head := p.atom()
 	if !p.take("if") {
 		fact := values.Fact{Name: head.Name}
 		for _, term := range head.Terms {
@@ -247,7 +247,7 @@ func (p *parser) disjunction() [][]Goal {
 func (p *parser) goal() Goal {
 	negated := p.take("not")
 	if p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == "(" {
-		return Goal{Atom: p.atom(true), Negated: negated}
+		return Goal{Atom: p.atom(), Negated: negated}
 	}
 	left := p.term(false)
 	op := p.next()
@@ -265,12 +265,12 @@ func (p *parser) goal() Goal {
 	return Goal{Negated: negated, Comparison: op, Left: left, Right: right}
 }
 
-func (p *parser) atom(allowWildcard bool) values.Atom {
-	atom := values.Atom{Name: p.name()}
+func (p *parser) atom() values.Atom {
+	atom := values.Atom{Name: p.predicateName()}
 	p.require("(")
 	if p.peek() != ")" {
 		for {
-			atom.Terms = append(atom.Terms, p.term(allowWildcard))
+			atom.Terms = append(atom.Terms, p.term(true))
 			if !p.take(",") {
 				break
 			}
@@ -298,10 +298,18 @@ func (p *parser) term(allowWildcard bool) values.Term {
 	case text == "":
 		p.fail("expected term")
 	case text == "_":
-		if !allowWildcard || p.peek() == ":" || p.peek() == "." {
-			p.fail("wildcards require an unqualified predicate argument in a rule body or query")
+		if !allowWildcard || p.peek() == "." {
+			p.fail("wildcards require a predicate argument")
 		}
-		return values.Variable{Name: fmt.Sprintf("#%d", p.index)}
+		variable := values.Variable{Name: fmt.Sprintf("#%d", p.index)}
+		if p.take(":") {
+			variable.Type = p.name()
+			r, _ := utf8.DecodeRuneInString(variable.Type)
+			if !unicode.IsUpper(r) && variable.Type != "int" && variable.Type != "string" && variable.Type != "boolean" {
+				p.fail("expected an identity or primitive qualifier, got %q", variable.Type)
+			}
+		}
+		return variable
 	case p.take(":"):
 		r, _ := utf8.DecodeRuneInString(text)
 		if !unicode.IsUpper(r) {
@@ -352,6 +360,14 @@ func (p *parser) skipTest() {
 func numeric(text string) bool {
 	text = strings.TrimPrefix(text, "-")
 	return text != "" && text[0] >= '0' && text[0] <= '9'
+}
+
+func (p *parser) predicateName() string {
+	name := p.name()
+	if strings.HasPrefix(name, "_") {
+		p.fail("predicate names cannot begin with an underscore")
+	}
+	return name
 }
 
 func (p *parser) name() string {
