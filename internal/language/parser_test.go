@@ -29,3 +29,25 @@ func TestPolicyLiteralRejectsBareNewline(t *testing.T) {
 		t.Fatal("expected an error for a bare newline in a string literal")
 	}
 }
+
+func TestProfileHeader(t *testing.T) {
+	for _, source := range []string{
+		`@profile("general") @database("postgres")`,
+		`@database("postgres") @profile("general")`,
+	} {
+		program, err := Parse(source)
+		if err != nil || program.Profile != "general" {
+			t.Errorf("Parse(%q) profile = %q, err = %v", source, program.Profile, err)
+		}
+	}
+	for _, source := range []string{
+		`@database("postgres") @profile("other")`,
+		`@database("postgres") @profile("general") @profile("authorization")`,
+		`@database("postgres") p(1); @profile("authorization")`,
+		`@database("postgres") test "local" { query { @profile("general") } }`,
+	} {
+		if _, err := Parse(source); err == nil {
+			t.Errorf("Parse(%q) accepted an invalid profile directive", source)
+		}
+	}
+}
