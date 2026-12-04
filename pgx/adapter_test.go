@@ -376,3 +376,29 @@ func TestBoundMappedUUIDPreservesExactIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestFilterQualifiesMappedValueInCandidateProbe(t *testing.T) {
+	const id = "a1234567-1234-1234-1234-123456789abc"
+	pool := testPool(t, `
+		CREATE TABLE grants (actor_id text, value uuid);
+		INSERT INTO grants VALUES ('alice', '`+id+`');`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{
+		Backend: backend,
+		Program: `@database("postgres")
+			@table("grants", actor_id: "text", value: "uuid") declare grant(actor: User, resource: Document);
+			allow(actor, "read", resource) if grant(actor, resource);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	allowed := doc(id)
+	got, err := verdict.Filter(t.Context(), client, verdict.Identity("User", "alice"), "read", []verdict.GroundTerm{doc("missing"), allowed})
+	if err != nil || !slices.Equal(got, []verdict.GroundTerm{allowed}) {
+		t.Fatalf("Filter returned %v, %v, want [%v]", got, err, allowed)
+	}
+}

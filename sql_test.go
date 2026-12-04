@@ -155,3 +155,88 @@ func newDirectUUIDGrantClient(t *testing.T) *verdict.SQLCompiler {
 	}
 	return client
 }
+
+func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
+	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Authorization: true, Program: `
+		@database("postgres")
+		@table("participants", user_id: "uuid", meeting_id: "uuid")
+		declare participant(user: User, meeting: Meeting);
+		@table("calendar_attendees", user_id: "uuid", event_id: "uuid")
+		declare calendar_attendee(user: User, event: Event);
+		@table("meeting_events", event_id: "uuid", meeting_id: "uuid")
+		declare meeting_event(event: Event, meeting: Meeting);
+		@table("external_participants", contact_id: "uuid", meeting_id: "uuid")
+		declare external_participant(contact: Contact, meeting: Meeting);
+		@table("household_contacts", contact_id: "uuid", household_id: "uuid")
+		declare household_contact(contact: Contact, household: Household);
+		@table("household_members", user_id: "uuid", household_id: "uuid")
+		declare household_member(user: User, household: Household);
+		@table("sync_exclusions", user_id: "uuid", meeting_id: "uuid", excluded: "boolean")
+		declare sync_excluded(user: User, meeting: Meeting, excluded: boolean);
+		@table("organizers", user_id: "uuid", meeting_id: "uuid")
+		declare organizer(user: User, meeting: Meeting);
+		@table("recordings", recording_id: "uuid", meeting_id: "uuid")
+		declare recording_meeting(recording: Recording, meeting: Meeting);
+
+		readable(u, m) if participant(u, m);
+		readable(u, m) if calendar_attendee(u, e) and meeting_event(e, m);
+		readable(u, m) if external_participant(c, m) and household_contact(c, h) and
+			household_member(u, h) and not sync_excluded(u, m, true);
+		allow(u, "edit", m) if organizer(u, m);
+		readable(u, r) if recording_meeting(r, m) and readable(u, m);
+		allow(u, "read", r) if readable(u, r);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := verdict.Identity("User", "12345678-1234-1234-1234-123456789abc")
+	meeting := verdict.Identity("Meeting", "12345678-1234-1234-1234-123456789def")
+	column, err := verdict.Column("m.id", "Meeting")
+	if err != nil {
+		t.Fatal(err)
+	}
+	check, err := compiler.Compile(verdict.Query{Name: "allow", Terms: []verdict.Term{
+		actor, verdict.String("read"), meeting,
+	}}, verdict.CompileCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists, err := compiler.SQL().Exists(actor, "read", column, verdict.SQLOptions{StartParameter: 4})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enumerate, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Meeting"), verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, test := range []struct {
+		name, sql, meetingFilter string
+	}{
+		{"Check", check.SQL, `"meeting_id" = CASE WHEN`},
+		{"Exists", exists.SQL, `"meeting_id" = (SELECT value FROM`},
+		{"Enumerate", enumerate.SQL, ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			for _, unexpected := range []string{
+				"WITH RECURSIVE", `"organizers"`, `"recordings"`, `"meeting_id"::text`, `"excluded"::text`,
+			} {
+				if strings.Contains(test.sql, unexpected) {
+					t.Errorf("unexpected %q in SQL:\n%s", unexpected, test.sql)
+				}
+			}
+			for _, expected := range []string{
+				`"participants"`, `"calendar_attendees"`, `"meeting_events"`, `"external_participants"`,
+				`"household_contacts"`, `"household_members"`, `"sync_exclusions"`,
+				`NOT EXISTS`, `"user_id" = CASE WHEN`, "t2_value = ", "::boolean", test.meetingFilter,
+			} {
+				if !strings.Contains(test.sql, expected) {
+					t.Errorf("expected %q in SQL:\n%s", expected, test.sql)
+				}
+			}
+		})
+	}
+	if exists.NextParameter != 4+len(exists.Parameters) || !slices.Contains(exists.ParameterOrigins, "query:0") {
+		t.Fatalf("expected fragment to bind the actor from the caller's offset, got %+v", exists)
+	}
+}

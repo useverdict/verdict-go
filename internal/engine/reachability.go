@@ -75,7 +75,7 @@ func (p *Plan) CandidateReachability(definitions []*Definition, actor values.Gro
 	if len(candidates) == 0 {
 		return walk, false
 	}
-	uses := relationUses(definitions)
+	uses := RelationUses(definitions)
 	for _, definition := range definitions {
 		if definition.Relation != (Relation{"allow", 3}) {
 			continue
@@ -156,7 +156,7 @@ func (p *Plan) linearGrantWalk(id Relation, actor values.GroundTerm, resourceTag
 // joins. A relation referenced elsewhere keeps its unrestricted definition
 // because another join or anti-join can need a different value.
 func CorrelatedSourcePositions(root Relation, position int, definitions []*Definition) map[Relation]int {
-	uses := relationUses(definitions)
+	uses := RelationUses(definitions)
 	byRelation := make(map[Relation]*Definition, len(definitions))
 	for _, definition := range definitions {
 		byRelation[definition.Relation] = definition

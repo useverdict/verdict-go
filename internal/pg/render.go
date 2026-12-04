@@ -50,8 +50,8 @@ type Statement struct {
 }
 
 type termSQL struct {
-	tag   string
-	value string
+	tag, value       string
+	native, physical string
 }
 
 // TypedColumn describes a native position in the logical query.
@@ -72,12 +72,15 @@ type renderer struct {
 	candidateName    string
 	outerName        string
 	outerSources     map[engine.Relation]int
-	groundSources    map[engine.Relation]map[int]int
+	demands          map[engine.Relation][]engine.Demand
 	groundBinds      map[int]termSQL
 	nativePositions  map[engine.Relation]int
 	request          Request
 	output           Statement
 	names            map[engine.Relation]string
+	inline           map[engine.Relation]string
+	emptyRelations   map[engine.Relation]bool
+	layouts          map[engine.Relation][]storage
 	walk             engine.GrantWalk
 	proof            bool
 	proofDomain      *proofDomain
@@ -113,11 +116,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if query, ok := r.mappedReachability(definitions, root); ok {
 		return r.finish(query, maxParameters, maxSQLBytes)
 	}
-	if request.Outer != nil {
-		r.outerSources = engine.CorrelatedSourcePositions(root, request.Outer.Position, definitions)
-	}
-	if request.Mode != Proof && engine.DemandSafe(definitions) {
-		if action, ok := plan.BoundAction(request.Query); ok && !request.Fragment {
+	optimize := !r.proof && engine.DemandSafe(definitions)
+	if optimize {
+		if action, ok := plan.BoundAction(request.Query); ok {
 			definitions = plan.SelectAction(definitions, root, action)
 			if actor, ground := request.Query.Terms[0].(values.GroundTerm); root.Name == "authorize" && ground {
 				if walk, eligible := plan.CandidateReachability(definitions, actor, action.Text(), request.Candidates); eligible {
@@ -125,26 +126,24 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 				}
 			}
 		}
-		r.groundSources = make(map[engine.Relation]map[int]int)
-		r.groundBinds = make(map[int]termSQL)
-		for position, term := range request.Query.Terms {
-			if _, ground := term.(values.GroundTerm); !ground {
-				continue
-			}
-			for relation, column := range engine.CorrelatedSourcePositions(root, position, definitions) {
-				if r.groundSources[relation] == nil {
-					r.groundSources[relation] = make(map[int]int)
-				}
-				r.groundSources[relation][column] = position
-			}
-		}
 	}
 	if query, ok := r.mappedJoins(definitions, root); ok {
 		return r.finish(query, maxParameters, maxSQLBytes)
 	}
-	if projection := request.Projection; projection != nil && projection.Physical != "text" {
-		r.nativePositions = plan.NativeProjectionPositions(root, projection.Position, projection.Tag, projection.Physical)
-		r.output.NativeProjection = r.nativePositions != nil
+	if optimize {
+		definitions, r.demands = plan.SpecializeDemands(definitions, root, queryDemands(request))
+		r.groundBinds = make(map[int]termSQL)
+		r.planStorage(definitions)
+		r.inline = make(map[engine.Relation]string)
+		r.emptyRelations = make(map[engine.Relation]bool)
+	} else {
+		if request.Outer != nil {
+			r.outerSources = engine.CorrelatedSourcePositions(root, request.Outer.Position, definitions)
+		}
+		if projection := request.Projection; projection != nil && projection.Physical != "text" {
+			r.nativePositions = plan.NativeProjectionPositions(root, projection.Position, projection.Tag, projection.Physical)
+			r.output.NativeProjection = r.nativePositions != nil
+		}
 	}
 	for i, definition := range definitions {
 		r.names[definition.Relation] = allocateName(reserved, fmt.Sprintf("r%d", i))
@@ -159,11 +158,23 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if len(request.Candidates) > 0 {
 		ctes = append(ctes, r.candidateRelation())
 	}
+	recursive := false
+	uses := engine.RelationUses(definitions)
 	for _, definition := range definitions {
-		if definition.Relation == r.walk.Path {
+		id := definition.Relation
+		recursive = recursive || definition.Recursive
+		if id == r.walk.Path {
 			ctes = append(ctes, r.candidateWalk(definition))
+			continue
+		}
+		body, columns := r.definition(definition)
+		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
+			r.emptyRelations[id] = true
+		}
+		if optimize && !definition.Recursive && (uses[id] <= 1 || r.emptyRelations[id]) {
+			r.inline[id] = "(" + body + ")"
 		} else {
-			ctes = append(ctes, r.definition(definition))
+			ctes = append(ctes, fmt.Sprintf("%s(%s) AS (\n%s\n)", r.names[id], strings.Join(columns, ", "), body))
 		}
 	}
 	query := r.query(root)
@@ -181,7 +192,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		return Statement{SQL: "SELECT FALSE AS result", StaticFalse: true}, nil
 	}
 	if len(ctes) > 0 {
-		query = "WITH RECURSIVE " + strings.Join(ctes, ",\n") + "\n" + query
+		prefix := "WITH "
+		if recursive {
+			prefix = "WITH RECURSIVE "
+		}
+		query = prefix + strings.Join(ctes, ",\n") + "\n" + query
 	}
 	statement, err := r.finish(query, maxParameters, maxSQLBytes)
 	if err != nil && r.proofDomain != nil {
@@ -202,7 +217,8 @@ func (r *renderer) finish(query string, maxParameters, maxSQLBytes int) (Stateme
 	return r.output, nil
 }
 
-func (r *renderer) definition(definition *engine.Definition) string {
+// definition renders the producer separately from its CTE or derived-table declaration.
+func (r *renderer) definition(definition *engine.Definition) (string, []string) {
 	name := r.names[definition.Relation]
 	var seeds, steps []string
 	for _, source := range definition.Sources {
@@ -218,7 +234,7 @@ func (r *renderer) definition(definition *engine.Definition) string {
 			}
 		}
 	}
-	if len(seeds) > 1 {
+	if len(seeds) > 1 && !r.membership() {
 		seeds = []string{"(" + strings.Join(seeds, "\nUNION\n") + ")"}
 	}
 	for _, clause := range definition.Clauses {
@@ -236,19 +252,20 @@ func (r *renderer) definition(definition *engine.Definition) string {
 		body = "(" + body + ")\nUNION\nSELECT step.* FROM " + name + " AS recursive_row CROSS JOIN LATERAL (" +
 			strings.Join(steps, "\nUNION ALL\n") + ") AS step"
 	}
-	columns := columns(definition.Arity)
+	columns := r.relationColumns(definition.Relation)
 	if _, native := r.nativePositions[definition.Relation]; native {
 		columns = append(columns, "verdict_native")
 	}
 	if r.proof {
 		columns = append(columns, "witness", "ancestry")
 	}
-	return fmt.Sprintf("%s(%s) AS (\n%s\n)", name, strings.Join(columns, ", "), body)
+	return body, columns
 }
 
 func (r *renderer) source(relation engine.Relation, source language.Source) string {
 	var terms []termSQL
 	var tests []string
+	table := RelationName(source.Schema, source.Table)
 	position, correlated := r.outerSources[relation]
 	for i, column := range source.Columns {
 		identifier := Quote(column.Name)
@@ -256,32 +273,49 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 		if column.Physical == "boolean" || column.Physical == "bool" {
 			value = "CASE WHEN " + identifier + " THEN 'true'::text ELSE 'false'::text END"
 		}
-		terms = append(terms, termSQL{literal(column.Tag), value})
+		physical := language.PhysicalType(column.Physical)
+		term := termSQL{tag: literal(column.Tag), value: value}
+		if r.layouts != nil {
+			term = physicalTerm(term.tag, identifier, physical)
+		}
+		terms = append(terms, term)
 		tests = append(tests, identifier+" IS NOT NULL")
-		if correlated && i == position && column.Tag == r.request.Outer.Tag &&
-			language.PhysicalType(column.Physical) == r.request.Outer.Physical {
+		if correlated && i == position && column.Tag == r.request.Outer.Tag && physical == r.request.Outer.Physical {
 			native := identifier
-			if column.Physical == "text" {
+			if physical == "text" {
 				native += ` COLLATE "C"`
 			}
 			tests = append(tests, native+" = (SELECT value FROM "+r.outerName+")")
 		}
-		if position, grounded := r.groundSources[relation][i]; grounded {
-			physical := language.PhysicalType(column.Physical)
-			if term := r.request.Query.Terms[position].(values.GroundTerm); term.Tag() == column.Tag &&
-				(physical == "uuid" || physical == "bigint" || physical == "integer") {
+		if demand := r.demands[relation]; len(demand) != 0 && demand[i].Query != 0 {
+			position := demand[i].Query - 1
+			if term, ground := r.request.Query.Terms[position].(values.GroundTerm); ground && term.Tag() == column.Tag {
 				query := r.queryGround(position, term)
-				tests = append(tests, identifier+" = "+nativeBound(query.value, physical))
+				if physical == "text" {
+					tests = append(tests, identifier+` COLLATE "C" = `+query.value)
+				} else {
+					tests = append(tests, identifier+" = "+nativeBound(query.value, physical))
+				}
+			} else if outer := r.request.Outer; outer != nil && position == outer.Position && outer.Tag == column.Tag {
+				ref := physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
+				tests = append(tests, scalarEquality(terms[i], ref))
+			} else if variable, free := r.request.Query.Terms[position].(values.Variable); free &&
+				variable.Name == "candidate" && len(r.request.Candidates) != 0 {
+				// The candidate relation also has columns named tag and value.
+				// Qualify the mapped operand inside the correlated probe.
+				table = RelationName(source.Schema, source.Table) + " AS mapped_source"
+				mapped := physicalTerm(terms[i].tag, "mapped_source."+identifier, physical)
+				tests = append(tests, r.candidateMatch(mapped))
 			}
 		}
 		if column.Literal != nil {
-			comparison := ""
-			if r.request.Fragment {
-				comparison = literal(column.Literal.Text())
-			} else {
-				comparison = r.parameter(column.Literal.Text(), "program")
+			comparison := termSQL{value: literal(column.Literal.Text())}
+			if !r.request.Fragment {
+				comparison = r.ground(*column.Literal, "program")
+			} else if r.layouts != nil {
+				comparison = r.literalTerm(*column.Literal, comparison.value)
 			}
-			tests = append(tests, value+" = "+comparison)
+			tests = append(tests, scalarEquality(term, comparison))
 		}
 	}
 	if r.proofDomain != nil {
@@ -291,8 +325,11 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 	if position, native := r.nativePositions[relation]; native {
 		projection += ", " + Quote(source.Columns[position].Name)
 	}
-	return "SELECT DISTINCT " + projection +
-		" FROM " + RelationName(source.Schema, source.Table) + where(tests)
+	prefix := "SELECT DISTINCT "
+	if r.membership() {
+		prefix = "SELECT "
+	}
+	return prefix + projection + " FROM " + table + where(tests)
 }
 
 func (r *renderer) fact(fact values.Fact, origin string) string {
@@ -315,9 +352,9 @@ func (r *renderer) rule(clause engine.Clause) string {
 				ancestry = alias + ".ancestry"
 			}
 		} else {
-			from = append(from, r.names[join.Relation]+" AS "+alias)
+			from = append(from, r.input(join.Relation, alias))
 		}
-		tests = append(tests, r.conditions(join.Terms, alias, bound, true, "program")...)
+		tests = append(tests, r.conditions(join.Relation, join.Terms, alias, bound, "program")...)
 		if r.proof {
 			witness = append(witness, alias+".witness")
 		}
@@ -340,8 +377,12 @@ func (r *renderer) rule(clause engine.Clause) string {
 			tests = append(tests, test)
 		} else if goal.Negated {
 			alias := fmt.Sprintf("neg%d", check.Index)
-			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+r.names[engine.Of(goal.Atom)]+" AS "+alias+
-				where(r.conditions(goal.Atom.Terms, alias, maps.Clone(bound), true, "program"))+")")
+			relation := engine.Of(goal.Atom)
+			if r.emptyRelations[relation] {
+				continue
+			}
+			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+r.input(relation, alias)+
+				where(r.conditions(relation, goal.Atom.Terms, alias, maps.Clone(bound), "program"))+")")
 		}
 	}
 	head := make([]termSQL, len(clause.Head.Terms))
@@ -398,7 +439,7 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 			bound[variable.Name] = r.expression(input, nil, fmt.Sprintf("query:%d", i))
 		case values.Variable:
 			if input.Name == "candidate" && len(r.request.Candidates) > 0 {
-				bound[variable.Name] = termSQL{r.candidateName + ".tag", r.candidateName + ".value"}
+				bound[variable.Name] = termSQL{tag: r.candidateName + ".tag", value: r.candidateName + ".value"}
 				demand = r.candidateName
 			} else if input.Name == "value" && r.request.Outer != nil {
 				bound[variable.Name] = r.outerTerm()
@@ -422,7 +463,7 @@ func (r *renderer) query(root engine.Relation) string {
 	var selections, tests []string
 	bound := make(map[string]termSQL)
 	seen := make(map[string]bool)
-	tests = append(tests, r.conditions(r.request.Query.Terms, "root", bound, true, "query")...)
+	tests = append(tests, r.conditions(root, r.request.Query.Terms, "root", bound, "query")...)
 	for _, term := range r.request.Query.Terms {
 		variable, ok := term.(values.Variable)
 		if !ok {
@@ -441,28 +482,31 @@ func (r *renderer) query(root engine.Relation) string {
 		}
 	}
 	if len(r.request.Candidates) != 0 {
-		projected := bound["candidate"]
-		tests = append(tests, "EXISTS (SELECT 1 FROM "+r.candidateName+" WHERE "+
-			equal(projected, termSQL{r.candidateName + ".tag", r.candidateName + ".value"})+")")
+		tests = append(tests, r.candidateMatch(bound["candidate"]))
 	}
-	from := r.names[root]
-	if from == "" {
+	from := r.input(root, "root")
+	if r.names[root] == "" {
 		from = "(" + r.empty(root.Arity) + ")"
 		names := columns(root.Arity)
 		if r.proof {
 			names = append(names, "witness", "ancestry")
 		}
 		from += " AS root(" + strings.Join(names, ", ") + ")"
-	} else {
-		from += " AS root"
 	}
 	if r.request.Outer != nil {
 		tests = append(tests, r.outerName+".value IS NOT NULL", equal(bound["value"], r.outerTerm()))
 		return "SELECT 1 FROM " + from + " CROSS JOIN " + r.outerName + where(tests)
 	}
 	source := " FROM " + from + where(tests)
-	if r.output.NativeProjection {
-		return "SELECT DISTINCT root.verdict_native AS value" + source
+	if projection := r.request.Projection; projection != nil {
+		column := r.storage(root, projection.Position)
+		if column.physical == projection.Physical {
+			r.output.NativeProjection = true
+			return "SELECT DISTINCT " + r.relationTerm(root, "root", projection.Position).native + " AS value" + source
+		}
+		if r.output.NativeProjection {
+			return "SELECT DISTINCT root.verdict_native AS value" + source
+		}
 	}
 	switch r.request.Mode {
 	case Check:
@@ -491,19 +535,23 @@ func (r *renderer) outerTerm() termSQL {
 	if r.request.Outer.Physical == "boolean" {
 		value = "CASE " + column + " WHEN TRUE THEN 'true'::text WHEN FALSE THEN 'false'::text END"
 	}
-	return termSQL{literal(r.request.Outer.Tag), value}
+	tag := literal(r.request.Outer.Tag)
+	if r.layouts != nil {
+		return physicalTerm(tag, column, r.request.Outer.Physical)
+	}
+	return termSQL{tag: tag, value: value}
 }
 
-func (r *renderer) conditions(terms []values.Term, alias string, bound map[string]termSQL, bind bool, origin string) []string {
+func (r *renderer) conditions(relation engine.Relation, terms []values.Term, alias string, bound map[string]termSQL, origin string) []string {
 	var tests []string
 	for i, term := range terms {
-		column := termSQL{fmt.Sprintf("%s.t%d_tag", alias, i), fmt.Sprintf("%s.t%d_value", alias, i)}
+		column := r.relationTerm(relation, alias, i)
 		variable, isVariable := term.(values.Variable)
 		if isVariable {
 			if variable.Type != "" {
 				tests = append(tests, column.tag+" = "+literal(language.Tag(variable.Type)))
 			}
-			if _, exists := bound[variable.Name]; !exists && bind {
+			if _, exists := bound[variable.Name]; !exists {
 				bound[variable.Name] = column
 				continue
 			}
@@ -535,7 +583,7 @@ func (r *renderer) queryGround(position int, term values.GroundTerm) termSQL {
 func nativeBound(value, physical string) string {
 	switch physical {
 	case "uuid":
-		return "CASE WHEN " + value + " ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN " + value + "::uuid END"
+		return "CASE WHEN (" + value + `) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (` + value + ")::uuid END"
 	case "integer":
 		return "CASE WHEN " + value + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + value + "::integer END"
 	default:
@@ -548,9 +596,9 @@ func (r *renderer) comparison(goal language.Goal, bound map[string]termSQL) (str
 	right := r.expression(goal.Right, bound, "program")
 	switch goal.Comparison {
 	case "=", "==":
-		return negate(equal(left, right), goal.Negated), ""
+		return comparisonEquality(left, right, goal.Negated), ""
 	case "!=":
-		return negate(equal(left, right), !goal.Negated), ""
+		return comparisonEquality(left, right, !goal.Negated), ""
 	}
 	// CASE protects the numeric conversion when either operand belongs to a
 	// heterogeneous relation. String comparisons use deterministic text ordering.
@@ -608,7 +656,30 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 	if err := value.Validate(); err != nil {
 		r.err = engine.Invalid("invalid-term", "%v", err)
 	}
-	return termSQL{literal(value.Tag()), r.parameter(value.Text(), origin)}
+	sql := r.parameter(value.Text(), origin)
+	if r.layouts != nil {
+		return r.literalTerm(value, sql)
+	}
+	return termSQL{tag: literal(value.Tag()), value: sql}
+}
+
+// candidateMatch keeps mixed candidate types safe to compare even if PostgreSQL
+// reorders the tag and scalar predicates.
+func (r *renderer) candidateMatch(value termSQL) string {
+	tag, text := r.candidateName+".tag", r.candidateName+".value"
+	candidate := termSQL{tag: tag, value: text}
+	switch value.physical {
+	case "text", "uuid":
+		candidate = physicalTerm(tag, text, "text")
+	case "integer", "bigint", "boolean":
+		kind := "integer"
+		if value.physical == "boolean" {
+			kind = "boolean"
+		}
+		native := "CASE WHEN " + tag + " = " + literal(kind) + " THEN " + nativeBound(text, value.physical) + " END"
+		candidate = physicalTerm(tag, "("+native+")", value.physical)
+	}
+	return "EXISTS (SELECT 1 FROM " + r.candidateName + " WHERE " + equal(value, candidate) + ")"
 }
 
 func (r *renderer) parameter(value, origin string) string {
@@ -629,13 +700,7 @@ func (r *renderer) empty(arity int) string {
 }
 
 func (r *renderer) selectTerms(name string, terms []termSQL, witness []string, ancestry string, bound map[string]termSQL, ruleIndex int) string {
-	var list []string
-	for _, term := range terms {
-		list = append(list, term.tag, term.value)
-	}
-	if len(list) == 0 {
-		list = []string{"'1'::text"}
-	}
+	projection := r.project(engine.Relation{Name: name, Arity: len(terms)}, terms)
 	if r.proof {
 		var bindings []string
 		for _, variable := range slices.Sorted(maps.Keys(bound)) {
@@ -650,9 +715,9 @@ func (r *renderer) selectTerms(name string, terms []termSQL, witness []string, a
 		if ancestry != "" {
 			entry = ancestry + " || " + entry
 		}
-		list = append(list, trace, entry)
+		projection += ", " + trace + ", " + entry
 	}
-	return strings.Join(list, ", ")
+	return projection
 }
 
 func columns(arity int) []string {
@@ -679,7 +744,10 @@ func ancestryEntry(terms []termSQL) string {
 }
 
 func equal(a, b termSQL) string {
-	return "(" + a.tag + " = " + b.tag + " AND " + a.value + " = " + b.value + ")"
+	if a.tag == b.tag {
+		return "(" + scalarEquality(a, b) + ")"
+	}
+	return "(" + a.tag + " = " + b.tag + " AND " + scalarEquality(a, b) + ")"
 }
 
 func where(tests []string) string {
@@ -712,4 +780,37 @@ func RelationName(schema, table string) string {
 func literal(value string) string {
 	escaped := strings.NewReplacer(`\`, `\\`, "'", "''").Replace(value)
 	return "E'" + escaped + "'::text"
+}
+
+// input references a shared definition or places its body at its sole use.
+func (r *renderer) input(relation engine.Relation, alias string) string {
+	if body := r.inline[relation]; body != "" {
+		return body + " AS " + alias + "(" + strings.Join(r.relationColumns(relation), ", ") + ")"
+	}
+	return r.names[relation] + " AS " + alias
+}
+
+func (r *renderer) membership() bool {
+	return r.layouts != nil && (r.request.Mode == Check || r.request.Outer != nil)
+}
+
+func queryDemands(request Request) []engine.Demand {
+	input := make([]engine.Demand, len(request.Query.Terms))
+	for i, term := range request.Query.Terms {
+		switch term := term.(type) {
+		case values.GroundTerm:
+			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1}
+		case values.Variable:
+			if term.Type != "" && term.Type != "any" && term.Type != "primitive" {
+				input[i].Tag = language.Tag(term.Type)
+			}
+			if term.Name == "candidate" && len(request.Candidates) != 0 {
+				input[i].Query = i + 1
+			}
+		}
+	}
+	if outer := request.Outer; outer != nil {
+		input[outer.Position] = engine.Demand{Tag: outer.Tag, Query: outer.Position + 1}
+	}
+	return input
 }
