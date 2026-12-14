@@ -64,7 +64,7 @@ func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine
 	guard := ""
 	if graph.wrapper != nil {
 		action := r.queryGround(1, graph.requestedAction).value
-		guard = " WHERE " + action + ` COLLATE "C" = ` + r.parameter(graph.action.Text(), "program")
+		guard = " WHERE " + action + ` COLLATE "C" = ` + r.groundValue(graph.action, "program")
 	}
 	names := r.plan.MappedNames()
 	nodes := allocateName(names, "verdict_proof_nodes")

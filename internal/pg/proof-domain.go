@@ -94,7 +94,7 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 	filter := ""
 	if root.Arity == 3 {
 		requested := r.queryGround(1, graph.requestedAction).value
-		filter = ` WHERE ` + requested + ` COLLATE "C" = ` + r.parameter(graph.action.Text(), "program")
+		filter = ` WHERE ` + requested + ` COLLATE "C" = ` + r.groundValue(graph.action, "program")
 	}
 	edge := walk.Edges
 	walkSQL := fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT e.%s COLLATE "C" FROM %s AS w JOIN %s AS e ON e.%s COLLATE "C" = w.node WHERE e.%s IS NOT NULL)`,

@@ -656,7 +656,7 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 	if err := value.Validate(); err != nil {
 		r.err = engine.Invalid("invalid-term", "%v", err)
 	}
-	sql := r.parameter(value.Text(), origin)
+	sql := r.groundValue(value, origin)
 	if r.layouts != nil {
 		return r.literalTerm(value, sql)
 	}
@@ -680,6 +680,14 @@ func (r *renderer) candidateMatch(value termSQL) string {
 		candidate = physicalTerm(tag, "("+native+")", value.physical)
 	}
 	return "EXISTS (SELECT 1 FROM " + r.candidateName + " WHERE " + equal(value, candidate) + ")"
+}
+
+// groundValue embeds policy constants while preserving bind slots for caller values.
+func (r *renderer) groundValue(value values.GroundTerm, origin string) string {
+	if (origin == "program" || strings.HasPrefix(origin, "program:")) && r.plan.IsPolicyConstant(value) {
+		return literal(value.Text())
+	}
+	return r.parameter(value.Text(), origin)
 }
 
 func (r *renderer) parameter(value, origin string) string {

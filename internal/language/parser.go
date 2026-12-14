@@ -18,6 +18,7 @@ type parser struct {
 	lookups        []Goal
 	attributeIndex int
 	inBody         bool
+	facts          []values.Atom
 	err            error
 }
 
@@ -33,18 +34,30 @@ func Parse(text string) (Program, error) {
 	var program Program
 	p.header(&program)
 	for p.peek() != "" && p.err == nil {
-		switch p.peek() {
-		case "@profile", "@database":
+		switch {
+		case p.peek() == "@profile" || p.peek() == "@database":
 			p.fail("%s must appear once before declarations", p.peek())
-		case "@table", "@context", "declare":
+		case p.runtimeStatement("declare"):
+			p.runtimeDeclaration(&program)
+		case p.runtimeStatement("const"):
+			p.constantDeclaration(&program)
+		case p.runtimeStatement("let"):
+			p.fail("let is only supported in scripts, tests, and query blocks")
+		case p.peek() == "@table" || p.peek() == "@context" || p.peek() == "declare":
 			p.declaration(&program)
-		case "test":
+		case p.peek() == "test":
 			p.skipTest()
 		default:
 			p.rule(&program)
 		}
 	}
-	return program, p.err
+	if p.err != nil {
+		return Program{}, p.err
+	}
+	if err := program.resolveRuntimeTerms(p.facts); err != nil {
+		return Program{}, err
+	}
+	return program, nil
 }
 
 // ParseAtom reads one query or grounded fixture literal in program syntax.
@@ -188,17 +201,8 @@ func (p *parser) rule(program *Program) {
 	}
 	head := p.atom()
 	if !p.take("if") {
-		fact := values.Fact{Name: head.Name}
-		for _, term := range head.Terms {
-			ground, ok := term.(values.GroundTerm)
-			if !ok {
-				p.fail("fact %q must be grounded", head.Name)
-				return
-			}
-			fact.Terms = append(fact.Terms, ground)
-		}
+		p.facts = append(p.facts, head)
 		p.take(";")
-		program.Facts = append(program.Facts, fact)
 		return
 	}
 	p.inBody = true

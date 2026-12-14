@@ -7,9 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"slices"
-	"time"
 
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
@@ -24,7 +24,6 @@ type Config struct {
 	Backend        Backend
 	Key            string
 	DefaultError   func(actor GroundTerm, action string, resource GroundTerm) error
-	Clock          func() int64
 	RuntimeOptions *RuntimeOptions
 }
 
@@ -48,7 +47,8 @@ type preparedProgram struct {
 	plan          *engine.Plan
 	compiler      *pg.Compiler
 	sources       []Source
-	clock         func() int64
+	constants     map[string]GroundTerm
+	runtimeTypes  map[string]string
 	key           string
 	authorization bool
 }
@@ -81,16 +81,20 @@ func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
 	if configured, ok := cfg.Backend.(interface{ DefaultSchema() string }); ok {
 		defaultSchema = configured.DefaultSchema()
 	}
-	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), defaultSchema, cfg.RuntimeOptions, cfg.Clock, cfg.Key, authorization)
+	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), defaultSchema, cfg.RuntimeOptions, cfg.Key, authorization)
 	if err != nil {
 		return nil, err
 	}
 	return &GeneralClient{preparedProgram: program, backend: cfg.Backend}, nil
 }
 
-func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, clock func() int64, key string, authorization bool) (*preparedProgram, error) {
+func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, key string, authorization bool) (*preparedProgram, error) {
 	program, err := language.Parse(text)
 	if err != nil {
+		var undeclared *language.UndeclaredRuntimeVariable
+		if errors.As(err, &undeclared) {
+			return nil, engine.Invalid("undeclared-runtime-variable", "%v", err)
+		}
 		return nil, engine.Invalid("invalid-program", "%v", err)
 	}
 	requestedProfile := "general"
@@ -157,9 +161,6 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 	if err != nil {
 		return nil, err
 	}
-	if clock == nil {
-		clock = func() int64 { return time.Now().Unix() }
-	}
 	if key == "" {
 		digest := sha256.Sum256([]byte(text))
 		key = hex.EncodeToString(digest[:])
@@ -168,7 +169,8 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		plan:          plan,
 		compiler:      pg.NewCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),
 		sources:       sources,
-		clock:         clock,
+		constants:     program.Constants,
+		runtimeTypes:  program.RuntimeTypes,
 		key:           key,
 		authorization: authorization,
 	}, nil
@@ -187,7 +189,7 @@ func equalColumn(a, b language.Column) bool {
 // Check evaluates a fully bound query.
 func (c *GeneralClient) Check(ctx context.Context, q Query, opts ...CallOption) (bool, error) {
 	o := collect(opts)
-	return c.check(ctx, c.request(q, o, pg.Check), o)
+	return c.check(ctx, evaluationRequest(q, o, pg.Check), o)
 }
 
 func (c *GeneralClient) check(ctx context.Context, request pg.Request, o options) (bool, error) {
@@ -217,7 +219,7 @@ func (c *GeneralClient) Query(ctx context.Context, q Query, opts ...QueryOption)
 	if err != nil {
 		return QueryResult{}, err
 	}
-	request := c.request(q, o, pg.Bindings)
+	request := evaluationRequest(q, o, pg.Bindings)
 	request.Limit = limit
 	statement, err := c.prepare(request)
 	if err != nil {
@@ -270,7 +272,7 @@ type ProofResult struct {
 // Prove evaluates a bound query and returns a finite successful witness when available.
 func (c *GeneralClient) Prove(ctx context.Context, q Query, opts ...CallOption) (ProofResult, error) {
 	o := collect(opts)
-	request := c.request(q, o, pg.Proof)
+	request := evaluationRequest(q, o, pg.Proof)
 	if !c.plan.PositiveProof(engine.Of(q)) {
 		decision := request
 		decision.Mode = pg.Check
@@ -338,6 +340,9 @@ func (c *GeneralClient) proofContext(q Query, request pg.Request, o options) Pro
 // VerifyTables verifies the application tables and views referenced by the program's sources.
 func (c *GeneralClient) VerifyTables(ctx context.Context, opts ...CallOption) error {
 	o := collect(opts)
+	if err := c.rejectConstantOverrides(o.runtime); err != nil {
+		return err
+	}
 	if err := c.plan.ValidateContext(o.context, c.authorization); err != nil {
 		return err
 	}
@@ -362,15 +367,9 @@ func (c *GeneralClient) bind(o options) (db.Session, error) {
 	}
 }
 
-func (c *preparedProgram) request(q Query, o options, mode pg.Mode) pg.Request {
-	bindings := make(map[string]GroundTerm, len(o.runtime)+1)
-	for key, value := range o.runtime {
-		bindings[key] = value
-	}
-	if _, exists := bindings["current_unix_time"]; !exists {
-		bindings["current_unix_time"] = Int(c.clock())
-	}
-	return pg.Request{Query: q, Context: o.context, Runtime: bindings, Mode: mode}
+// evaluationRequest captures explicit runtime bindings for compilation and execution.
+func evaluationRequest(q Query, o options, mode pg.Mode) pg.Request {
+	return pg.Request{Query: q, Context: o.context, Runtime: maps.Clone(o.runtime), Mode: mode}
 }
 
 func (c *preparedProgram) prepare(request pg.Request) (pg.Statement, error) {
@@ -380,7 +379,20 @@ func (c *preparedProgram) prepare(request pg.Request) (pg.Statement, error) {
 	return c.compiler.Prepare(request)
 }
 
+// rejectConstantOverrides checks explicit bindings before any evaluation can fold away their use.
+func (c *preparedProgram) rejectConstantOverrides(bindings map[string]GroundTerm) error {
+	for name := range bindings {
+		if _, exists := c.constants[name]; exists {
+			return engine.Invalid("constant-runtime-binding", "runtime binding %q cannot override a policy constant", name)
+		}
+	}
+	return nil
+}
+
 func (c *preparedProgram) validateRequest(request pg.Request) error {
+	if err := c.rejectConstantOverrides(request.Runtime); err != nil {
+		return err
+	}
 	if err := c.plan.ValidateContext(request.Context, c.authorization); err != nil {
 		return err
 	}
@@ -402,6 +414,9 @@ func (c *preparedProgram) validateRequest(request pg.Request) error {
 	for key, term := range request.Runtime {
 		if err := term.Validate(); err != nil {
 			return engine.Invalid("invalid-term", "runtime binding %q: %v", key, err)
+		}
+		if tag := c.runtimeTypes[key]; tag != "" && tag != term.Tag() {
+			return engine.Invalid("runtime-binding-type-mismatch", "runtime binding %q requires %s, got %s", key, tag, term.Tag())
 		}
 	}
 	return nil

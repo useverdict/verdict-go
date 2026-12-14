@@ -6,6 +6,8 @@ import "useverdict.dev/go/verdict/internal/values"
 // Program is a parsed program with source-order mappings and rules.
 type Program struct {
 	Profile      string
+	RuntimeTypes map[string]string
+	Constants    map[string]values.GroundTerm
 	Sources      []Source
 	Context      []Context
 	Declarations []Context
