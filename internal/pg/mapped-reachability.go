@@ -80,7 +80,7 @@ func (r *renderer) mappedReachability(definitions []*engine.Definition, root eng
 	predicate := strings.Join(matches, " OR ")
 	if denial != nil {
 		actionMatch := func(value values.GroundTerm) string {
-			return bounds[1] + ` COLLATE "C" = ` + r.parameter(value.Text(), "program")
+			return bounds[1] + ` COLLATE "C" = ` + r.groundValue(value, "program")
 		}
 		seed += " WHERE " + actionMatch(denial.allowAction)
 		predicate = fmt.Sprintf("(%s) AND NOT EXISTS (SELECT 1 FROM %s AS s WHERE %s AND %s COLLATE \"C\" = %s AND %s COLLATE \"C\" = %s)",

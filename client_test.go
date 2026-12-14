@@ -248,3 +248,53 @@ func TestConstructorsRequireMatchingProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestClientRejectsExplicitConstantOverride(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: echoAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(verdict.Config{
+		Backend: backend,
+		Program: `@database("postgres")
+			const $current_unix_time = 42;
+			@context declare seed(int);`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Check(t.Context(), verdict.Query{Name: "seed", Terms: []verdict.Term{verdict.Int(1)}},
+		verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"current_unix_time": verdict.Int(42)}))
+	assertConstOverride(t, err)
+}
+
+func TestClientRequiresExplicitCurrentUnixTime(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: echoAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(verdict.Config{
+		Backend: backend,
+		Program: `@database("postgres")
+			declare $current_unix_time: int;
+			@context declare seed(int);
+			ready();
+			clock($current_unix_time) if ready();`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	query := verdict.Query{Name: "clock", Terms: []verdict.Term{verdict.Var("value")}}
+	_, err = client.Query(t.Context(), query)
+	var invalid *verdict.EngineError
+	if !errors.As(err, &invalid) || invalid.Category != "invalid-input" || invalid.Code != "missing-runtime-bindings" {
+		t.Fatalf("missing clock binding error = %v; want invalid input with missing-runtime-bindings", err)
+	}
+
+	result, err := client.Query(t.Context(), query,
+		verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"current_unix_time": verdict.Int(42)}))
+	if err != nil || len(result.Bindings) != 1 || result.Bindings[0]["value"] != verdict.Int(42) {
+		t.Fatalf("runtime query = %+v, %v; want 42", result, err)
+	}
+}

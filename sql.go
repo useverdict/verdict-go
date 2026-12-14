@@ -49,7 +49,6 @@ type SQLCompilerConfig struct {
 	SourcesJSON    []byte
 	Authorization  bool
 	UseSearchPath  bool
-	Clock          func() int64
 	RuntimeOptions *RuntimeOptions
 }
 
@@ -66,7 +65,7 @@ func NewSQLCompiler(cfg SQLCompilerConfig) (*SQLCompiler, error) {
 	if err != nil {
 		return nil, err
 	}
-	program, err := prepareProgram(cfg.Program, sources, schema, cfg.RuntimeOptions, cfg.Clock, "", cfg.Authorization)
+	program, err := prepareProgram(cfg.Program, sources, schema, cfg.RuntimeOptions, "", cfg.Authorization)
 	if err != nil {
 		return nil, err
 	}
@@ -106,7 +105,7 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 	default:
 		return SQLStatement{}, engine.Invalid("invalid-argument", "unknown compilation mode %q", mode)
 	}
-	request := c.program.request(q, o, result)
+	request := evaluationRequest(q, o, result)
 	if result == pg.Bindings {
 		limit, err := requestLimit(o)
 		if err != nil {
@@ -169,7 +168,7 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	if qualifier == "" {
 		return SQLFragment{}, engine.Invalid("invalid-column", "SQL fragments require a logical type qualifier")
 	}
-	request := c.program.request(authorizationQuery(terms[0], terms[1], terms[2]), options{
+	request := evaluationRequest(authorizationQuery(terms[0], terms[1], terms[2]), options{
 		context: opts.ContextFacts, runtime: opts.RuntimeBindings,
 	}, pg.Bindings)
 	if err := c.program.validateRequest(request); err != nil {

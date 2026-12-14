@@ -240,3 +240,77 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 		t.Fatalf("expected fragment to bind the actor from the caller's offset, got %+v", exists)
 	}
 }
+
+func TestCompileInlinesPolicyConstants(t *testing.T) {
+	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+		Authorization: true,
+		Program: `@database("postgres")
+			@table("access", actor: "text", role: "text", active: "boolean", expiry: "bigint", resource: "text")
+			declare access(User, string, boolean, int, Document);
+			allow(actor, $action, resource) if access(actor, $role, $active, expiry, resource) and expiry > $current_unix_time;
+			const $action = "read";
+			const $role = "owner's\\role";
+			const $active = true;
+			const $current_unix_time = 42;`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := verdict.Query{Name: "allow", Terms: []verdict.Term{verdict.Identity("User", "alice"), verdict.String("read"), verdict.Var("resource")}}
+	statement, err := compiler.Compile(query, verdict.CompileBindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, fragment := range []string{`owner''s\\role`, `'42'`, `'true'`, `"access"`} {
+		if !strings.Contains(statement.SQL, fragment) {
+			t.Errorf("missing %q in SQL: %s", fragment, statement.SQL)
+		}
+	}
+	if strings.Contains(statement.SQL, "verdict_runtime_") ||
+		slices.Contains(statement.Parameters, any(`owner's\role`)) ||
+		slices.Contains(statement.Parameters, any("42")) || slices.Contains(statement.Parameters, any("true")) {
+		t.Fatalf("expected constants to compile as SQL literals: %+v", statement)
+	}
+
+	bindings := map[string]verdict.GroundTerm{"current_unix_time": verdict.Int(42)}
+	_, err = compiler.Compile(query, verdict.CompileBindings, verdict.WithRuntimeBindings(bindings))
+	assertConstOverride(t, err)
+	_, err = compiler.SQL().Enumerate(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{RuntimeBindings: bindings})
+	assertConstOverride(t, err)
+}
+
+func TestCompileDeclaredRuntimeInput(t *testing.T) {
+	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Program: `@database("postgres")
+		value($input) if seed(1);
+		@context declare seed(int);
+		declare $input: int;`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := verdict.Query{Name: "value", Terms: []verdict.Term{verdict.Var("value")}}
+	context := verdict.WithContextFacts([]verdict.Fact{{Name: "seed", Terms: []verdict.GroundTerm{verdict.Int(1)}}})
+	_, err = compiler.Compile(query, verdict.CompileBindings, context)
+	var classified *verdict.EngineError
+	if !errors.As(err, &classified) || classified.Code != "missing-runtime-bindings" {
+		t.Fatalf("expected missing-runtime-bindings, got %v", err)
+	}
+	statement, err := compiler.Compile(query, verdict.CompileBindings, context, verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"input": verdict.Int(17)}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(statement.ParameterOrigins, "runtime:input") || !slices.Contains(statement.Parameters, any("17")) {
+		t.Fatalf("expected a runtime bind for input: %+v", statement)
+	}
+	_, err = compiler.Compile(query, verdict.CompileBindings, context, verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"input": verdict.String("17")}))
+	if !errors.As(err, &classified) || classified.Code != "runtime-binding-type-mismatch" {
+		t.Fatalf("expected runtime-binding-type-mismatch, got %v", err)
+	}
+}
+
+func assertConstOverride(t *testing.T, err error) {
+	t.Helper()
+	var classified *verdict.EngineError
+	if !errors.As(err, &classified) || classified.Category != "invalid-input" || classified.Code != "constant-runtime-binding" {
+		t.Fatalf("expected a constant override error, got %v", err)
+	}
+}

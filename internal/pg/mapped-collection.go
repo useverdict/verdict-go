@@ -48,8 +48,8 @@ func (r *renderer) mappedCollection(definitions []*engine.Definition, root engin
 
 	actorValue := r.queryGround(0, actor).value
 	actionValue := r.queryGround(1, action).value
-	allowAction := r.parameter(denial.allowAction.Text(), "program")
-	denyAction := r.parameter(denial.denyAction.Text(), "program")
+	allowAction := r.groundValue(denial.allowAction, "program")
+	denyAction := r.groundValue(denial.denyAction, "program")
 	r.output.Bindings = []string{resource.Name}
 	walk := allocateName(r.plan.MappedNames(), "verdict_walk")
 	table := func(mapping language.Source) string { return RelationName(mapping.Schema, mapping.Table) }

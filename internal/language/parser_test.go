@@ -85,3 +85,60 @@ func TestPolicyWildcardBindings(t *testing.T) {
 		t.Fatalf("named terms = %#v, %#v", rule.Head.Terms[1], rule.Body[0].Atom.Terms[0])
 	}
 }
+
+func TestRuntimeDeclarations(t *testing.T) {
+	program, err := Parse(`
+@database("postgres")
+seed($count, $role, $enabled, $org);
+eligible($org) if seed($count, $role, $enabled, $org) and $now > $count;
+declare $now: int;
+declare $name: string;
+declare $flag: boolean;
+declare $tenant: Org;
+const $count = -42;
+const $role = "admin";
+const $enabled = true;
+const $org = Org:acme;
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []values.GroundTerm{values.Int(-42), values.String("admin"), values.Bool(true), values.Identity("Org", "acme")}
+	for i, term := range want {
+		if program.Facts[0].Terms[i] != term || program.Rules[0].Body[0].Atom.Terms[i] != term {
+			t.Errorf("expected literal %#v at position %d", term, i)
+		}
+	}
+	rule := program.Rules[0]
+	if rule.Head.Terms[0] != want[3] || rule.Body[1].Right != want[0] || rule.Body[1].Left != values.Runtime("now") {
+		t.Fatalf("unexpected rule terms: %+v", rule)
+	}
+}
+
+func TestRuntimeDeclarationErrors(t *testing.T) {
+	for _, tc := range []struct{ policy, message string }{
+		{`p($missing) if q(1);`, "undeclared-runtime-variable"},
+		{`p(1) if q($missing);`, "undeclared-runtime-variable"},
+		{`p(1) if $missing = 1;`, "undeclared-runtime-variable"},
+		{`p($missing);`, "undeclared-runtime-variable"},
+		{`declare $a: int; declare $a: int;`, "duplicate-runtime-variable"},
+		{`declare $a: int; declare $a: string;`, "duplicate-runtime-variable"},
+		{`const $a = 1; declare $a: int;`, "duplicate-runtime-variable"},
+		{`declare $a: int; const $a = 1;`, "duplicate-runtime-variable"},
+		{`const $a = 1; const $a = 2;`, "duplicate-runtime-variable"},
+		{`declare $a: Number;`, "reserved-type-name"},
+		{`declare $a: primitive;`, "expected a runtime variable type"},
+		{`const $a = Bool:id;`, "reserved-type-name"},
+		{`const $a = User:$other;`, "expected identity id"},
+		{`const $a = $other;`, "expected a ground literal"},
+		{`const $a = x;`, "expected a ground literal"},
+		{`declare $a: int; let $a = 1;`, "let is only supported"},
+	} {
+		t.Run(tc.policy, func(t *testing.T) {
+			_, err := Parse(`@database("postgres")` + tc.policy)
+			if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected %q, got %v", tc.message, err)
+			}
+		})
+	}
+}

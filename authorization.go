@@ -86,7 +86,7 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 	if holeCount != 1 {
 		return EnumerateResult{}, engine.Invalid("invalid-argument", "enumeration requires exactly one placeholder")
 	}
-	request := c.request(authorizationQuery(terms[0], terms[1], terms[2]), o, pg.Bindings)
+	request := evaluationRequest(authorizationQuery(terms[0], terms[1], terms[2]), o, pg.Bindings)
 	request.Limit, request.Distinct = limit, true
 	statement, err := c.prepare(request)
 	if err != nil {
@@ -131,6 +131,9 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	if err := c.plan.ValidateContext(o.context, true); err != nil {
 		return nil, err
 	}
+	if err := c.rejectConstantOverrides(o.runtime); err != nil {
+		return nil, err
+	}
 	if len(items) == 0 {
 		return result, nil
 	}
@@ -156,7 +159,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	if err != nil {
 		return nil, err
 	}
-	request := c.request(authorizationQuery(actor, String(action), Var("candidate")), o.options, pg.Bindings)
+	request := evaluationRequest(authorizationQuery(actor, String(action), Var("candidate")), o.options, pg.Bindings)
 	request.Distinct = true
 	allowed := make(map[GroundTerm]bool)
 	read := func(ctx context.Context, session db.Session) error {

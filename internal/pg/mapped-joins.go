@@ -297,7 +297,7 @@ func (r *renderer) scanContextJoin(relation engine.Relation, alias string) mappe
 
 // joinParameter records the logical origin before using a native SQL cast.
 func (r *renderer) joinParameter(term values.GroundTerm, origin string) mappedJoinValue {
-	return mappedJoinValue{tag: term.Tag(), sql: r.parameter(term.Text(), origin)}
+	return mappedJoinValue{tag: term.Tag(), sql: r.groundValue(term, origin)}
 }
 
 // joinNativeEquality preserves exact typed equality even when identities use
