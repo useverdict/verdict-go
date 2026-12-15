@@ -381,6 +381,15 @@ func clauseDemands(clause Clause, demand []Demand) map[string]Demand {
 			bound[variable.Name] = bound[assignment.Name]
 		}
 	}
+	for _, filter := range clause.LiteralFilters {
+		if variable, ok := filter.Term.(values.Variable); ok {
+			next := bound[variable.Name]
+			// Every matching row must pass the residual filter even when a
+			// call site shares a widened producer with another call.
+			next.Literals = filter.Values
+			bound[variable.Name] = next
+		}
+	}
 	return bound
 }
 

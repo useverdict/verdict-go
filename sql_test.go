@@ -548,8 +548,9 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 		eight(d) if four(d) and four(d);
 		sixteen(d) if eight(d) and eight(d);
 		thirty_two(d) if sixteen(d) and sixteen(d);
-		allow(User:alice, "read", d) if thirty_two(d) and sixteen(d);
-		allow(User:alice, "edit", d) if thirty_two(d) and thirty_two(d);`
+		sixty_four(d) if thirty_two(d) and thirty_two(d);
+		allow(User:alice, "read", d) if sixty_four(d) and sixty_four(d);
+		allow(User:alice, "edit", d) if sixty_four(d) and sixty_four(d) and visible(d);`
 	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Authorization: true, Program: program})
 	if err != nil {
 		t.Fatal(err)
@@ -560,7 +561,7 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 			t.Fatal(err)
 		}
 		if action == "read" {
-			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 48 {
+			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 128 {
 				t.Fatalf("expected inline shared definitions: %s", frag.SQL)
 			}
 		} else if !strings.HasPrefix(frag.SQL, "EXISTS (WITH ") || strings.Count(frag.SQL, `"documents"`) != 1 {
