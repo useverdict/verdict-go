@@ -33,8 +33,9 @@ type Assignment struct {
 
 // Test applies a comparison or antijoin after other clause bindings exist.
 type Test struct {
-	Goal  language.Goal
-	Index int
+	Goal     language.Goal
+	Index    int
+	Relation Relation
 }
 
 // LowerClause prepares bindings and checks comparison and recursion constraints
@@ -46,7 +47,7 @@ func LowerClause(rule language.Rule) (Clause, error) {
 	id := Of(rule.Head)
 	for i, goal := range rule.Body {
 		if goal.Negated || goal.Comparison != "" {
-			clause.Tests = append(clause.Tests, Test{goal, i})
+			clause.Tests = append(clause.Tests, Test{Goal: goal, Index: i, Relation: Of(goal.Atom)})
 			continue
 		}
 		relation := Of(goal.Atom)

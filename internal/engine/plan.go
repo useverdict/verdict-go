@@ -25,14 +25,16 @@ func Invalid(code, format string, args ...any) error {
 }
 
 // Relation identifies a predicate and arity. Overloads with different arities
-// have separate definitions and dependency edges.
+// have separate definitions and dependency edges. A variant identifies a
+// specialized definition within a single query plan.
 type Relation struct {
-	Name  string
-	Arity int
+	Name    string
+	Arity   int
+	variant int
 }
 
 // Of identifies the relation referenced by an atom.
-func Of(atom values.Atom) Relation { return Relation{atom.Name, len(atom.Terms)} }
+func Of(atom values.Atom) Relation { return Relation{Name: atom.Name, Arity: len(atom.Terms)} }
 
 // Definition gathers all producers for a relation in program order.
 type Definition struct {
@@ -101,11 +103,11 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		if err := ValidateSource(source); err != nil {
 			return nil, err
 		}
-		definition := declare(Relation{source.Predicate, len(source.Columns)})
+		definition := declare(Relation{Name: source.Predicate, Arity: len(source.Columns)})
 		definition.Sources = append(definition.Sources, source)
 	}
 	for _, context := range program.Context {
-		definition := declare(Relation{context.Predicate, len(context.Terms)})
+		definition := declare(Relation{Name: context.Predicate, Arity: len(context.Terms)})
 		definition.Context = append(definition.Context, context)
 	}
 	for _, rule := range program.Rules {
@@ -124,11 +126,11 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		if err := validateFact(fact); err != nil {
 			return nil, err
 		}
-		definition := declare(Relation{fact.Name, len(fact.Terms)})
+		definition := declare(Relation{Name: fact.Name, Arity: len(fact.Terms)})
 		definition.Facts = append(definition.Facts, fact)
 	}
 	for _, declaration := range program.Declarations {
-		id := Relation{declaration.Predicate, len(declaration.Terms)}
+		id := Relation{Name: declaration.Predicate, Arity: len(declaration.Terms)}
 		definition := plan.definitions[id]
 		if definition == nil || !coveredDeclaration(definition, declaration) {
 			return nil, Invalid("unmapped-fact", "declaration %s/%d has no table mapping or context source", id.Name, id.Arity)
@@ -154,8 +156,8 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		}
 		terms := []values.Term{values.Variable{Name: "actor"}, values.Variable{Name: "action"}, values.Variable{Name: "resource"}}
 		head := values.Atom{Name: "authorize", Terms: terms}
-		declare(Relation{"allow", 3})
-		declare(Relation{"deny", 3})
+		declare(Relation{Name: "allow", Arity: 3})
+		declare(Relation{Name: "deny", Arity: 3})
 		declare(Of(head)).Rules = []language.Rule{{Index: -1, Head: head, Body: []language.Goal{
 			{Atom: values.Atom{Name: "allow", Terms: terms}},
 			{Atom: values.Atom{Name: "deny", Terms: terms}, Negated: true},
@@ -237,7 +239,7 @@ func (p *Plan) ValidateContext(facts []values.Fact, authorization bool) error {
 		if err := validateFact(fact); err != nil {
 			return err
 		}
-		definition := p.definitions[Relation{fact.Name, len(fact.Terms)}]
+		definition := p.definitions[Relation{Name: fact.Name, Arity: len(fact.Terms)}]
 		if definition == nil || !matchesContext(definition.Context, fact) {
 			return Invalid("invalid-context-fact", "undeclared context signature for %s/%d", fact.Name, len(fact.Terms))
 		}

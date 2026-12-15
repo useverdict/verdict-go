@@ -29,12 +29,26 @@ type SeedJoin struct {
 // WalkSeeds finds the grant joins that supply roots for ancestor(child, root).
 // Every consumer must supply a root, including uses in other rules. Exclude
 // dependencies on unbound walks to avoid introducing cycles between CTEs.
-func (p *Plan) WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands map[Relation][]Demand, uses map[Relation]int) map[Relation][]SeedJoin {
+func WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands map[Relation][]Demand, uses map[Relation]int) map[Relation][]SeedJoin {
 	unbound := func(id Relation) bool {
 		w, ok := walks[id]
 		return ok && w.Start.Query == 0 && demands[id][1-w.Moving].Query == 0
 	}
-	blocked := func(d *Definition) bool { return unbound(d.Relation) }
+	blocked := make(map[Relation]bool)
+	for _, def := range defs {
+		id := def.Relation
+		blocked[id] = unbound(id)
+		for _, clause := range def.Clauses {
+			for _, join := range clause.Joins {
+				blocked[id] = blocked[id] || blocked[join.Relation]
+			}
+			for _, test := range clause.Tests {
+				if test.Goal.Comparison == "" {
+					blocked[id] = blocked[id] || blocked[test.Relation]
+				}
+			}
+		}
+	}
 	seeds := make(map[Relation][]SeedJoin)
 	for _, consumer := range defs {
 		for _, c := range consumer.Clauses {
@@ -53,7 +67,7 @@ func (p *Plan) WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands ma
 				seed := SeedJoin{Name: fixed.Name}
 				found := false
 				for _, j := range c.Joins {
-					if j.Index == call.Index || slices.ContainsFunc(p.Reachable(j.Relation), blocked) {
+					if j.Index == call.Index || blocked[j.Relation] {
 						continue
 					}
 					seed.Joins = append(seed.Joins, j)
@@ -296,7 +310,7 @@ func variablePosition(terms []values.Term, name string) int {
 // AllowsAction reports whether the allow relation can produce the requested action.
 // A variable head or external source prevents elimination.
 func (p *Plan) AllowsAction(action string) bool {
-	definition := p.definitions[Relation{"allow", 3}]
+	definition := p.definitions[Relation{Name: "allow", Arity: 3}]
 	if definition == nil {
 		return false
 	}
