@@ -142,6 +142,18 @@ To evaluate against uncommitted writes in an active transaction, pass `verdictpg
 err = client.Enforce(ctx, alice, "read", roadmap, verdictpgx.WithTx(tx))
 ```
 
+If your application uses `database/sql` with a PostgreSQL driver, use the `stdsql` adapter with its existing `*sql.DB`, `*sql.Conn`, or `*sql.Tx`:
+
+```go
+import verdictsql "useverdict.dev/go/verdict/stdsql"
+
+backend, err := verdictsql.NewBackend(verdictsql.Config{DB: db})
+// Pass backend to verdict.NewAuthorizationClient as in the example above.
+// For an active transaction, pass verdictsql.WithTx(tx) to a client method.
+```
+
+The application registers and configures its PostgreSQL `database/sql` driver. `WithDB` and `WithConn` also select a handle for an individual call.
+
 See [`examples/document-sharing/`](examples/document-sharing/) for a complete runnable PostgreSQL example with schema and seed data.
 
 ## Authoring and testing policies locally
@@ -191,6 +203,7 @@ result, err := general.Query(ctx, verdict.Query{
 | [`useverdict.dev/go/verdict`](.) | Authorization and general program clients (`Authorize`, `Enforce`, `Enumerate`, `Filter`, `Check`, `Query`, `Prove`, `SQL`) |
 | [`useverdict.dev/go/verdict/postgres`](postgres) | Driver-neutral PostgreSQL backend (`NewBackend`, `NewSQLCompiler`) |
 | [`useverdict.dev/go/verdict/pgx`](pgx) | `pgx/v5` adapter (`NewBackend`, `WithPool`, `WithConn`, `WithTx`) |
+| [`useverdict.dev/go/verdict/stdsql`](stdsql) | `database/sql` PostgreSQL adapter (`NewBackend`, `WithDB`, `WithConn`, `WithTx`) |
 
 ## License
 
