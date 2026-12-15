@@ -15,7 +15,7 @@ import (
 // the mapped table. More general rules retain the ordinary relation renderer.
 func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engine.Relation) (string, bool) {
 	if root.Arity == 0 || r.proof || r.request.Fragment || len(r.request.Candidates) != 0 ||
-		r.request.Distinct || r.request.Limit > 0 || r.request.Outer != nil || r.request.Projection != nil {
+		r.request.Outer != nil || r.request.Projection != nil {
 		return "", false
 	}
 	sources, positions := forwardingSources(definitions, root)
@@ -71,7 +71,7 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 			if len(selections) == 0 {
 				selections = append(selections, "1 AS unit")
 			}
-			selectSQL = "SELECT DISTINCT " + strings.Join(selections, ", ")
+			selectSQL = selectPrefix(!r.request.distinctBindings()) + strings.Join(selections, ", ")
 		}
 		branches = append(branches, selectSQL+" FROM "+RelationName(source.Schema, source.Table)+" AS s WHERE "+strings.Join(predicates, " AND "))
 	}
@@ -86,6 +86,9 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 	}
 	if r.request.Mode == Check {
 		return "SELECT EXISTS (" + strings.Join(branches, " UNION ALL ") + ") AS result", true
+	}
+	if r.request.distinctBindings() {
+		return r.bindingsSQL([]string{"*"}, " FROM ("+strings.Join(branches, " UNION ALL ")+") AS forwarded"), true
 	}
 	return strings.Join(branches, " UNION "), true
 }

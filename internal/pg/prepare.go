@@ -65,9 +65,10 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		return Statement{}, err
 	}
 	cached := template{
-		statement: Statement{SQL: statement.SQL, Origins: statement.Origins, Bindings: statement.Bindings, ComparisonValidation: statement.ComparisonValidation, StaticFalse: statement.StaticFalse, NativeProjection: statement.NativeProjection, ProofPath: statement.ProofPath},
+		statement: statement,
 		slots:     make([]slot, len(statement.Origins)),
 	}
+	cached.statement.Parameters = nil
 	for i, origin := range statement.Origins {
 		cached.slots[i] = parameterSlot(origin, statement.Parameters[i])
 	}
@@ -136,7 +137,7 @@ func shape(request Request) string {
 	var key strings.Builder
 	fmt.Fprintf(&key, "%d/%t/%d/%d/%t/%q", request.Mode, request.Distinct, request.Limit, request.Start, request.Fragment, request.Query.Name)
 	if request.Outer != nil {
-		fmt.Fprintf(&key, "/outer:%q:%d:%q:%q", request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
+		fmt.Fprintf(&key, "/outer:%t:%q:%d:%q:%q", request.Correlated, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
