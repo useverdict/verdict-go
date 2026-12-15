@@ -193,8 +193,10 @@ type Demand struct {
 
 // SpecializeDemands selects producers compatible with every use of a relation.
 // Shared definitions receive only the demands common to all their call sites.
-// A surviving recursive step keeps its entire definition unrestricted.
-func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand) {
+// Only the invariant argument of a linear step constrains its base rules.
+// The renderer can use the moving argument to walk back to those base rows.
+func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand, map[Relation]Walk) {
+	walks := make(map[Relation]Walk)
 	demands := map[Relation][]Demand{root: input}
 	selected := slices.Clone(definitions)
 	for i := len(definitions) - 1; i >= 0; i-- {
@@ -207,11 +209,19 @@ func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input
 		}
 		view := p.selectDemand(definition, demand)
 		selected[i] = view
-		for _, clause := range view.Clauses {
-			var bound map[string]Demand
-			if !view.Recursive {
-				bound = clauseDemands(clause, demand)
+		if view.Recursive {
+			if step, ok := view.LinearStep(); ok {
+				walks[id] = Walk{LinearStep: step, Start: demand[step.Moving]}
+				demand = slices.Clone(demand)
+				demand[step.Moving] = Demand{}
+				demands[id] = demand
+			} else {
+				demand = nil
+				demands[id] = nil
 			}
+		}
+		for _, clause := range view.Clauses {
+			bound := clauseDemands(clause, demand)
 			for _, join := range clause.Joins {
 				if !join.Self {
 					p.mergeCallDemand(demands, join.Relation, join.Terms, bound)
@@ -224,11 +234,9 @@ func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input
 				}
 			}
 		}
-		if view.Recursive {
-			demands[id] = nil
-		}
 	}
-	return slices.DeleteFunc(selected, func(definition *Definition) bool { return definition == nil }), demands
+	selected = slices.DeleteFunc(selected, func(definition *Definition) bool { return definition == nil })
+	return selected, demands, walks
 }
 
 func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition {

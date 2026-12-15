@@ -146,3 +146,30 @@ func TestSpecializeLiteralCache(t *testing.T) {
 		}
 	}
 }
+
+func TestRecursiveDemands(t *testing.T) {
+	for _, physical := range []string{"uuid", "text", "varchar", "integer", "bigint"} {
+		t.Run(physical, func(t *testing.T) {
+			typ := "Folder"
+			req := authorizationRequest("read", typ, "folder")
+			if numeric(physical) {
+				typ = "int"
+				req.Query.Terms[2] = values.Int(42)
+			}
+			c := specializationCompiler(t, `
+				@table("shares", actor:"uuid", folder:"`+physical+`") declare share(user: User, folder: `+typ+`);
+				@table("edges", child:"`+physical+`", parent:"`+physical+`") @where(deleted_at == null)
+				declare edge(child: `+typ+`, parent: `+typ+`);
+				access(u,f) if share(u,f);
+				access(u,f) if edge(f,p) and access(u,p);
+				allow(u,"read",f) if access(u,f);`)
+			stmt, err := c.Prepare(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(stmt.SQL, "(candidate, node)") || !strings.Contains(stmt.SQL, `"actor" = CASE WHEN`) || !strings.Contains(stmt.SQL, `"deleted_at" IS NULL`) {
+				t.Fatal(stmt.SQL)
+			}
+		})
+	}
+}

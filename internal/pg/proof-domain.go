@@ -2,6 +2,7 @@ package pg
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
@@ -124,4 +125,34 @@ func (d *proofDomain) sourceTests(source language.Source) []string {
 		}
 	}
 	return nil
+}
+
+// singleWalkRule rejects alternative facts and sources that a native walk
+// could otherwise drop.
+func singleWalkRule(definition *engine.Definition) (language.Rule, bool) {
+	if definition == nil || definition.Recursive || len(definition.Rules) != 1 ||
+		len(definition.Sources)+len(definition.Facts)+len(definition.Context) != 0 {
+		return language.Rule{}, false
+	}
+	return definition.Rules[0], true
+}
+
+// forwardedWalkAction keeps every actor and resource position and records the
+// bound action guard as an independent SQL parameter.
+func forwardedWalkAction(definition *engine.Definition) (engine.Relation, values.GroundTerm, bool) {
+	rule, ok := singleWalkRule(definition)
+	if !ok || len(rule.Head.Terms) != 3 || len(rule.Body) != 1 {
+		return engine.Relation{}, values.GroundTerm{}, false
+	}
+	goal := rule.Body[0]
+	actor, actorVariable := rule.Head.Terms[0].(values.Variable)
+	node, nodeVariable := rule.Head.Terms[2].(values.Variable)
+	action, literal := rule.Head.Terms[1].(values.GroundTerm)
+	if goal.Negated || goal.Comparison != "" || !actorVariable || !nodeVariable ||
+		actor.Type != "" || node.Type != "" || actor.Name == node.Name ||
+		!literal || action.Kind() != "string" ||
+		!slices.Equal(goal.Atom.Terms, []values.Term{actor, node}) {
+		return engine.Relation{}, values.GroundTerm{}, false
+	}
+	return engine.Of(goal.Atom), action, true
 }

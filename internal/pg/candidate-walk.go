@@ -1,7 +1,6 @@
 package pg
 
 import (
-	"fmt"
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
@@ -9,34 +8,112 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-// candidateWalk computes the reverse closure from each candidate, then tests
-// whether that closure reaches a mapped grant for the bound actor.
-func (r *renderer) candidateWalk(definition *engine.Definition) string {
-	actor := r.queryGround(0, r.request.Query.Terms[0].(values.GroundTerm))
-	edge := r.walk.Edges
-	tag := literal(edge.Columns[0].Tag)
-	child := "e." + Quote(edge.Columns[0].Name)
-	parent := "e." + Quote(edge.Columns[1].Name)
-	name := allocateName(r.plan.MappedNames(), "candidate_walk")
-	var grants []string
-	for _, mapping := range r.walk.Grants {
-		user := "g." + Quote(mapping.Columns[0].Name)
-		resource := "g." + Quote(mapping.Columns[1].Name)
-		physical := language.PhysicalType(mapping.Columns[0].Physical)
-		if physical == "text" {
-			user += " COLLATE \"C\""
-		}
-		grants = append(grants, fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS g WHERE %s = %s AND %s COLLATE \"C\" = w.node)",
-			RelationName(mapping.Schema, mapping.Table), user, nativeBound(actor.value, physical), resource))
+// A reverse walk carries the requested key alongside each visited node.
+// Joining the original base rules at the visited node preserves the distinction
+// between a direct grant and a strict ancestor relation.
+func (r *renderer) canReverse(id engine.Relation, step engine.LinearStep) bool {
+	d := r.walks[id].Start
+	key := r.storage(id, step.Moving)
+	if d.Query == 0 || key.tag == "" || key.tag != d.Tag ||
+		key.tag != r.storage(step.Edge, 0).tag || key.tag != r.storage(step.Edge, 1).tag {
+		return false
 	}
-	return fmt.Sprintf(
-		"%s(t0_tag, t0_value, t1_tag, t1_value) AS (\n"+
-			"WITH RECURSIVE %s(candidate, node) AS (\n"+
-			"SELECT value COLLATE \"C\", value COLLATE \"C\" FROM %s WHERE tag = %s\n"+
-			"UNION\n"+
-			"SELECT w.candidate, %s::text COLLATE \"C\" FROM %s AS w JOIN %s AS e ON %s COLLATE \"C\" = w.node WHERE %s IS NOT NULL\n"+
-			") SELECT DISTINCT %s, %s, %s, w.candidate FROM %s AS w WHERE %s\n)",
-		r.names[definition.Relation], name, r.candidateName, tag, parent, name,
-		RelationName(edge.Schema, edge.Table), child, parent,
-		actor.tag, actor.value, tag, name, strings.Join(grants, " OR "))
+	if key.physical != r.storage(step.Edge, 1-step.From).physical && key.physical != "text" && key.physical != "bigint" {
+		return false
+	}
+	if queryDemands(r.request)[d.Query-1].Tag != key.tag {
+		return false
+	}
+	// Reversing replaces the step's tag checks with native comparisons.
+	// Keep the original step when any type qualifier could reject a row.
+	matches := func(rel engine.Relation, terms []values.Term) bool {
+		for i, term := range terms {
+			if typ := term.(values.Variable).Type; typ != "" && language.Tag(typ) != r.storage(rel, i).tag {
+				return false
+			}
+		}
+		return true
+	}
+	for _, j := range step.Rule.Joins {
+		if !matches(j.Relation, j.Terms) {
+			return false
+		}
+	}
+	return matches(id, step.Rule.Head.Terms)
+}
+
+func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, base string) string {
+	id := def.Relation
+	m := step.Moving
+	key := r.storage(id, m)
+	pos := r.walks[id].Start.Query - 1
+	var value, from string
+	if input, ok := r.request.Query.Terms[pos].(values.GroundTerm); ok {
+		value = nativeBound(r.queryGround(pos, input).value, key.physical)
+	} else if outer := r.request.Outer; outer != nil && outer.Position == pos {
+		from = " FROM " + r.outerName
+		value = r.outerTerm().native
+		if key.physical != outer.Physical {
+			value = nativeBound(r.outerTerm().value, key.physical)
+		}
+	} else {
+		from = " FROM " + r.candidateName
+		value = "native"
+		if r.candidateType != key.physical {
+			value = nativeBound("value", key.physical)
+		}
+	}
+	if key.physical == "text" {
+		value = "(" + value + `)::text COLLATE "C"`
+	}
+	walk := allocateName(r.plan.MappedNames(), "verdict_walk")
+	node := physicalTerm(literal(key.tag), "w.node", key.physical)
+	edge := r.relationTerm(step.Edge, "e", step.From)
+	next := r.relationTerm(step.Edge, "e", 1-step.From)
+	nextValue := next.native
+	if key.physical != next.physical {
+		// A literal grant can widen UUID storage to canonical text.
+		if key.physical == "text" {
+			nextValue = next.value
+		} else if numeric(key.physical) {
+			nextValue = "(" + next.native + ")::" + key.physical
+		}
+	}
+	terms := []termSQL{r.relationTerm(id, "b", 0), r.relationTerm(id, "b", 1)}
+	match := equal(node, terms[m])
+	terms[m] = physicalTerm(literal(key.tag), "w.candidate", key.physical)
+	// Keep index probes parameterized even when PostgreSQL overestimates
+	// the size of the recursive work table for a batch of candidates.
+	hop := " CROSS JOIN LATERAL (SELECT " + nextValue + " AS node FROM " + r.input(step.Edge, "e") + " WHERE " + equal(edge, node) + " OFFSET 0) AS hop"
+	input := "(SELECT " + value + " AS node" + from + ") AS w"
+	seed := "SELECT w.node, w.node FROM " + input + " WHERE w.node IS NOT NULL"
+	result := "SELECT DISTINCT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") ON " + match
+	if def.StrictClosure(step) {
+		seed = "SELECT w.node, hop.node FROM " + input + hop
+		terms[1-m] = node
+		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w"
+	} else if reflexiveBase(def) {
+		// Several candidates can reach the same ancestor. Test its existence
+		// once, including any row filter on the reflexive base.
+		terms[1-m] = node
+		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" +
+			"SELECT n.node FROM (SELECT DISTINCT node FROM " + walk + ") AS n WHERE EXISTS (" +
+			"SELECT 1 FROM (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") WHERE " +
+			equal(physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
+	}
+	return "WITH RECURSIVE " + walk + "(candidate, node) AS (\n" + seed +
+		"\nUNION\nSELECT w.candidate, hop.node FROM " + walk + " AS w" + hop + "\n) " + result
+}
+
+func reflexiveBase(def *engine.Definition) bool {
+	if len(def.Sources)+len(def.Context)+len(def.Facts) != 0 || len(def.Clauses) != 2 {
+		return false
+	}
+	for _, c := range def.Clauses {
+		if !c.Recursive {
+			v, ok := c.Head.Terms[0].(values.Variable)
+			return ok && v == c.Head.Terms[1]
+		}
+	}
+	return false
 }

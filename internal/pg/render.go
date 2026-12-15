@@ -35,6 +35,7 @@ type Request struct {
 	Fragment   bool
 	Outer      *OuterColumn
 	Correlated bool
+	Traversal  string
 	Projection *TypedColumn
 }
 
@@ -72,6 +73,7 @@ type OuterColumn struct {
 type renderer struct {
 	plan             *engine.Plan
 	candidateName    string
+	candidateType    string
 	outerName        string
 	gates            []string
 	deduplicateSeeds map[engine.Relation]bool
@@ -85,7 +87,9 @@ type renderer struct {
 	inline           map[engine.Relation]string
 	emptyRelations   map[engine.Relation]bool
 	layouts          map[engine.Relation][]storage
-	walk             engine.GrantWalk
+	walks            map[engine.Relation]engine.Walk
+	seedJoins        map[engine.Relation][]engine.SeedJoin
+	actorWalk        bool
 	proof            bool
 	proofDomain      *proofDomain
 	comparisonGuards []string
@@ -117,25 +121,23 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if query, ok := r.mappedForwarding(definitions, root); ok {
 		return r.finish(query, maxParameters, maxSQLBytes)
 	}
-	if query, ok := r.mappedReachability(definitions, root); ok {
-		return r.finish(query, maxParameters, maxSQLBytes)
-	}
 	optimize := !r.proof && plan.DemandSafe(definitions, root)
 	if optimize {
 		if action, ok := plan.BoundAction(request.Query); ok {
 			definitions = plan.SelectAction(definitions, root, action)
-			if actor, ground := request.Query.Terms[0].(values.GroundTerm); root.Name == "authorize" && ground && candidateTag(request.Candidates) != "" {
-				if walk, eligible := plan.CandidateReachability(definitions, actor, action.Text(), request.Candidates); eligible {
-					r.walk = walk
-				}
-			}
 		}
 	}
 	if query, ok := r.mappedJoins(definitions, root); ok {
 		return r.finish(query, maxParameters, maxSQLBytes)
 	}
 	if optimize {
-		definitions, r.demands = plan.SpecializeDemands(definitions, root, queryDemands(request))
+		input := queryDemands(request)
+		r.actorWalk = request.Outer != nil && request.Outer.Position == 2 && request.Traversal == "actor" &&
+			slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
+		if r.actorWalk {
+			input[2].Query = 0
+		}
+		definitions, r.demands, r.walks = plan.SpecializeDemands(definitions, root, input)
 		r.groundBinds = make(map[int]termSQL)
 		r.planStorage(definitions)
 		r.inline = make(map[engine.Relation]string)
@@ -170,36 +172,54 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if scopeProof {
 		ctes = r.prepareProofDomain(definitions, root, reserved)
 	}
-	r.output.Predicate = request.Outer != nil && !request.Correlated && optimize && inlineForMembership(definitions, root)
+	r.output.Predicate = r.actorWalk || request.Outer != nil && !request.Correlated && optimize && inlineForMembership(definitions, root)
 	if request.Outer != nil && !r.output.Predicate {
 		ctes = append(ctes, r.outerName+"(value) AS (SELECT "+request.Outer.Reference+")")
+	}
+	uses := engine.RelationUses(definitions)
+	edges := make(map[engine.Relation]bool)
+	if len(r.walks) > 0 {
+		r.seedJoins = plan.WalkSeeds(definitions, r.walks, r.demands, uses)
+		for id, walk := range r.walks {
+			edges[walk.Edge] = true
+			if len(request.Candidates) > 0 && walk.Start.Query == 3 && r.canReverse(id, walk.LinearStep) {
+				r.candidateType = candidatePhysical(request.Candidates)
+			}
+		}
 	}
 	if len(request.Candidates) > 0 {
 		ctes = append(ctes, r.candidateRelation())
 	}
-	recursive := false
-	uses := engine.RelationUses(definitions)
+	recursive := slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
+	hoist := r.output.Predicate || recursive && request.Outer != nil && optimize && !request.Correlated
 	for _, definition := range definitions {
 		id := definition.Relation
-		recursive = recursive || definition.Recursive
-		if id == r.walk.Path {
-			ctes = append(ctes, r.candidateWalk(definition))
-			continue
-		}
-		if r.output.Predicate && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
+		if hoist && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
 			definition = r.extractGates(definition)
 		}
 		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
 			r.emptyRelations[id] = true
 		}
-		if optimize && !definition.Recursive && (r.output.Predicate || uses[id] <= 1 || r.emptyRelations[id]) {
+		if optimize && !definition.Recursive && (r.output.Predicate && !r.actorWalk || uses[id] <= 1 || r.emptyRelations[id]) {
 			r.inline[id] = "(" + body + ")"
 		} else {
-			ctes = append(ctes, fmt.Sprintf("%s(%s) AS (\n%s\n)", r.names[id], strings.Join(columns, ", "), body))
+			hint := ""
+			if edges[id] && !definition.Recursive {
+				hint = "NOT MATERIALIZED "
+			}
+			ctes = append(ctes, fmt.Sprintf("%s(%s) AS %s(\n%s\n)", r.names[id], strings.Join(columns, ", "), hint, body))
 		}
 	}
-	query := r.query(root)
+	prefix := ""
+	if len(ctes) > 0 {
+		prefix = "WITH "
+		if recursive {
+			prefix = "WITH RECURSIVE "
+		}
+		prefix += strings.Join(ctes, ",\n") + "\n"
+	}
+	query := r.query(root, prefix)
 	if len(r.comparisonGuards) != 0 {
 		if request.Fragment {
 			return Statement{}, &engine.Error{Category: "unsupported-evaluation", Code: "unsupported-subquery-comparison", Message: "SQL fragments cannot evaluate dynamic identity ordering"}
@@ -215,15 +235,18 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		engine.Impossible(definitions, root, request.Context) {
 		return Statement{SQL: "SELECT FALSE AS result", StaticFalse: true}, nil
 	}
-	if len(ctes) > 0 {
-		prefix := "WITH "
-		if recursive {
-			prefix = "WITH RECURSIVE "
+	if !r.output.Predicate {
+		query = prefix + query
+		if len(r.gates) > 0 {
+			query = "EXISTS (" + query + ")"
+			r.output.Predicate = true
 		}
-		query = prefix + strings.Join(ctes, ",\n") + "\n" + query
+	}
+	if len(r.gates) > 0 {
+		query = "(" + strings.Join(r.gates, " AND ") + " AND " + query + ")"
 	}
 	statement, err := r.finish(query, maxParameters, maxSQLBytes)
-	if err != nil && r.output.Predicate {
+	if err != nil && r.output.Predicate && !request.Correlated && !r.actorWalk {
 		request.Correlated = true
 		return renderRequest(plan, request, maxParameters, maxSQLBytes, scopeProof)
 	}
@@ -249,6 +272,8 @@ func (r *renderer) finish(query string, maxParameters, maxSQLBytes int) (Stateme
 func (r *renderer) definition(definition *engine.Definition) (string, []string) {
 	name := r.names[definition.Relation]
 	var seeds, steps []string
+	walk, linear := r.walks[definition.Relation]
+	reverse := linear && r.canReverse(definition.Relation, walk.LinearStep)
 	for _, source := range definition.Sources {
 		seeds = append(seeds, r.source(definition.Relation, source))
 	}
@@ -264,7 +289,9 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 	}
 	for _, clause := range definition.Clauses {
 		if clause.Recursive {
-			steps = append(steps, r.rule(clause, false))
+			if !reverse {
+				steps = append(steps, r.rule(clause, false))
+			}
 		} else {
 			seeds = append(seeds, r.rule(clause, false))
 		}
@@ -273,6 +300,11 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 		seeds = append(seeds, r.empty(definition.Arity))
 	}
 	body := strings.Join(seeds, "\nUNION ALL\n")
+	if reverse {
+		body = r.reverseWalk(definition, walk.LinearStep, body)
+	} else if linear {
+		body = r.forwardSeeds(definition.Relation, walk.LinearStep, body)
+	}
 	if len(steps) != 0 {
 		body = "(" + body + ")\nUNION\nSELECT step.* FROM " + name + " AS recursive_row CROSS JOIN LATERAL (" +
 			strings.Join(steps, "\nUNION ALL\n") + ") AS step"
@@ -518,6 +550,10 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 func (r *renderer) candidateRelation() string {
 	value := r.arrayParameter(candidateColumn(r.request.Candidates, false), "candidate-array:value", "text")
 	tag := candidateTag(r.request.Candidates)
+	if r.candidateType != "" {
+		// Keep the driver bind compatible with text arrays in both adapters.
+		return r.candidateName + "(tag, value, native) AS (SELECT " + literal(tag) + ", id::text, id FROM unnest(" + value + "::" + r.candidateType + "[]) AS candidate(id))"
+	}
 	if tag != "" {
 		return r.candidateName + "(tag, value) AS (SELECT " + literal(tag) + ", value FROM unnest(" + value + ") AS candidate(value))"
 	}
@@ -557,7 +593,7 @@ func candidateColumn(candidates []values.GroundTerm, tags bool) []string {
 	return column
 }
 
-func (r *renderer) query(root engine.Relation) string {
+func (r *renderer) query(root engine.Relation, prefix string) string {
 	var selections, tests []string
 	bound := make(map[string]termSQL)
 	seen := make(map[string]bool)
@@ -592,7 +628,7 @@ func (r *renderer) query(root engine.Relation) string {
 		from += " AS root(" + strings.Join(names, ", ") + ")"
 	}
 	if r.output.Predicate {
-		return r.membershipPredicate(bound["value"], from, tests)
+		return r.membershipPredicate(bound["value"], from, tests, prefix)
 	}
 	if r.request.Outer != nil {
 		tests = append(tests, r.outerName+".value IS NOT NULL", equal(bound["value"], r.outerTerm()))
@@ -769,6 +805,10 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 // reorders the tag and scalar predicates.
 func (r *renderer) candidateMatch(value termSQL) string {
 	tag, text := r.candidateName+".tag", r.candidateName+".value"
+	if r.candidateType != "" && value.physical == r.candidateType {
+		candidate := physicalTerm(tag, r.candidateName+".native", r.candidateType)
+		return "EXISTS (SELECT 1 FROM " + r.candidateName + " WHERE " + equal(value, candidate) + ")"
+	}
 	candidate := termSQL{tag: tag, value: text}
 	switch value.physical {
 	case "text", "uuid":
@@ -942,6 +982,7 @@ func queryDemands(request Request) []engine.Demand {
 				input[i].Tag = language.Tag(term.Type)
 			}
 			if term.Name == "candidate" && len(request.Candidates) != 0 {
+				input[i].Tag = candidateTag(request.Candidates)
 				input[i].Query = i + 1
 			}
 		}
