@@ -77,19 +77,23 @@ func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine
 	column := func(source language.Source, i int) string {
 		return "s." + Quote(source.Columns[i].Name) + ` COLLATE "C"`
 	}
+	projected := func(source language.Source, i int) string {
+		return "s." + Quote(source.Columns[i].Name) + `::text COLLATE "C"`
+	}
 	edge := graph.walk.Edges
 	child, parent := column(edge, 0), column(edge, 1)
+	childText, parentText := projected(edge, 0), projected(edge, 1)
 	var grantRows []string
 	for _, grant := range graph.walk.Grants {
 		resource := column(grant, 1)
 		grantRows = append(grantRows, fmt.Sprintf("SELECT %s, %s FROM %s AS s WHERE %s = %s AND %s IN (SELECT node FROM %s)",
-			resource, literal(grant.Predicate), table(grant), column(grant, 0), actor, resource, nodes))
+			projected(grant, 1), literal(grant.Predicate), table(grant), column(grant, 0), actor, resource, nodes))
 	}
 	ctes := []string{
-		fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT %s FROM %s AS w JOIN %s AS s ON %s = w.node WHERE %s IS NOT NULL)`, nodes, node, guard, parent, nodes, table(edge), child, parent),
+		fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT %s FROM %s AS w JOIN %s AS s ON %s = w.node WHERE %s IS NOT NULL)`, nodes, node, guard, parentText, nodes, table(edge), child, parent),
 		fmt.Sprintf("%s(node, route) AS (%s)", grants, strings.Join(grantRows, " UNION ALL ")),
 		fmt.Sprintf("%s AS (SELECT 1 FROM %s LIMIT 1)", admitted, grants),
-		fmt.Sprintf("%s(node, depth) AS (SELECT node, 0 FROM %s UNION SELECT %s, d.depth + 1 FROM %s AS d JOIN %s AS s ON %s = d.node WHERE d.depth < (SELECT count(*) - 1 FROM %s) AND %s IN (SELECT node FROM %s))", distances, grants, child, distances, table(edge), parent, nodes, child, nodes),
+		fmt.Sprintf("%s(node, depth) AS (SELECT node, 0 FROM %s UNION SELECT %s, d.depth + 1 FROM %s AS d JOIN %s AS s ON %s = d.node WHERE d.depth < (SELECT count(*) - 1 FROM %s) AND %s IN (SELECT node FROM %s))", distances, grants, childText, distances, table(edge), parent, nodes, child, nodes),
 		fmt.Sprintf("%s(node, depth) AS (SELECT node, min(depth) FROM %s GROUP BY node)", ranks, distances),
 		fmt.Sprintf("%s(node, path, depth) AS (SELECT r.node, ARRAY[r.node], r.depth FROM %s AS r WHERE r.node = %s UNION ALL SELECT next.node, p.path || next.node, next.depth FROM %s AS p CROSS JOIN LATERAL (SELECT r.node, r.depth FROM %s AS s JOIN %s AS r ON %s = r.node WHERE %s = p.node AND r.depth = p.depth - 1 ORDER BY r.node LIMIT 1) AS next)", recovery, ranks, node, recovery, table(edge), ranks, parent, child),
 	}

@@ -66,13 +66,13 @@ func (r *renderer) mappedCollection(definitions []*engine.Definition, root engin
 		return fmt.Sprintf("%s AS t0_tag, %s AS t0_value", literal(node.Tag()), resource)
 	}
 	step := func(from, to int, candidate string) string {
-		return fmt.Sprintf(`SELECT %s%s COLLATE "C" FROM %s AS path JOIN %s AS s ON %s COLLATE "C" = path.node WHERE %s IS NOT NULL`,
+		return fmt.Sprintf(`SELECT %s%s::text COLLATE "C" FROM %s AS path JOIN %s AS s ON %s COLLATE "C" = path.node WHERE %s IS NOT NULL`,
 			candidate, column(graph.Edges, to), walk, table(graph.Edges), column(graph.Edges, from), column(graph.Edges, to))
 	}
 	if len(candidates) == 0 {
 		var arms []string
 		for _, grant := range graph.Grants {
-			arms = append(arms, fmt.Sprintf(`SELECT %s COLLATE "C" FROM %s AS s WHERE %s AND %s AND %s IS NOT NULL`,
+			arms = append(arms, fmt.Sprintf(`SELECT %s::text COLLATE "C" FROM %s AS s WHERE %s AND %s AND %s IS NOT NULL`,
 				column(grant, 1), table(grant), allow, actorMatches(grant), column(grant, 1)))
 		}
 		arms = append(arms, step(1, 0, ""))

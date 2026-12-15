@@ -61,7 +61,7 @@ func (p *Plan) MappedTextReachability(id Relation, actor, node values.GroundTerm
 		return GrantWalk{}, false
 	}
 	for _, grant := range walk.Grants {
-		if grant.Columns[0].Physical != "text" {
+		if language.PhysicalType(grant.Columns[0].Physical) != "text" {
 			return GrantWalk{}, false
 		}
 	}
@@ -104,6 +104,7 @@ func forwardedPath(allow *Definition, action string) (Relation, bool) {
 }
 
 func (p *Plan) linearGrantWalk(id Relation, actor values.GroundTerm, resourceTag, physical string) (GrantWalk, bool) {
+	physical = language.PhysicalType(physical)
 	walk := GrantWalk{Path: id}
 	path := p.definitions[id]
 	if path == nil || len(path.Clauses) < 2 || !rulesOnly(path, len(path.Clauses)) {
@@ -120,7 +121,7 @@ func (p *Plan) linearGrantWalk(id Relation, actor values.GroundTerm, resourceTag
 			}
 			source, ok := p.singleMapped(clause.Joins[0].Relation)
 			if !ok || source.Columns[0].Tag != actor.Tag() ||
-				source.Columns[1].Tag != resourceTag || source.Columns[1].Physical != physical {
+				source.Columns[1].Tag != resourceTag || language.PhysicalType(source.Columns[1].Physical) != physical {
 				return walk, false
 			}
 			walk.Grants = append(walk.Grants, source)
@@ -141,7 +142,7 @@ func (p *Plan) linearGrantWalk(id Relation, actor values.GroundTerm, resourceTag
 		}
 		source, ok := p.singleMapped(edge.Relation)
 		if !ok || source.Columns[0].Tag != resourceTag || source.Columns[1].Tag != resourceTag ||
-			source.Columns[0].Physical != physical || source.Columns[1].Physical != physical {
+			language.PhysicalType(source.Columns[0].Physical) != physical || language.PhysicalType(source.Columns[1].Physical) != physical {
 			return walk, false
 		}
 		if walk.Edges.Table != "" {
