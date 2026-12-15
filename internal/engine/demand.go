@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/language"
-
 	"useverdict.dev/go/verdict/internal/values"
 )
 
@@ -22,61 +21,89 @@ func (p *Plan) BoundAction(query values.Atom) (values.GroundTerm, bool) {
 // ActionClass partitions cache entries by the finite program action inventory.
 // All other action values select the same routes and remain SQL parameters.
 func (p *Plan) ActionClass(action values.GroundTerm) string {
-	for _, name := range []string{"allow", "deny"} {
-		if definition := p.definitions[Relation{name, 3}]; definition != nil {
-			for _, clause := range definition.Clauses {
-				if clause.Head.Terms[1] == action {
-					return "/action:" + action.Text()
-				}
-			}
-			for _, fact := range definition.Facts {
-				if fact.Terms[1] == action {
-					return "/action:" + action.Text()
-				}
-			}
-		}
+	if action.Kind() == "string" && p.HasLiteral(action) {
+		return "/action:" + action.Text()
 	}
 	return ""
 }
 
-// DemandSafe reports whether restricting inputs can preserve request-wide
-// diagnostics. Ordering and runtime operands retain their unrestricted scan.
-func DemandSafe(definitions []*Definition) bool {
-	for _, definition := range definitions {
-		for _, clause := range definition.Clauses {
-			if len(clause.Unbound) != 0 || hasRuntime(clause.Head.Terms) {
-				return false
+// HasLiteral identifies values that can select distinct producers in a cached query.
+func (p *Plan) HasLiteral(value values.GroundTerm) bool { return p.programLiterals[value] }
+
+func programLiterals(program language.Program) map[values.GroundTerm]bool {
+	result := make(map[values.GroundTerm]bool)
+	add := func(terms ...values.Term) {
+		for _, term := range terms {
+			if v, ok := term.(values.GroundTerm); ok {
+				result[v] = true
 			}
-			for _, join := range clause.Joins {
-				if hasRuntime(join.Terms) {
-					return false
-				}
+		}
+	}
+	for _, v := range program.Constants {
+		add(v)
+	}
+	for _, fact := range program.Facts {
+		for _, v := range fact.Terms {
+			add(v)
+		}
+	}
+	for _, rule := range program.Rules {
+		add(rule.Head.Terms...)
+		for _, goal := range rule.Body {
+			add(goal.Atom.Terms...)
+			add(goal.Left, goal.Right)
+		}
+	}
+	for _, signature := range append(slices.Clone(program.Context), program.Declarations...) {
+		for _, term := range signature.Terms {
+			if term.Literal != nil {
+				add(*term.Literal)
+			}
+		}
+	}
+	var visit func(*language.WhereExpr)
+	visit = func(expr *language.WhereExpr) {
+		if expr == nil {
+			return
+		}
+		if expr.Literal != nil {
+			add(*expr.Literal)
+		}
+		visit(expr.Left)
+		visit(expr.Right)
+	}
+	for _, source := range program.Sources {
+		visit(source.Where)
+		for _, col := range source.Columns {
+			if col.Literal != nil {
+				add(*col.Literal)
+			}
+		}
+	}
+	return result
+}
+
+// DemandSafe keeps request-wide ordering diagnostics when an operand may be an identity.
+// The generated authorize rule only consumes deny through a fully bound antijoin.
+func (p *Plan) DemandSafe(definitions []*Definition, root Relation) bool {
+	for _, definition := range definitions {
+		negativeDeny := p.authorization && root == (Relation{"authorize", 3}) && definition.Relation == (Relation{"deny", 3})
+		for _, clause := range definition.Clauses {
+			if len(clause.Unbound) != 0 && !negativeDeny {
+				return false
 			}
 			for _, test := range clause.Tests {
 				goal := test.Goal
 				switch goal.Comparison {
-				case "":
-					if hasRuntime(goal.Atom.Terms) {
+				case "<", "<=", ">", ">=":
+					if p.MayCompareIdentity(clause, goal.Left, goal.Right) {
 						return false
 					}
-				case "=", "==", "!=":
-					if hasRuntime([]values.Term{goal.Left, goal.Right}) {
-						return false
-					}
-				default:
-					return false
 				}
 			}
 		}
 	}
 	return true
-}
-
-func hasRuntime(terms []values.Term) bool {
-	return slices.ContainsFunc(terms, func(term values.Term) bool {
-		_, runtime := term.(values.Runtime)
-		return runtime
-	})
 }
 
 // SelectAction removes incompatible action heads and their unused dependencies.
@@ -156,10 +183,12 @@ func RelationUses(definitions []*Definition) map[Relation]int {
 }
 
 // Demand constrains one relation position. Query is the one-based position of
-// a ground, correlated, or candidate input, or zero when only the logical type is known.
+// a ground, correlated, or candidate input. Literals lists the possible values
+// when known. Only demands without a query position use static SQL parameters.
 type Demand struct {
-	Tag   string
-	Query int
+	Tag      string
+	Query    int
+	Literals []values.GroundTerm
 }
 
 // SpecializeDemands selects producers compatible with every use of a relation.
@@ -185,13 +214,13 @@ func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input
 			}
 			for _, join := range clause.Joins {
 				if !join.Self {
-					mergeCallDemand(demands, join.Relation, join.Terms, bound)
+					p.mergeCallDemand(demands, join.Relation, join.Terms, bound)
 				}
 			}
 			for _, test := range clause.Tests {
 				if test.Goal.Comparison == "" {
 					atom := test.Goal.Atom
-					mergeCallDemand(demands, Of(atom), atom.Terms, bound)
+					p.mergeCallDemand(demands, Of(atom), atom.Terms, bound)
 				}
 			}
 		}
@@ -209,7 +238,12 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 		bound := p.typeBindings(clause)
 		compatible := true
 		for i, arg := range demand {
-			tags := termTypes(clause.Head.Terms[i], bound)
+			head := clause.Head.Terms[i]
+			if literal, ok := head.(values.GroundTerm); ok && !arg.accepts(literal) {
+				compatible = false
+				break
+			}
+			tags := p.termTypes(head, bound)
 			if arg.Tag != "" && len(tags) != 0 && !tags[arg.Tag] && !tags["any"] &&
 				!(tags["primitive"] && !strings.HasPrefix(arg.Tag, "identity:")) {
 				compatible = false
@@ -220,13 +254,13 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 			if clause.Recursive {
 				return definition
 			}
-			view.Clauses = append(view.Clauses, clause)
+			view.Clauses = append(view.Clauses, p.foldFacts(clause, demand)...)
 		}
 	}
 	view.Recursive = false
 	view.Sources = slices.DeleteFunc(slices.Clone(definition.Sources), func(source language.Source) bool {
 		for i, arg := range demand {
-			if arg.Tag != "" && arg.Tag != source.Columns[i].Tag {
+			if col := source.Columns[i]; arg.Tag != "" && arg.Tag != col.Tag || col.Literal != nil && !arg.accepts(*col.Literal) {
 				return true
 			}
 		}
@@ -234,21 +268,12 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 	})
 	view.Facts = slices.DeleteFunc(slices.Clone(definition.Facts), func(fact values.Fact) bool {
 		for i, arg := range demand {
-			if arg.Tag != "" && arg.Tag != fact.Terms[i].Tag() {
+			if !arg.accepts(fact.Terms[i]) {
 				return true
 			}
 		}
 		return false
 	})
-	if len(view.Clauses) != len(definition.Rules) {
-		rules := make(map[int]bool, len(view.Clauses))
-		for _, clause := range view.Clauses {
-			rules[clause.Index] = true
-		}
-		view.Rules = slices.DeleteFunc(slices.Clone(definition.Rules), func(rule language.Rule) bool {
-			return !rules[rule.Index]
-		})
-	}
 	return &view
 }
 
@@ -257,20 +282,20 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 func clauseDemands(clause Clause, demand []Demand) map[string]Demand {
 	bound := make(map[string]Demand)
 	for i, arg := range demand {
-		if variable, ok := clause.Head.Terms[i].(values.Variable); ok && arg != (Demand{}) {
+		if variable, ok := clause.Head.Terms[i].(values.Variable); ok && arg.constrained() {
 			bound[variable.Name] = arg
 		}
 	}
 	for i := len(clause.Equalities) - 1; i >= 0; i-- {
 		assignment := clause.Equalities[i]
-		if variable, ok := assignment.Term.(values.Variable); ok && bound[assignment.Name] != (Demand{}) {
+		if variable, ok := assignment.Term.(values.Variable); ok && bound[assignment.Name].constrained() {
 			bound[variable.Name] = bound[assignment.Name]
 		}
 	}
 	return bound
 }
 
-func mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.Term, bound map[string]Demand) {
+func (p *Plan) mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.Term, bound map[string]Demand) {
 	previous, seen := demands[id]
 	if !seen {
 		previous = make([]Demand, id.Arity)
@@ -285,6 +310,9 @@ func mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.
 			}
 		case values.GroundTerm:
 			next.Tag = term.Tag()
+			next.Literals = []values.GroundTerm{term}
+		case values.Runtime:
+			next.Tag = p.runtimeTypes[string(term)]
 		}
 		if next.Tag == "any" || next.Tag == "primitive" {
 			next.Tag = ""
@@ -298,7 +326,32 @@ func mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.
 		}
 		if previous[i].Query != next.Query {
 			previous[i].Query = 0
+			// A query parameter cannot become a static bind in a shared scan.
+			previous[i].Literals = nil
+		} else {
+			previous[i].Literals = mergeLiterals(previous[i].Literals, next.Literals)
 		}
 	}
 	demands[id] = previous
+}
+
+func (d Demand) constrained() bool { return d.Tag != "" || d.Query != 0 || len(d.Literals) != 0 }
+func (d Demand) accepts(v values.GroundTerm) bool {
+	return (d.Tag == "" || d.Tag == v.Tag()) && (len(d.Literals) == 0 || slices.Contains(d.Literals, v))
+}
+
+func mergeLiterals(a, b []values.GroundTerm) []values.GroundTerm {
+	if len(a) == 0 || len(b) == 0 {
+		return nil
+	}
+	result := slices.Clone(a)
+	for _, v := range b {
+		if !slices.Contains(result, v) {
+			if len(result) >= maxFoldRows {
+				return nil
+			}
+			result = append(result, v)
+		}
+	}
+	return result
 }

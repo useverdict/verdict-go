@@ -497,7 +497,7 @@ func (r guardedRows) Scan(dest ...any) error {
 		return err
 	}
 	if invalid {
-		return engine.Invalid("identity-comparison", "ordering comparisons cannot use an identity operand")
+		return engine.Invalid("invalid-identity-operand", "ordering comparisons cannot use an identity operand")
 	}
 	if !found {
 		return noDataRow
