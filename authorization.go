@@ -29,7 +29,7 @@ func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, act
 			return custom
 		}
 	}
-	return &AuthorizationDeniedError{actor, action, resource}
+	return &AuthorizationDeniedError{Actor: actor, Action: action, Resource: resource}
 }
 
 // EnumArg is an authorization argument or the single placeholder to project.
@@ -107,7 +107,7 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 	result := EnumerateResult{Values: make([]GroundTerm, 0, len(bindings))}
 	if o.limit > 0 && len(bindings) > o.limit {
 		if o.overflow == OverflowThrow {
-			return EnumerateResult{}, &EnumerationLimitExceededError{o.limit}
+			return EnumerateResult{}, &EnumerationLimitExceededError{Limit: o.limit}
 		}
 		result.Truncated = o.overflow == OverflowTruncate
 		bindings = bindings[:o.limit]

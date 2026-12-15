@@ -120,7 +120,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if optimize {
 		if action, ok := plan.BoundAction(request.Query); ok {
 			definitions = plan.SelectAction(definitions, root, action)
-			if actor, ground := request.Query.Terms[0].(values.GroundTerm); root.Name == "authorize" && ground {
+			if actor, ground := request.Query.Terms[0].(values.GroundTerm); root.Name == "authorize" && ground && candidateTag(request.Candidates) != "" {
 				if walk, eligible := plan.CandidateReachability(definitions, actor, action.Text(), request.Candidates); eligible {
 					r.walk = walk
 				}
@@ -188,7 +188,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if r.err != nil {
 		return Statement{}, r.err
 	}
-	if (request.Mode == Check || request.Fragment) && len(r.comparisonGuards) == 0 && engine.Impossible(definitions, root, request.Context) {
+	if (request.Fragment || request.Mode == Check) && len(r.comparisonGuards) == 0 &&
+		!slices.ContainsFunc(definitions, func(definition *engine.Definition) bool { return len(definition.Context) != 0 }) &&
+		engine.Impossible(definitions, root, request.Context) {
 		return Statement{SQL: "SELECT FALSE AS result", StaticFalse: true}, nil
 	}
 	if len(ctes) > 0 {
@@ -228,11 +230,8 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 		seeds = append(seeds, r.fact(fact, "program"))
 	}
 	if len(definition.Context) != 0 {
-		for i, fact := range r.request.Context {
-			if fact.Name == definition.Name && len(fact.Terms) == definition.Arity {
-				seeds = append(seeds, r.fact(fact, fmt.Sprintf("context:%d", i)))
-			}
-		}
+		input, terms := r.contextScan(definition, contextStorage(definition))
+		seeds = append(seeds, "SELECT DISTINCT "+r.selectTerms(definition.Name, terms, nil, "", nil, -1)+" FROM "+input)
 	}
 	if len(seeds) > 1 && !r.membership() {
 		seeds = []string{"(" + strings.Join(seeds, "\nUNION\n") + ")"}
@@ -458,12 +457,45 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 }
 
 func (r *renderer) candidateRelation() string {
-	pairs := make([]string, len(r.request.Candidates))
-	for i, candidate := range r.request.Candidates {
-		value := r.ground(candidate, fmt.Sprintf("candidate:%d", i))
-		pairs[i] = "(" + value.tag + ", " + value.value + ")"
+	value := r.arrayParameter(candidateColumn(r.request.Candidates, false), "candidate-array:value", "text")
+	tag := candidateTag(r.request.Candidates)
+	if tag != "" {
+		return r.candidateName + "(tag, value) AS (SELECT " + literal(tag) + ", value FROM unnest(" + value + ") AS candidate(value))"
 	}
-	return r.candidateName + "(tag, value) AS (VALUES " + strings.Join(pairs, ", ") + ")"
+	tags := r.arrayParameter(candidateColumn(r.request.Candidates, true), "candidate-array:tag", "text")
+	return r.candidateName + "(tag, value) AS (SELECT tag, value FROM unnest(" + tags + ", " + value + ") AS candidate(tag, value))"
+}
+
+func (r *renderer) arrayParameter(value any, origin, physical string) string {
+	r.output.Parameters = append(r.output.Parameters, value)
+	r.output.Origins = append(r.output.Origins, origin)
+	return "$" + strconv.Itoa(max(1, r.request.Start)+len(r.output.Parameters)-1) + "::" + physical + "[]"
+}
+
+// candidateTag returns a constant tag only when all candidates share it.
+func candidateTag(candidates []values.GroundTerm) string {
+	if len(candidates) == 0 {
+		return ""
+	}
+	tag := candidates[0].Tag()
+	for _, candidate := range candidates[1:] {
+		if candidate.Tag() != tag {
+			return ""
+		}
+	}
+	return tag
+}
+
+func candidateColumn(candidates []values.GroundTerm, tags bool) []string {
+	column := make([]string, len(candidates))
+	for i, candidate := range candidates {
+		if tags {
+			column[i] = candidate.Tag()
+		} else {
+			column[i] = candidate.Text()
+		}
+	}
+	return column
 }
 
 func (r *renderer) query(root engine.Relation) string {

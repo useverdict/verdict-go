@@ -14,7 +14,7 @@ import (
 // variable permutations permits bound predicates and final projection to move to
 // the mapped table. More general rules retain the ordinary relation renderer.
 func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engine.Relation) (string, bool) {
-	if root.Arity == 0 || r.proof || r.request.Fragment || len(r.request.Context) != 0 || len(r.request.Candidates) != 0 ||
+	if root.Arity == 0 || r.proof || r.request.Fragment || len(r.request.Candidates) != 0 ||
 		r.request.Distinct || r.request.Limit > 0 || r.request.Outer != nil || r.request.Projection != nil {
 		return "", false
 	}

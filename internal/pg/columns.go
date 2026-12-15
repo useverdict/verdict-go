@@ -37,11 +37,7 @@ func (r *renderer) planStorage(definitions []*engine.Definition) {
 			mergeStorage(&layout, factStorage(fact))
 		}
 		if len(definition.Context) != 0 {
-			for _, fact := range r.request.Context {
-				if fact.Name == id.Name && len(fact.Terms) == id.Arity {
-					mergeStorage(&layout, factStorage(fact))
-				}
-			}
+			mergeStorage(&layout, contextStorage(definition))
 		}
 		for _, clause := range definition.Clauses {
 			if !clause.Recursive {

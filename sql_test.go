@@ -59,7 +59,7 @@ func TestFragmentsValidateInputsBeforeFoldingEmptyResults(t *testing.T) {
 	}
 }
 
-func TestFragmentsFoldMissingContextWithoutAllocatingBinds(t *testing.T) {
+func TestFragmentsRetainEmptyContextArrayParameters(t *testing.T) {
 	client, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Authorization: true, Program: `
 		@database("postgres")
 		@context declare eligible(actor: User, resource: Document);
@@ -74,28 +74,42 @@ func TestFragmentsFoldMissingContextWithoutAllocatingBinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	options := verdict.SQLOptions{PhysicalType: "uuid", StartParameter: 65534}
+	options := verdict.SQLOptions{PhysicalType: "uuid", StartParameter: 4}
 	for _, test := range []struct {
-		sql     string
-		compile func() (verdict.SQLFragment, error)
+		name    string
+		compile func(verdict.SQLOptions) (verdict.SQLFragment, error)
 	}{
-		{`SELECT NULL::uuid AS "value" WHERE FALSE`, func() (verdict.SQLFragment, error) {
+		{"enumerate", func(options verdict.SQLOptions) (verdict.SQLFragment, error) {
 			return composer.Enumerate(actor, "read", verdict.Typed("Document"), options)
 		}},
-		{"FALSE", func() (verdict.SQLFragment, error) {
+		{"exists", func(options verdict.SQLOptions) (verdict.SQLFragment, error) {
 			return composer.Exists(actor, "read", column, options)
 		}},
 	} {
-		t.Run(test.sql, func(t *testing.T) {
-			fragment, err := test.compile()
+		t.Run(test.name, func(t *testing.T) {
+			empty, err := test.compile(options)
 			if err != nil {
 				t.Fatal(err)
 			}
-			if fragment.SQL != test.sql || len(fragment.Parameters) != 0 || fragment.NextParameter != options.StartParameter {
-				t.Fatalf("expected empty fragment with unchanged bind offset, got %+v", fragment)
+			populated := options
+			populated.ContextFacts = []verdict.Fact{{Name: "eligible", Terms: []verdict.GroundTerm{actor, verdict.Identity("Document", "cd0607bd-bbfb-4780-b2aa-cbadf2612b54")}}}
+			full, err := test.compile(populated)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if empty.SQL != full.SQL || !strings.Contains(empty.SQL, "unnest(") || empty.NextParameter != full.NextParameter {
+				t.Fatalf("context rows changed fragment SQL or bind range: empty=%+v, populated=%+v", empty, full)
+			}
+			i := slices.Index(empty.ParameterOrigins, "context-array:eligible:2:0:text")
+			if i < 0 {
+				t.Fatalf("missing context bind: %+v", empty)
+			}
+			if values, ok := empty.Parameters[i].([]string); !ok || values == nil || len(values) != 0 {
+				t.Fatalf("expected a PostgreSQL empty array: %v", empty.Parameters[i])
 			}
 		})
 	}
+
 }
 
 func TestCompileBindsMappedQueriesWithoutConnection(t *testing.T) {

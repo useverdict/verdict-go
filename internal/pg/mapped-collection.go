@@ -84,17 +84,13 @@ func (r *renderer) mappedCollection(definitions []*engine.Definition, root engin
 		}
 		return query, true
 	}
-	var seeds []string
-	for i, candidate := range candidates {
-		value := r.ground(candidate, fmt.Sprintf("candidate:%d", i)).value
-		seeds = append(seeds, "("+value+` COLLATE "C")`)
-	}
+	seed := r.arrayParameter(candidateColumn(candidates, false), "candidate-array:value", "text")
 	var grants []string
 	for _, grant := range graph.Grants {
 		grants = append(grants, fmt.Sprintf(`EXISTS (SELECT 1 FROM %s AS s WHERE %s AND %s COLLATE "C" = path.node)`,
 			table(grant), actorMatches(grant), column(grant, 1)))
 	}
-	return fmt.Sprintf("WITH RECURSIVE %s(node) AS (VALUES %s), %s(candidate, node) AS (SELECT node, node FROM %s WHERE %s UNION %s) SELECT DISTINCT %s FROM %s AS path WHERE (%s) AND %s",
-		r.candidateName, strings.Join(seeds, ", "), walk, r.candidateName, allow, step(0, 1, "path.candidate, "),
+	return fmt.Sprintf("WITH RECURSIVE %s(node) AS (SELECT node COLLATE \"C\" FROM unnest(%s) AS candidate(node)), %s(candidate, node) AS (SELECT node, node FROM %s WHERE %s UNION %s) SELECT DISTINCT %s FROM %s AS path WHERE (%s) AND %s",
+		r.candidateName, seed, walk, r.candidateName, allow, step(0, 1, "path.candidate, "),
 		projection("path.candidate"), walk, strings.Join(grants, " OR "), denied("path.candidate")), true
 }
