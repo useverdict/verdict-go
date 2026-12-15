@@ -14,7 +14,7 @@ import (
 // It is eligible only when both query inputs and every mapped edge and grant
 // column have the types needed to compare native text values directly.
 func (r *renderer) mappedReachability(definitions []*engine.Definition, root engine.Relation) (string, bool) {
-	if r.request.Fragment || len(r.request.Context) != 0 {
+	if r.request.Fragment {
 		return "", false
 	}
 	if r.request.Mode == Bindings {

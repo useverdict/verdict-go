@@ -27,6 +27,8 @@ type slot struct {
 	origin   string
 	index    int
 	position int
+	arity    int
+	encoding string
 	key      string
 	static   any
 }
@@ -38,6 +40,11 @@ func NewCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes i
 
 // Prepare reuses SQL templates without retaining request values.
 func (c *Compiler) Prepare(request Request) (Statement, error) {
+	for _, candidate := range request.Candidates {
+		if err := candidate.Validate(); err != nil {
+			return Statement{}, engine.Invalid("invalid-term", "%v", err)
+		}
+	}
 	key := shape(request)
 	if action, ok := c.plan.BoundAction(request.Query); ok && request.Mode != Proof {
 		key += c.plan.ActionClass(action)
@@ -79,10 +86,12 @@ func (t template) bind(request Request) (Statement, error) {
 		switch slot.origin {
 		case "query":
 			term = request.Query.Terms[slot.index].(values.GroundTerm)
-		case "context":
-			term = request.Context[slot.index].Terms[slot.position]
-		case "candidate":
-			term = request.Candidates[slot.index]
+		case "context-array":
+			result.Parameters[i] = contextColumn(request.Context, engine.Relation{Name: slot.key, Arity: slot.arity}, slot.position, slot.encoding)
+			continue
+		case "candidate-array":
+			result.Parameters[i] = candidateColumn(request.Candidates, slot.key == "tag")
+			continue
 		case "runtime":
 			term = request.Runtime[slot.key]
 		default:
@@ -100,15 +109,15 @@ func (t template) bind(request Request) (Statement, error) {
 func parameterSlot(origin string, value any) slot {
 	kind, arg, _ := strings.Cut(origin, ":")
 	switch kind {
-	case "query", "candidate":
+	case "query":
 		index, _ := strconv.Atoi(arg)
 		return slot{origin: kind, index: index}
-	case "context":
-		fact, term, _ := strings.Cut(arg, ":")
-		index, _ := strconv.Atoi(fact)
-		position, _ := strconv.Atoi(term)
-		return slot{origin: kind, index: index, position: position}
-	case "runtime":
+	case "context-array":
+		parts := strings.Split(arg, ":")
+		arity, _ := strconv.Atoi(parts[1])
+		position, _ := strconv.Atoi(parts[2])
+		return slot{origin: kind, key: parts[0], arity: arity, position: position, encoding: parts[3]}
+	case "runtime", "candidate-array":
 		return slot{origin: kind, key: arg}
 	default:
 		return slot{origin: kind, static: value}
@@ -136,14 +145,11 @@ func shape(request Request) string {
 			key.WriteString("/invalid")
 		}
 	}
-	for _, fact := range request.Context {
-		fmt.Fprintf(&key, "/f%q", fact.Name)
-		for _, term := range fact.Terms {
-			fmt.Fprintf(&key, ":%q", term.Tag())
-		}
+	if request.Mode == Proof && len(request.Context) != 0 {
+		key.WriteString("/request-context")
 	}
-	for _, term := range request.Candidates {
-		fmt.Fprintf(&key, "/c%q", term.Tag())
+	if len(request.Candidates) > 0 {
+		fmt.Fprintf(&key, "/c%q", candidateTag(request.Candidates))
 	}
 	// The SQL embeds each runtime term's type but binds its value at execution.
 	for _, name := range slices.Sorted(maps.Keys(request.Runtime)) {

@@ -3,7 +3,7 @@ package verdict
 
 import (
 	"context"
-	"fmt"
+	"useverdict.dev/go/verdict/aot"
 
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
@@ -61,58 +61,20 @@ type Backend interface {
 // EngineError classifies compilation and invalid-input failures.
 type EngineError = engine.Error
 
-// PostgresBackendError classifies connection and PostgreSQL backend failures.
-type PostgresBackendError struct {
-	Code string
-	Err  error
-}
+// PostgresBackendError is the error type shared with generated clients.
+type PostgresBackendError = aot.PostgresBackendError
 
-func (e *PostgresBackendError) Error() string {
-	if e.Err != nil {
-		return fmt.Sprintf("%s: %v", e.Code, e.Err)
-	}
-	return e.Code
-}
+// AuthorizationDeniedError is the error type shared with generated clients.
+type AuthorizationDeniedError = aot.AuthorizationDeniedError
 
-func (e *PostgresBackendError) Unwrap() error { return e.Err }
+// QueryLimitExceededError is the error type shared with generated clients.
+type QueryLimitExceededError = aot.QueryLimitExceededError
 
-// AuthorizationDeniedError describes an enforced decision that evaluated to false.
-type AuthorizationDeniedError struct {
-	Actor    GroundTerm
-	Action   string
-	Resource GroundTerm
-}
+// EnumerationLimitExceededError is the error type shared with generated clients.
+type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
 
-func (e *AuthorizationDeniedError) Error() string {
-	return fmt.Sprintf("authorization denied for action %q", e.Action)
-}
+// TableMismatchIssue is the error type shared with generated clients.
+type TableMismatchIssue = aot.TableMismatchIssue
 
-// QueryLimitExceededError reports a query with more distinct rows than allowed.
-type QueryLimitExceededError struct{ Limit int }
-
-func (e *QueryLimitExceededError) Error() string {
-	return fmt.Sprintf("query exceeds limit %d", e.Limit)
-}
-
-// EnumerationLimitExceededError reports an enumeration with too many distinct values.
-type EnumerationLimitExceededError struct{ Limit int }
-
-func (e *EnumerationLimitExceededError) Error() string {
-	return fmt.Sprintf("enumeration exceeds limit %d", e.Limit)
-}
-
-// TableMismatchIssue describes a live relation or column incompatibility.
-type TableMismatchIssue struct {
-	Kind     string
-	Relation string
-	Column   string
-	Expected string
-	Actual   string
-}
-
-// TableVerificationError holds all mismatches found in the captured mappings.
-type TableVerificationError struct{ Issues []TableMismatchIssue }
-
-func (e *TableVerificationError) Error() string {
-	return fmt.Sprintf("PostgreSQL tables and views have %d mapping mismatches", len(e.Issues))
-}
+// TableVerificationError is the error type shared with generated clients.
+type TableVerificationError = aot.TableVerificationError

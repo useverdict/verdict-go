@@ -106,7 +106,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 			input = scanMappedJoin(target.Sources[0], alias, membership || goal.Negated)
 			usesMapping = usesMapping || !goal.Negated
 		case len(target.Rules)+len(target.Sources) == 0 && len(target.Context) != 0:
-			input = draft.scanContextJoin(target.Relation, alias)
+			input = draft.scanContextJoin(target, alias)
 		}
 		if input.sql == "" {
 			return "", false
@@ -270,35 +270,27 @@ func scanMappedJoin(source language.Source, alias string, membership bool) mappe
 	}
 }
 
-// scanContextJoin keeps input positions and canonical text values from the
-// original request so subsequent cache hits can rebind their own context.
-func (r *renderer) scanContextJoin(relation engine.Relation, alias string) mappedJoinInput {
-	var tuples []mappedJoinValue
-	var rows []string
-	if relation.Arity == 0 {
+// scanContextJoin retains the native layout for a fixed declaration.
+func (r *renderer) scanContextJoin(definition *engine.Definition, alias string) mappedJoinInput {
+	layout := contextStorage(definition)
+	if len(layout) == 0 {
 		return mappedJoinInput{}
 	}
-	for factIndex, fact := range r.request.Context {
-		if fact.Name != relation.Name || len(fact.Terms) != relation.Arity {
-			continue
+	for _, column := range layout {
+		if column.tag == "" {
+			return mappedJoinInput{}
 		}
-		var slots []string
-		for position, term := range fact.Terms {
-			column := fmt.Sprintf("c%d", position)
-			if len(rows) == 0 {
-				tuples = append(tuples, mappedJoinValue{term.Tag(), alias + "." + column, "text"})
-			} else if term.Tag() != tuples[position].tag {
-				return mappedJoinInput{}
-			}
-			param := r.joinParameter(term, fmt.Sprintf("context:%d:%d", factIndex, position))
-			slots = append(slots, param.sql+" AS "+column)
-		}
-		rows = append(rows, "SELECT "+strings.Join(slots, ", "))
 	}
-	if len(rows) == 0 {
-		return mappedJoinInput{}
+	input, terms := r.contextScan(definition, layout)
+	projections := make([]string, len(terms))
+	tuples := make([]mappedJoinValue, len(terms))
+	for i, term := range terms {
+		column := fmt.Sprintf("c%d", i)
+		projections[i] = term.native + " AS " + column
+		tuples[i] = mappedJoinValue{layout[i].tag, alias + "." + column, term.physical}
 	}
-	return mappedJoinInput{"(" + strings.Join(rows, " UNION ") + ") AS " + alias, tuples, nil}
+	sql := "(SELECT DISTINCT " + strings.Join(projections, ", ") + " FROM " + input + ") AS " + alias
+	return mappedJoinInput{sql, tuples, nil}
 }
 
 // joinParameter records the logical origin before using a native SQL cast.

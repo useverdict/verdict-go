@@ -61,6 +61,15 @@ func (p *Plan) IsPolicyConstant(value values.GroundTerm) bool {
 	return exists
 }
 
+// Sources returns the table mappings captured by the plan.
+func (p *Plan) Sources() []language.Source {
+	var sources []language.Source
+	for _, definition := range p.order {
+		sources = append(sources, definition.Sources...)
+	}
+	return sources
+}
+
 // Build validates a parsed program and composes the authorization profile.
 func Build(program language.Program, authorization bool, cacheEntries int) (*Plan, error) {
 	plan := &Plan{

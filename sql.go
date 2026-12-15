@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"slices"
 
+	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
@@ -31,16 +32,7 @@ type SQLOptions struct {
 }
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
-type SQLFragment struct {
-	SQL              string   `json:"sql"`
-	Parameters       []any    `json:"parameters"`
-	ParameterOrigins []string `json:"parameterOrigins"`
-	StartParameter   int      `json:"startParameter"`
-	NextParameter    int      `json:"nextParameter"`
-	PhysicalType     string   `json:"physicalType"`
-	Dialect          string   `json:"dialect"`
-	Column           string   `json:"column,omitempty"`
-}
+type SQLFragment = aot.SQLFragment
 
 // SQLCompilerConfig supplies a program and mappings for connection-free compilation.
 type SQLCompilerConfig struct {
@@ -70,6 +62,23 @@ func NewSQLCompiler(cfg SQLCompilerConfig) (*SQLCompiler, error) {
 		return nil, err
 	}
 	return &SQLCompiler{program}, nil
+}
+
+// Tables returns the table metadata a generated client can pass to aot.VerifyTables.
+func (c *SQLCompiler) Tables() []aot.Table {
+	sources := c.program.plan.Sources()
+	tables := make([]aot.Table, 0, len(sources))
+	for _, source := range sources {
+		columns := make([]aot.Column, len(source.Columns))
+		for i, column := range source.Columns {
+			columns[i] = aot.Column{Column: column.Name, PhysicalType: language.PhysicalType(column.Physical)}
+		}
+		tables = append(tables, aot.Table{
+			Schema: source.Schema, Table: source.Table, Columns: columns,
+			WhereColumns: pg.WhereColumns(source.Where), WhereSQL: pg.RenderWhere(source.Where, ""),
+		})
+	}
+	return tables
 }
 
 // CompileMode selects the result returned by a compiled query.

@@ -9,8 +9,85 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"useverdict.dev/go/verdict"
+	"useverdict.dev/go/verdict/aot"
+	aotpgx "useverdict.dev/go/verdict/aot/pgx"
 	adapter "useverdict.dev/go/verdict/pgx"
 )
+
+func TestWhereWithContextArraysAndVarchar(t *testing.T) {
+	pool := testPool(t, `
+		CREATE TABLE documents (id varchar(32), status varchar(16), priority bigint);
+		INSERT INTO documents VALUES ('visible', 'ready', 7), ('filtered', 'draft', 7),
+			('wrong-priority', 'ready', 8), ('outside-context', 'ready', 7);
+	`)
+	const program = `
+		@database("postgres")
+		@table("documents", id: "varchar")
+		@where(status == "ready" and priority == 7)
+		declare ready(id: Document);
+		@context declare eligible(actor: User, doc: Document, active: boolean);
+		allow(actor, "read", doc) if ready(doc) and eligible(actor, doc, true);
+	`
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: program, Authorization: true, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	tables := compiler.Tables()
+	if len(tables) != 1 || len(tables[0].WhereColumns) != 2 || tables[0].WhereSQL == "" {
+		t.Fatalf("compiler returned incomplete table metadata: %+v", tables)
+	}
+	if err := aot.VerifyTables(ctx, aotpgx.Wrap(pool), tables); err != nil {
+		t.Fatalf("verify compiled metadata: %v", err)
+	}
+
+	actor := verdict.Identity("User", "alice")
+	candidates := []verdict.GroundTerm{doc("visible"), doc("filtered"), doc("wrong-priority"), doc("outside-context")}
+	var facts []verdict.Fact
+	for _, candidate := range candidates[:3] {
+		facts = append(facts, verdict.Fact{Name: "eligible", Terms: []verdict.GroundTerm{actor, candidate, verdict.Bool(true)}})
+	}
+	got, err := verdict.Filter(ctx, client, actor, "read", candidates, verdict.WithFilterOptions[verdict.GroundTerm](verdict.WithContextFacts(facts)))
+	if err != nil || !slices.Equal(got, candidates[:1]) {
+		t.Fatalf("Filter = %v, %v, want %v", got, err, candidates[:1])
+	}
+
+	column, err := verdict.Column("d.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	options := verdict.SQLOptions{PhysicalType: "varchar", ContextFacts: facts}
+	exists, err := client.SQL().Exists(actor, "read", column, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	enumerate, err := client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists.SQL = "SELECT d.id FROM documents AS d WHERE " + exists.SQL
+	for _, fragment := range []verdict.SQLFragment{exists, enumerate} {
+		if !strings.Contains(fragment.SQL, "unnest(") {
+			t.Fatalf("fragment did not bind context arrays: %s", fragment.SQL)
+		}
+		rows, err := pool.Query(ctx, fragment.SQL, fragment.Parameters...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		if err != nil || !slices.Equal(ids, []string{"visible"}) {
+			t.Fatalf("fragment returned %v, %v, want [visible]", ids, err)
+		}
+	}
+}
 
 func TestWhereAuthorization(t *testing.T) {
 	pool := testPool(t, `

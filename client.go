@@ -241,7 +241,7 @@ func (c *GeneralClient) Query(ctx context.Context, q Query, opts ...QueryOption)
 	}
 	if o.limit > 0 && len(bindings) > o.limit {
 		if o.overflow == OverflowThrow {
-			return QueryResult{}, &QueryLimitExceededError{o.limit}
+			return QueryResult{}, &QueryLimitExceededError{Limit: o.limit}
 		}
 		return QueryResult{bindings[:o.limit], o.overflow == OverflowTruncate}, nil
 	}

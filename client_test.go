@@ -81,7 +81,15 @@ func (echoAdapter) Query(_ context.Context, _ string, args ...any) (verdict.Rows
 	if len(args) != 1 {
 		return nil, errors.New("expected exactly one bound context parameter")
 	}
-	return &echoRows{value: args[0].(string)}, nil
+	switch value := args[0].(type) {
+	case string:
+		return &echoRows{value: value}, nil
+	case []int64:
+		if len(value) == 1 {
+			return &echoRows{value: strconv.FormatInt(value[0], 10)}, nil
+		}
+	}
+	return nil, errors.New("expected one bound integer")
 }
 
 type echoRows struct {
