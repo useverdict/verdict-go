@@ -8,6 +8,7 @@ import (
 
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
 )
 
@@ -100,9 +101,9 @@ func (b *backend) VerifyTables(ctx context.Context, adapter verdict.Adapter, sou
 			case !exists:
 				issues = append(issues, TableMismatchIssue{Kind: "missing-column", Relation: relation, Column: term.Column, Expected: expected, Actual: ""})
 				continue
-			case column.typ != expected:
+			case !matchesCatalogType(expected, column.typ):
 				issues = append(issues, TableMismatchIssue{Kind: "type-mismatch", Relation: relation, Column: term.Column, Expected: expected, Actual: column.typ})
-			case column.typ == "text" && !column.deterministic:
+			case (column.typ == "text" || column.typ == "varchar") && !column.deterministic:
 				issues = append(issues, TableMismatchIssue{Kind: "non-deterministic-collation", Relation: relation, Column: term.Column, Expected: expected, Actual: column.typ})
 			}
 			readable = append(readable, pg.Quote(term.Column))
@@ -167,7 +168,8 @@ func verifyReadable(ctx context.Context, adapter verdict.Adapter, relation strin
 }
 
 func catalogType(physical string) string {
-	switch physical {
+	canonical := language.PhysicalType(physical)
+	switch canonical {
 	case "integer":
 		return "int4"
 	case "bigint":
@@ -175,6 +177,13 @@ func catalogType(physical string) string {
 	case "boolean":
 		return "bool"
 	default:
-		return physical
+		return canonical
 	}
+}
+
+func matchesCatalogType(expected, actual string) bool {
+	if expected == "text" {
+		return actual == "text" || actual == "varchar"
+	}
+	return actual == expected
 }

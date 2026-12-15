@@ -314,3 +314,164 @@ func assertConstOverride(t *testing.T, err error) {
 		t.Fatalf("expected a constant override error, got %v", err)
 	}
 }
+
+func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
+	t.Run("accepts varchar for identity and string and normalizes SQLOptions", func(t *testing.T) {
+		compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+			Authorization: true,
+			Program: `@database("postgres")
+				@table("grants", actor: "varchar", role: "varchar", resource: "varchar")
+				declare grant(actor: User, role: string, resource: Document);
+				allow(actor, "read", resource) if grant(actor, "reader", resource);`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		actor := verdict.Identity("User", "alice")
+		col, err := verdict.Column("d.id", "Document")
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Inferred physical type from varchar source is canonical "text".
+		exists, err := compiler.SQL().Exists(actor, "read", col, verdict.SQLOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if exists.PhysicalType != "text" {
+			t.Fatalf("inferred Exists PhysicalType = %q, want %q", exists.PhysicalType, "text")
+		}
+
+		// Explicit SQLOptions{PhysicalType: "varchar"} normalizes to "text".
+		enumFrag, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
+			PhysicalType: "varchar",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if enumFrag.PhysicalType != "text" {
+			t.Fatalf("explicit varchar Enumerate PhysicalType = %q, want %q", enumFrag.PhysicalType, "text")
+		}
+	})
+
+	t.Run("rejects varchar for non-text logical types and rejects unsupported physical types", func(t *testing.T) {
+		for _, tc := range []struct {
+			name    string
+			program string
+		}{
+			{
+				name: "varchar on int",
+				program: `@database("postgres")
+					@table("t", n: "varchar") declare item(n: int);`,
+			},
+			{
+				name: "varchar on boolean",
+				program: `@database("postgres")
+					@table("t", b: "varchar") declare item(b: boolean);`,
+			},
+			{
+				name: "citext rejected",
+				program: `@database("postgres")
+					@table("t", s: "citext") declare item(s: string);`,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				_, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Program: tc.program})
+				var classified *verdict.EngineError
+				if !errors.As(err, &classified) || classified.Code != "invalid-source" {
+					t.Fatalf("expected invalid-source, got %v", err)
+				}
+			})
+		}
+	})
+
+	t.Run("rejects SQLOptions varchar when only uuid is mapped", func(t *testing.T) {
+		client := newDirectUUIDGrantClient(t)
+		_, err := client.SQL().Enumerate(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{
+			PhysicalType: "varchar",
+		})
+		var classified *verdict.EngineError
+		if !errors.As(err, &classified) || classified.Code != "invalid-physical-type" {
+			t.Fatalf("expected invalid-physical-type, got %v", err)
+		}
+	})
+
+	t.Run("retains mappedForwarding and mappedReachability fast paths for varchar", func(t *testing.T) {
+		// mappedForwarding: direct forwarding check should not wrap in CTEs.
+		forwardCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+			Program: `@database("postgres")
+				@table("grants", actor: "varchar", resource: "varchar")
+				declare grant(actor: User, resource: Document);
+				visible(actor, resource) if grant(actor, resource);`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		fwdStmt, err := forwardCompiler.Compile(verdict.Query{
+			Name:  "visible",
+			Terms: []verdict.Term{verdict.Identity("User", "alice"), verdict.Identity("Document", "d1")},
+		}, verdict.CompileCheck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(fwdStmt.SQL, "WITH ") {
+			t.Fatalf("expected mappedForwarding fast path without CTEs, got:\n%s", fwdStmt.SQL)
+		}
+
+		// mappedReachability + authorizationWalk + ResourceReachability:
+		reachCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+			Authorization: true,
+			Program: `@database("postgres")
+				@table("grants", actor: "varchar", resource: "varchar")
+				declare grant(actor: User, resource: Document);
+				@table("edges", child: "varchar", parent: "varchar")
+				declare parent(child: Document, parent: Document);
+				@table("denies", actor: "varchar", resource: "varchar")
+				declare blocked(actor: User, resource: Document);
+				reachable(actor, doc) if grant(actor, doc);
+				reachable(actor, doc) if parent(doc, p) and reachable(actor, p);
+				allow(actor, "read", doc) if reachable(actor, doc);
+				deny(actor, "read", doc) if blocked(actor, doc);`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkStmt, err := reachCompiler.Compile(verdict.Query{
+			Name:  "authorize",
+			Terms: []verdict.Term{verdict.Identity("User", "alice"), verdict.String("read"), verdict.Identity("Document", "d1")},
+		}, verdict.CompileCheck)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(checkStmt.SQL, "verdict_walk") {
+			t.Fatalf("expected mappedReachability fast path (verdict_walk), got:\n%s", checkStmt.SQL)
+		}
+
+		// ResourceReachability fast path for SQL().Exists (no deny table).
+		existsCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
+			Authorization: true,
+			Program: `@database("postgres")
+				@table("grants", actor: "varchar", resource: "varchar")
+				declare grant(actor: User, resource: Document);
+				@table("edges", child: "varchar", parent: "varchar")
+				declare parent(child: Document, parent: Document);
+				reachable(actor, doc) if grant(actor, doc);
+				reachable(actor, doc) if parent(doc, p) and reachable(actor, p);
+				allow(actor, "read", doc) if reachable(actor, doc);`,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		col, err := verdict.Column("d.id", "Document")
+		if err != nil {
+			t.Fatal(err)
+		}
+		existsFrag, err := existsCompiler.SQL().Exists(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(existsFrag.SQL, "CROSS JOIN LATERAL") {
+			t.Fatalf("expected ResourceReachability fast path (CROSS JOIN LATERAL), got:\n%s", existsFrag.SQL)
+		}
+	})
+}

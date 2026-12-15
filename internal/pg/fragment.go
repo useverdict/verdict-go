@@ -61,7 +61,7 @@ func ReachabilityExists(plan engine.Reachability, column, physical string, start
 	}
 	collation := ""
 	if physical == "text" {
-		collation = ` COLLATE "C"`
+		collation = `::text COLLATE "C"`
 	}
 	var denied string
 	if len(plan.Denied) > 0 {

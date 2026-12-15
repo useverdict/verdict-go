@@ -200,7 +200,9 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 		switch dst.physical {
 		case "":
 		case "text":
-			if term.physical == "" {
+			if term.physical == "text" {
+				expression = "(" + term.native + `)::text COLLATE "C"`
+			} else if term.physical == "" {
 				expression += ` COLLATE "C"`
 			}
 		default:

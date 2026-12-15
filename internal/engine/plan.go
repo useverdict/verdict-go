@@ -247,17 +247,18 @@ func ValidateSource(source language.Source) error {
 		if err != nil {
 			return Invalid("invalid-source", "%s has invalid term type %q", column.Name, column.Tag)
 		}
+		physical := language.PhysicalType(column.Physical)
 		switch placeholder.Kind() {
 		case "identity", "string":
-			if column.Physical != "text" && column.Physical != "uuid" {
-				return Invalid("invalid-source", "%s requires text or uuid", column.Name)
+			if physical != "text" && physical != "uuid" {
+				return Invalid("invalid-source", "%s requires text, varchar, or uuid", column.Name)
 			}
 		case "integer":
-			if column.Physical != "integer" && column.Physical != "bigint" && column.Physical != "int4" && column.Physical != "int8" {
+			if physical != "integer" && physical != "bigint" {
 				return Invalid("invalid-source", "%s requires integer or bigint", column.Name)
 			}
 		case "boolean":
-			if column.Physical != "boolean" && column.Physical != "bool" {
+			if physical != "boolean" {
 				return Invalid("invalid-source", "%s requires boolean", column.Name)
 			}
 		}

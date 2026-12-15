@@ -74,6 +74,8 @@ func Tag(name string) string {
 // PhysicalType returns the canonical name for a supported PostgreSQL type.
 func PhysicalType(name string) string {
 	switch name {
+	case "varchar":
+		return "text"
 	case "int4":
 		return "integer"
 	case "int8":

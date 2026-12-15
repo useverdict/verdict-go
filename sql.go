@@ -315,8 +315,11 @@ func (c SQLComposer) physicalType(tag, requested string) (string, error) {
 	if requested == "" && len(available) == 1 {
 		return available[0], nil
 	}
-	if requested != "" && slices.Contains(available, requested) {
-		return requested, nil
+	if requested != "" {
+		normalized := language.PhysicalType(requested)
+		if slices.Contains(available, normalized) {
+			return normalized, nil
+		}
 	}
 	return "", engine.Invalid("invalid-physical-type", "SQL type %q does not match %s (%s)",
 		requested, tag, fmt.Sprint(available))

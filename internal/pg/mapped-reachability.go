@@ -69,7 +69,7 @@ func (r *renderer) mappedReachability(definitions []*engine.Definition, root eng
 		bounds[i] = r.queryGround(i, term.(values.GroundTerm)).value
 	}
 	edges := descriptor.Edges
-	steps := fmt.Sprintf("SELECT %s COLLATE \"C\" FROM %s AS path JOIN %s AS s ON %s COLLATE \"C\" = path.node WHERE %s IS NOT NULL",
+	steps := fmt.Sprintf("SELECT %s::text COLLATE \"C\" FROM %s AS path JOIN %s AS s ON %s COLLATE \"C\" = path.node WHERE %s IS NOT NULL",
 		column(edges, 1), walk, RelationName(edges.Schema, edges.Table), column(edges, 0), column(edges, 1))
 	var matches []string
 	for _, grant := range descriptor.Grants {
@@ -142,7 +142,7 @@ func authorizationWalk(definitions []*engine.Definition, root engine.Relation) (
 	}
 	source := relation.Sources[0]
 	for _, column := range source.Columns {
-		if column.Physical != "text" || column.Literal != nil {
+		if language.PhysicalType(column.Physical) != "text" || column.Literal != nil {
 			return engine.Relation{}, nil
 		}
 	}

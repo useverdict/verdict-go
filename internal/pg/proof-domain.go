@@ -97,7 +97,7 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 		filter = ` WHERE ` + requested + ` COLLATE "C" = ` + r.groundValue(graph.action, "program")
 	}
 	edge := walk.Edges
-	walkSQL := fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT e.%s COLLATE "C" FROM %s AS w JOIN %s AS e ON e.%s COLLATE "C" = w.node WHERE e.%s IS NOT NULL)`,
+	walkSQL := fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT e.%s::text COLLATE "C" FROM %s AS w JOIN %s AS e ON e.%s COLLATE "C" = w.node WHERE e.%s IS NOT NULL)`,
 		domain.nodes, start, filter, Quote(edge.Columns[1].Name), domain.nodes, RelationName(edge.Schema, edge.Table), Quote(edge.Columns[0].Name), Quote(edge.Columns[1].Name))
 	grants := make([]string, 0, len(walk.Grants))
 	for _, grant := range walk.Grants {

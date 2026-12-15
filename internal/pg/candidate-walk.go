@@ -34,7 +34,7 @@ func (r *renderer) candidateWalk(definition *engine.Definition) string {
 			"WITH RECURSIVE %s(candidate, node) AS (\n"+
 			"SELECT value COLLATE \"C\", value COLLATE \"C\" FROM %s WHERE tag = %s\n"+
 			"UNION\n"+
-			"SELECT w.candidate, %s COLLATE \"C\" FROM %s AS w JOIN %s AS e ON %s COLLATE \"C\" = w.node WHERE %s IS NOT NULL\n"+
+			"SELECT w.candidate, %s::text COLLATE \"C\" FROM %s AS w JOIN %s AS e ON %s COLLATE \"C\" = w.node WHERE %s IS NOT NULL\n"+
 			") SELECT DISTINCT %s, %s, %s, w.candidate FROM %s AS w WHERE %s\n)",
 		r.names[definition.Relation], name, r.candidateName, tag, parent, name,
 		RelationName(edge.Schema, edge.Table), child, parent,
