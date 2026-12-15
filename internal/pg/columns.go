@@ -17,14 +17,11 @@ type storage struct {
 
 // planStorage merges producer layouts in dependency order. Recursive steps
 // can widen the seed layout, so their shared layout must stabilize before SQL
-// is emitted. Specialized candidate walks have their own fixed layout.
+// is emitted.
 func (r *renderer) planStorage(definitions []*engine.Definition) {
 	r.layouts = make(map[engine.Relation][]storage, len(definitions))
 	for _, definition := range definitions {
 		id := definition.Relation
-		if id == r.walk.Path {
-			continue
-		}
 		var layout []storage
 		for _, source := range definition.Sources {
 			arm := make([]storage, definition.Arity)

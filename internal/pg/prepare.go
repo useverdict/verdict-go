@@ -3,10 +3,12 @@ package pg
 import (
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strconv"
 	"strings"
 
+	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -137,7 +139,7 @@ func shape(request Request) string {
 	var key strings.Builder
 	fmt.Fprintf(&key, "%d/%t/%d/%d/%t/%q", request.Mode, request.Distinct, request.Limit, request.Start, request.Fragment, request.Query.Name)
 	if request.Outer != nil {
-		fmt.Fprintf(&key, "/outer:%t:%q:%d:%q:%q", request.Correlated, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
+		fmt.Fprintf(&key, "/outer:%q:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
@@ -158,11 +160,34 @@ func shape(request Request) string {
 		key.WriteString("/request-context")
 	}
 	if len(request.Candidates) > 0 {
-		fmt.Fprintf(&key, "/c%q", candidateTag(request.Candidates))
+		fmt.Fprintf(&key, "/c%q:%s", candidateTag(request.Candidates), candidatePhysical(request.Candidates))
 	}
 	// The SQL embeds each runtime term's type but binds its value at execution.
 	for _, name := range slices.Sorted(maps.Keys(request.Runtime)) {
 		fmt.Fprintf(&key, "/b%q:%q", name, request.Runtime[name].Tag())
 	}
 	return key.String()
+}
+
+// Only cast an entire array when every key round-trips exactly. Other chunks
+// retain text values and use guarded conversions at individual comparisons.
+func candidatePhysical(candidates []values.GroundTerm) string {
+	switch candidateTag(candidates) {
+	case "":
+		return ""
+	case "integer":
+		for _, c := range candidates {
+			if n := c.IntValue(); n < math.MinInt32 || n > math.MaxInt32 {
+				return "bigint"
+			}
+		}
+		return "integer"
+	default:
+		for _, c := range candidates {
+			if !aot.ValidUUID(c.Text()) {
+				return ""
+			}
+		}
+		return "uuid"
+	}
 }

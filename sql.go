@@ -22,6 +22,18 @@ func Column(reference, qualifier string) (SQLColumn, error) {
 	return SQLColumn{quoted, qualifier}, err
 }
 
+// TraversalDirection controls how SQLComposer.Exists seeds recursive hierarchies.
+type TraversalDirection string
+
+const (
+	// TraversalAuto starts from each resource in the outer query.
+	TraversalAuto TraversalDirection = ""
+	// TraversalFromResource walks up from each resource in the outer query.
+	TraversalFromResource TraversalDirection = "resource"
+	// TraversalFromActor uses one independent query for the actor's descendants.
+	TraversalFromActor TraversalDirection = "actor"
+)
+
 // SQLOptions supplies the caller's bind offset and captured inputs for a fragment.
 type SQLOptions struct {
 	StartParameter  int
@@ -32,6 +44,10 @@ type SQLOptions struct {
 	// Correlated forces Exists to use a correlated subquery. Use it when
 	// PostgreSQL chooses a slower plan for the default membership predicate.
 	Correlated bool
+	// Traversal selects a direction for recursive resource checks. Use
+	// TraversalFromActor when scanning many rows for an actor with few grants.
+	// For these checks, TraversalFromActor takes precedence over Correlated.
+	Traversal TraversalDirection
 }
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
@@ -166,6 +182,11 @@ func (c SQLComposer) Exists(actor, action, resource EnumArg, opts SQLOptions) (S
 }
 
 func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOptions) (SQLFragment, error) {
+	switch opts.Traversal {
+	case TraversalAuto, TraversalFromResource, TraversalFromActor:
+	default:
+		return SQLFragment{}, engine.Invalid("invalid-argument", "unknown traversal direction %q", opts.Traversal)
+	}
 	if !c.program.authorization {
 		return SQLFragment{}, engine.Invalid("invalid-argument", "SQL fragments require the authorization profile")
 	}
@@ -216,23 +237,11 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	if actionBound && !c.program.plan.AllowsAction(action.StringValue()) {
 		return c.empty(result, column, exists)
 	}
-	if actor, ok := terms[0].(GroundTerm); exists && position == 2 && ok && len(opts.ContextFacts) == 0 {
-		if path, eligible := c.program.plan.ResourceReachability(actor, action.StringValue(), language.Tag(qualifier), physical); eligible {
-			result.SQL = pg.ReachabilityExists(path, reference.reference, physical, start, c.program.plan.MappedNames())
-			result.Parameters = []any{actor.Text()}
-			result.ParameterOrigins = []string{"query:0"}
-			for _, denied := range path.Denied {
-				result.Parameters = append(result.Parameters, denied.Text())
-				result.ParameterOrigins = append(result.ParameterOrigins, "program:deny")
-			}
-			result.NextParameter += len(result.Parameters)
-			return c.verify(result)
-		}
-	}
 	request.Distinct, request.Fragment, request.Start = !exists, true, start
 	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
 	if exists {
 		request.Correlated = opts.Correlated
+		request.Traversal = string(opts.Traversal)
 		request.Outer = &pg.OuterColumn{Reference: reference.reference, TypedColumn: typed}
 	} else {
 		request.Projection = &typed

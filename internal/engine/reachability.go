@@ -7,41 +7,6 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-// Reachability describes a mapped seed and a reverse traversal for a linear
-// authorization rule. All positions refer to native columns with matching types.
-type Reachability struct {
-	Grants language.Source
-	Edges  language.Source
-	Denied []values.GroundTerm
-}
-
-// ResourceReachability recognizes a single grant plus a linear parent traversal.
-// Static deny facts can be tested directly against the bound actor, action,
-// and correlated resource.
-func (p *Plan) ResourceReachability(actor values.GroundTerm, action, resourceTag, physical string) (Reachability, bool) {
-	var plan Reachability
-	allow := p.definitions[Relation{"allow", 3}]
-	deny := p.definitions[Relation{"deny", 3}]
-	if allow == nil || deny == nil || len(deny.Clauses)+len(deny.Sources)+len(deny.Context) != 0 || !rulesOnly(allow, 1) {
-		return plan, false
-	}
-	path, ok := forwardedPath(allow, action)
-	if !ok {
-		return plan, false
-	}
-	walk, ok := p.linearGrantWalk(path, actor, resourceTag, physical)
-	if !ok || len(walk.Grants) != 1 {
-		return plan, false
-	}
-	plan.Grants, plan.Edges = walk.Grants[0], walk.Edges
-	for _, fact := range deny.Facts {
-		if fact.Terms[0] == actor && fact.Terms[1] == values.String(action) && fact.Terms[2].Tag() == resourceTag {
-			plan.Denied = append(plan.Denied, fact.Terms[2])
-		}
-	}
-	return plan, plan.Grants.Table != "" && plan.Edges.Table != ""
-}
-
 // GrantWalk describes the mapped paths that can prove an actor's grant.
 type GrantWalk struct {
 	Path   Relation
@@ -49,108 +14,190 @@ type GrantWalk struct {
 	Edges  language.Source
 }
 
-// MappedTextReachability recognizes a two-position graph with one invariant
-// bound actor and one bound starting node. The renderer consumes mapped text
-// grants and edges with matching logical types.
-func (p *Plan) MappedTextReachability(id Relation, actor, node values.GroundTerm) (GrantWalk, bool) {
-	if id.Arity != 2 {
-		return GrantWalk{}, false
-	}
-	walk, ok := p.linearGrantWalk(id, actor, node.Tag(), "text")
-	if !ok {
-		return GrantWalk{}, false
-	}
-	for _, grant := range walk.Grants {
-		if language.PhysicalType(grant.Columns[0].Physical) != "text" {
-			return GrantWalk{}, false
-		}
-	}
-	return walk, true
+// Walk keeps the requested endpoint separate from demands on the base rows.
+type Walk struct {
+	LinearStep
+	Start Demand
 }
 
-// CandidateReachability selects a reverse walk used only by the allow route.
-// The regular authorization root still applies denies to the candidate itself.
-func (p *Plan) CandidateReachability(definitions []*Definition, actor values.GroundTerm, action string, candidates []values.GroundTerm) (GrantWalk, bool) {
-	var walk GrantWalk
-	if len(candidates) == 0 {
-		return walk, false
+// SeedJoin supplies possible values for a walk's fixed argument.
+type SeedJoin struct {
+	Joins []Join
+	Name  string
+}
+
+// WalkSeeds finds the grant joins that supply roots for ancestor(child, root).
+// Every consumer must supply a root, including uses in other rules. Exclude
+// dependencies on unbound walks to avoid introducing cycles between CTEs.
+func (p *Plan) WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands map[Relation][]Demand, uses map[Relation]int) map[Relation][]SeedJoin {
+	unbound := func(id Relation) bool {
+		w, ok := walks[id]
+		return ok && w.Start.Query == 0 && demands[id][1-w.Moving].Query == 0
 	}
-	uses := RelationUses(definitions)
-	for _, definition := range definitions {
-		if definition.Relation != (Relation{"allow", 3}) {
+	blocked := func(d *Definition) bool { return unbound(d.Relation) }
+	seeds := make(map[Relation][]SeedJoin)
+	for _, consumer := range defs {
+		for _, c := range consumer.Clauses {
+			if c.Recursive {
+				continue
+			}
+			for _, call := range c.Joins {
+				id := call.Relation
+				if !unbound(id) {
+					continue
+				}
+				fixed, ok := call.Terms[1-walks[id].Moving].(values.Variable)
+				if !ok {
+					continue
+				}
+				seed := SeedJoin{Name: fixed.Name}
+				found := false
+				for _, j := range c.Joins {
+					if j.Index == call.Index || slices.ContainsFunc(p.Reachable(j.Relation), blocked) {
+						continue
+					}
+					seed.Joins = append(seed.Joins, j)
+					found = found || variablePosition(j.Terms, fixed.Name) >= 0
+				}
+				if found {
+					seeds[id] = append(seeds[id], seed)
+				}
+			}
+		}
+	}
+	for id, joins := range seeds {
+		// The recursive step accounts for one use.
+		if len(joins)+1 != uses[id] {
+			delete(seeds, id)
 			continue
 		}
-		path, ok := forwardedPath(definition, action)
-		if !ok || uses[definition.Relation] != 1 || uses[path] != 2 {
-			return walk, false
+		for _, seed := range joins {
+			for _, j := range seed.Joins {
+				uses[j.Relation]++
+			}
 		}
-		// In a self-recursive definition the self-reference also reads the path.
-		return p.linearGrantWalk(path, actor, candidates[0].Tag(), "text")
 	}
-	return walk, false
+	return seeds
 }
 
-func forwardedPath(allow *Definition, action string) (Relation, bool) {
-	if !rulesOnly(allow, 1) {
-		return Relation{}, false
-	}
-	root := allow.Clauses[0]
-	if len(root.Tests) != 0 || len(root.Joins) != 1 ||
-		!slices.Equal(root.Joins[0].Terms, []values.Term{root.Head.Terms[0], root.Head.Terms[2]}) ||
-		root.Head.Terms[1] != values.String(action) || !plainVariables(root.Joins[0].Terms) {
-		return Relation{}, false
-	}
-	return root.Joins[0].Relation, true
+// LinearStep describes a binary relation that keeps one argument fixed and
+// moves the other along an edge. From indexes the edge at the new head value.
+type LinearStep struct {
+	Moving int
+	Edge   Relation
+	From   int
+	Rule   Clause
 }
 
-func (p *Plan) linearGrantWalk(id Relation, actor values.GroundTerm, resourceTag, physical string) (GrantWalk, bool) {
-	physical = language.PhysicalType(physical)
-	walk := GrantWalk{Path: id}
-	path := p.definitions[id]
-	if path == nil || len(path.Clauses) < 2 || !rulesOnly(path, len(path.Clauses)) {
-		return walk, false
+// LinearStep recognizes a single recursive edge in either argument order.
+func (d *Definition) LinearStep() (LinearStep, bool) {
+	var step LinearStep
+	if !d.Recursive || d.Arity != 2 {
+		return step, false
 	}
-	for _, clause := range path.Clauses {
-		if len(clause.Tests) != 0 || !plainVariables(clause.Head.Terms) {
-			return walk, false
-		}
-		head := clause.Head.Terms
-		if !clause.Recursive {
-			if len(clause.Joins) != 1 || !slices.Equal(clause.Joins[0].Terms, head) {
-				return walk, false
-			}
-			source, ok := p.singleMapped(clause.Joins[0].Relation)
-			if !ok || source.Columns[0].Tag != actor.Tag() ||
-				source.Columns[1].Tag != resourceTag || language.PhysicalType(source.Columns[1].Physical) != physical {
-				return walk, false
-			}
-			walk.Grants = append(walk.Grants, source)
+	for _, c := range d.Clauses {
+		if !c.Recursive {
 			continue
 		}
-		if len(clause.Joins) != 2 {
-			return walk, false
+		if step.Edge.Name != "" || len(c.Joins) != 2 || len(c.Tests) != 0 {
+			return step, false
 		}
-		edge, self := clause.Joins[0], clause.Joins[1]
+		edge, self := c.Joins[0], c.Joins[1]
 		if edge.Self {
 			edge, self = self, edge
 		}
-		if !self.Self || len(edge.Terms) != 2 || len(self.Terms) != 2 ||
-			!plainVariables(edge.Terms) || !plainVariables(self.Terms) ||
-			edge.Terms[0] != head[1] || self.Terms[0] != head[0] || edge.Terms[1] != self.Terms[1] ||
-			edge.Terms[1] == head[0] || edge.Terms[1] == head[1] {
-			return walk, false
+		head, headOK := variablePair(c.Head.Terms)
+		prior, priorOK := variablePair(self.Terms)
+		link, linkOK := variablePair(edge.Terms)
+		if !headOK || !priorOK || !linkOK {
+			return step, false
 		}
-		source, ok := p.singleMapped(edge.Relation)
-		if !ok || source.Columns[0].Tag != resourceTag || source.Columns[1].Tag != resourceTag ||
-			language.PhysicalType(source.Columns[0].Physical) != physical || language.PhysicalType(source.Columns[1].Physical) != physical {
-			return walk, false
+		for m := range 2 {
+			if head[1-m] != prior[1-m] {
+				continue
+			}
+			for from := range 2 {
+				if link[from] == head[m] && link[1-from] == prior[m] {
+					step = LinearStep{m, edge.Relation, from, c}
+				}
+			}
 		}
-		if walk.Edges.Table != "" {
-			return walk, false
+		if step.Edge.Name == "" {
+			return step, false
 		}
-		walk.Edges = source
 	}
-	return walk, len(walk.Grants) != 0 && walk.Edges.Table != ""
+	return step, step.Edge.Name != ""
+}
+
+func variablePair(terms []values.Term) ([2]string, bool) {
+	if len(terms) != 2 {
+		return [2]string{}, false
+	}
+	a, first := terms[0].(values.Variable)
+	b, second := terms[1].(values.Variable)
+	return [2]string{a.Name, b.Name}, first && second && a.Name != b.Name
+}
+
+// StrictClosure reports whether the base case is exactly one step along
+// the same edge. A reverse walk can start at that first neighbor.
+func (d *Definition) StrictClosure(step LinearStep) bool {
+	if !rulesOnly(d, 2) {
+		return false
+	}
+	for _, c := range d.Clauses {
+		if c.Recursive {
+			continue
+		}
+		if len(c.Joins) != 1 || len(c.Tests) != 0 || !plainVariables(c.Head.Terms) {
+			return false
+		}
+		j := c.Joins[0]
+		return j.Relation == step.Edge && j.Terms[step.From] == c.Head.Terms[step.Moving] &&
+			j.Terms[1-step.From] == c.Head.Terms[1-step.Moving]
+	}
+	return false
+}
+
+// MappedTextReachability is the narrower shape used by the proof renderer.
+// It reconstructs a witness from individual mapped text rows.
+func (p *Plan) MappedTextReachability(id Relation, actor, node values.GroundTerm) (GrantWalk, bool) {
+	walk := GrantWalk{Path: id}
+	path := p.definitions[id]
+	if path == nil || !rulesOnly(path, len(path.Clauses)) {
+		return walk, false
+	}
+	step, ok := path.LinearStep()
+	if !ok || step.Moving != 1 || step.From != 0 || !plainVariables(step.Rule.Head.Terms) {
+		return walk, false
+	}
+	for _, j := range step.Rule.Joins {
+		if !plainVariables(j.Terms) {
+			return walk, false
+		}
+	}
+	mapped := func(rel Relation, first string) (language.Source, bool) {
+		src, ok := p.singleMapped(rel)
+		return src, ok && src.Columns[0].Tag == first && src.Columns[1].Tag == node.Tag() &&
+			language.PhysicalType(src.Columns[0].Physical) == "text" && language.PhysicalType(src.Columns[1].Physical) == "text"
+	}
+	walk.Edges, ok = mapped(step.Edge, node.Tag())
+	if !ok {
+		return walk, false
+	}
+	for _, c := range path.Clauses {
+		if c.Recursive {
+			continue
+		}
+		if len(c.Tests) != 0 || len(c.Joins) != 1 || !plainVariables(c.Head.Terms) || !slices.Equal(c.Joins[0].Terms, c.Head.Terms) {
+			return walk, false
+		}
+		src, ok := mapped(c.Joins[0].Relation, actor.Tag())
+		if !ok {
+			return walk, false
+		}
+		walk.Grants = append(walk.Grants, src)
+	}
+	return walk, len(walk.Grants) != 0
 }
 
 // CorrelatedSourcePositions follows a bound output through positive acyclic

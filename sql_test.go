@@ -417,7 +417,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 		}
 	})
 
-	t.Run("retains mappedForwarding and mappedReachability fast paths for varchar", func(t *testing.T) {
+	t.Run("uses direct and recursive varchar lookups", func(t *testing.T) {
 		// mappedForwarding: direct forwarding check should not wrap in CTEs.
 		forwardCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
 			Program: `@database("postgres")
@@ -439,7 +439,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 			t.Fatalf("expected mappedForwarding fast path without CTEs, got:\n%s", fwdStmt.SQL)
 		}
 
-		// mappedReachability + authorizationWalk + ResourceReachability:
+		// A resource-specific denial applies to the original document.
 		reachCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
 			Authorization: true,
 			Program: `@database("postgres")
@@ -465,10 +465,10 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(checkStmt.SQL, "verdict_walk") {
-			t.Fatalf("expected mappedReachability fast path (verdict_walk), got:\n%s", checkStmt.SQL)
+			t.Fatalf("expected reverse walk, got:\n%s", checkStmt.SQL)
 		}
 
-		// ResourceReachability fast path for SQL().Exists (no deny table).
+		// A correlated lookup walks up from the outer document.
 		existsCompiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
 			Authorization: true,
 			Program: `@database("postgres")
@@ -492,7 +492,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		if !strings.Contains(existsFrag.SQL, "CROSS JOIN LATERAL") {
-			t.Fatalf("expected ResourceReachability fast path (CROSS JOIN LATERAL), got:\n%s", existsFrag.SQL)
+			t.Fatalf("expected lateral edge lookup, got:\n%s", existsFrag.SQL)
 		}
 	})
 }
@@ -566,5 +566,36 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 		} else if !strings.HasPrefix(frag.SQL, "EXISTS (WITH ") || strings.Count(frag.SQL, `"documents"`) != 1 {
 			t.Fatalf("expected shared CTEs: %s", frag.SQL)
 		}
+	}
+}
+
+func TestTraversalDirection(t *testing.T) {
+	c, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, Program: `@database("postgres")
+		@table("shares", actor:"uuid", folder:"uuid") declare share(user: User, folder: Folder);
+		@table("folders", id:"uuid", parent:"uuid") @where(deleted_at == null) declare edge(child: Folder, parent: Folder);
+		access(u,f) if share(u,f);
+		access(u,f) if edge(f,p) and access(u,p);
+		allow(u,"read",f) if access(u,f);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	column, err := verdict.Column("f.id", "Folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := verdict.Identity("User", "alice")
+	for _, direction := range []verdict.TraversalDirection{verdict.TraversalAuto, verdict.TraversalFromActor, verdict.TraversalFromResource, verdict.TraversalFromActor} {
+		frag, err := c.SQL().Exists(actor, "read", column, verdict.SQLOptions{Traversal: direction, StartParameter: 7})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(frag.SQL, `"f"."id" IN (WITH RECURSIVE`) != (direction == verdict.TraversalFromActor) || strings.Count(frag.SQL, `"f"."id"`) != 1 || !strings.Contains(frag.SQL, "$7") {
+			t.Fatalf("direction %q: %s", direction, frag.SQL)
+		}
+	}
+	_, err = c.SQL().Exists(actor, "unknown", column, verdict.SQLOptions{Traversal: "sideways"})
+	var classified *verdict.EngineError
+	if !errors.As(err, &classified) || classified.Code != "invalid-argument" {
+		t.Fatal(err)
 	}
 }

@@ -1,7 +1,6 @@
 package pg
 
 import (
-	"fmt"
 	"regexp"
 	"slices"
 	"strings"
@@ -51,40 +50,6 @@ func Projection(statement Statement, physical, alias string) string {
 		" AS value FROM (" + statement.SQL + ") AS allowed(t0_tag, t0_value)) AS converted" + where
 }
 
-// ReachabilityExists emits correlated native parent and grant comparisons.
-func ReachabilityExists(plan engine.Reachability, column, physical string, start int, reserved map[string]bool) string {
-	path := allocateName(reserved, "path")
-	edge := RelationName(plan.Edges.Schema, plan.Edges.Table)
-	grants := RelationName(plan.Grants.Schema, plan.Grants.Table)
-	child, parent := Quote(plan.Edges.Columns[0].Name), Quote(plan.Edges.Columns[1].Name)
-	actor, resource := Quote(plan.Grants.Columns[0].Name), Quote(plan.Grants.Columns[1].Name)
-	actorValue := "s." + actor + "::text"
-	if plan.Grants.Columns[0].Physical == "boolean" || plan.Grants.Columns[0].Physical == "bool" {
-		actorValue = "(CASE WHEN s." + actor + " THEN 'true'::text ELSE 'false'::text END)"
-	}
-	collation := ""
-	if physical == "text" {
-		collation = `::text COLLATE "C"`
-	}
-	var denied string
-	if len(plan.Denied) > 0 {
-		parameters := make([]string, len(plan.Denied))
-		for i := range parameters {
-			parameters[i] = fmt.Sprintf("$%d::text", start+i+1)
-		}
-		denied = " AND " + column + `::text COLLATE "C" NOT IN (` + strings.Join(parameters, ", ") + ")"
-	}
-	return fmt.Sprintf(`EXISTS (WITH RECURSIVE %[1]s(node) AS (
-SELECT %[2]s%[11]s WHERE %[2]s IS NOT NULL%[12]s
-UNION
-SELECT s.%[3]s%[11]s FROM %[4]s AS s JOIN %[1]s ON s.%[5]s = %[1]s.node WHERE s.%[3]s IS NOT NULL
-) SELECT 1 FROM %[1]s CROSS JOIN LATERAL (
-SELECT 1 FROM %[6]s AS s WHERE s.%[7]s = %[1]s.node
-AND s.%[8]s IS NOT NULL AND %[9]s COLLATE "C" = $%[10]d::text LIMIT 1
-) AS grant_match)`,
-		path, column, parent, edge, child, grants, resource, actor, actorValue, start, collation, denied)
-}
-
 // Count repeated references in dependency order before copying any SQL.
 // An empty negative input is omitted. Every other rule costs at least one leaf.
 func inlineForMembership(definitions []*engine.Definition, root engine.Relation) bool {
@@ -121,7 +86,7 @@ func (r *renderer) extractGates(def *engine.Definition) *engine.Definition {
 	rest := *def
 	rest.Clauses = nil
 	for _, clause := range def.Clauses {
-		if independentDeny(clause, r.request.Outer) {
+		if independentDeny(clause, r.request.Outer) && r.inlineGate(clause) {
 			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(clause, true)+")")
 		} else {
 			rest.Clauses = append(rest.Clauses, clause)
@@ -155,7 +120,7 @@ func independentDeny(clause engine.Clause, outer *OuterColumn) bool {
 	return true
 }
 
-func (r *renderer) membershipPredicate(value termSQL, from string, tests []string) string {
+func (r *renderer) membershipPredicate(value termSQL, from string, tests []string, prefix string) string {
 	outer := r.request.Outer
 	left, right := outer.Reference, value.native
 	if outer.Physical == "text" || outer.Physical != value.physical {
@@ -164,9 +129,28 @@ func (r *renderer) membershipPredicate(value termSQL, from string, tests []strin
 		left += `::text COLLATE "C"`
 		right = value.value
 	}
-	predicate := left + " IN (SELECT " + right + " FROM " + from + where(tests) + ")"
-	if len(r.gates) == 0 {
-		return predicate
+	return left + " IN (" + prefix + "SELECT " + right + " FROM " + from + where(tests) + ")"
+}
+
+// Hoisted gates cannot reference names scoped to the membership subquery.
+func (r *renderer) inlineGate(c engine.Clause) bool {
+	available := func(id engine.Relation) bool {
+		for _, dependency := range r.plan.Reachable(id) {
+			if r.inline[dependency.Relation] == "" {
+				return false
+			}
+		}
+		return true
 	}
-	return "(" + strings.Join(r.gates, " AND ") + " AND " + predicate + ")"
+	for _, j := range c.Joins {
+		if !available(j.Relation) {
+			return false
+		}
+	}
+	for _, test := range c.Tests {
+		if test.Goal.Comparison == "" && !available(engine.Of(test.Goal.Atom)) {
+			return false
+		}
+	}
+	return true
 }
