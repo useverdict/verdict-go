@@ -24,19 +24,21 @@ const (
 
 // Request supplies query inputs and result requirements for one statement.
 type Request struct {
-	Query      values.Atom
-	Context    []values.Fact
-	Runtime    map[string]values.GroundTerm
-	Mode       Mode
-	Distinct   bool
-	Limit      int
-	Candidates []values.GroundTerm
-	Start      int
-	Fragment   bool
-	Outer      *OuterColumn
-	Correlated bool
-	Traversal  string
-	Projection *TypedColumn
+	// Parameterized positions carry a type and bind slot without a known value.
+	Parameterized []int
+	Query         values.Atom
+	Context       []values.Fact
+	Runtime       map[string]values.GroundTerm
+	Mode          Mode
+	Distinct      bool
+	Limit         int
+	Candidates    []values.GroundTerm
+	Start         int
+	Fragment      bool
+	Outer         *OuterColumn
+	Correlated    bool
+	Traversal     string
+	Projection    *TypedColumn
 }
 
 // Statement contains SQL, positional parameters, and their sources.
@@ -123,7 +125,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	}
 	optimize := !r.proof && plan.DemandSafe(definitions, root)
 	if optimize {
-		if action, ok := plan.BoundAction(request.Query); ok {
+		if action, ok := plan.BoundAction(request.Query); ok && !slices.Contains(request.Parameterized, 1) {
 			definitions = plan.SelectAction(definitions, root, action)
 		}
 	}
@@ -990,7 +992,10 @@ func queryDemands(request Request) []engine.Demand {
 	for i, term := range request.Query.Terms {
 		switch term := term.(type) {
 		case values.GroundTerm:
-			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1, Literals: []values.GroundTerm{term}}
+			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1}
+			if !slices.Contains(request.Parameterized, i) {
+				input[i].Literals = []values.GroundTerm{term}
+			}
 		case values.Variable:
 			if term.Type != "" && term.Type != "any" && term.Type != "primitive" {
 				input[i].Tag = language.Tag(term.Type)

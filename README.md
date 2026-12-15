@@ -156,6 +156,37 @@ The application registers and configures its PostgreSQL `database/sql` driver. `
 
 See [`examples/document-sharing/`](examples/document-sharing/) for a complete runnable PostgreSQL example with schema and seed data.
 
+## Generate a typed Go client
+
+Generate a client at build time to call your policy through typed Go methods and use a binary that contains the generated SQL and its execution runtime. Pin the generator and runtime together in your Go module:
+
+```sh
+go get -tool useverdict.dev/go/verdict/cmd/verdict-gen@v0.3.0-alpha.3
+```
+
+Save `verdict.gen.yaml` beside `policy.vd`. The following configuration generates a `verdict` package under `internal/verdict` for the document policy above:
+
+```yaml
+version: 1
+policy: policy.vd
+go:
+  emit_test_fake: true
+  authorize:
+    Document:
+      actions: [read]
+      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+```
+
+Add a generation directive to a Go file in the same directory:
+
+```go
+//go:generate go tool verdict-gen
+```
+
+Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Can(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction. In tests, import the generated `internal/verdict/fakeverdict` package to supply decisions without opening a database connection.
+
+Run `go tool verdict-gen --check` in CI to verify that the committed Go files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration. Paths in the YAML file resolve relative to that file.
+
 ## Authoring and testing policies locally
 
 The [Verdict CLI](https://github.com/useverdict/verdict/tree/main/packages/cli#readme) provides policy validation, formatting, an editor language server, and a test runner for inline `test` blocks. It is optional and used only during authoring or CI:

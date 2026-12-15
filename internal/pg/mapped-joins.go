@@ -60,7 +60,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 	seenQuery := make(map[string]bool)
 	for i, arg := range request.Query.Terms {
 		if head, literal := rule.Head.Terms[i].(values.GroundTerm); literal {
-			if !boundAction || i != 1 || head != action {
+			if !boundAction || i != 1 || slices.Contains(request.Parameterized, i) || head != action {
 				return "", false
 			}
 			continue

@@ -1,0 +1,128 @@
+package codegen
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestGenerateDetectsPolicyDriftAndRemovesStaleFake(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	configPath := filepath.Join(dir, "verdict.gen.yaml")
+	const policy = `@database("postgres")
+@table("grants", actor: "text", document: "text")
+declare grant(User, Document);
+allow(actor, "read", document) if grant(actor, document);
+`
+	const config = `version: 1
+policy: policy.vd
+go:
+  emit_test_fake: %t
+  authorize:
+    Document:
+      actions: "*"
+      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+`
+	write("go.mod", "module example.test/documents\n\ngo 1.25.0\n")
+	write("policy.vd", policy)
+	write("verdict.gen.yaml", fmt.Sprintf(config, true))
+	if err := Generate(configPath, true); err == nil {
+		t.Fatal("check accepted missing output")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "internal")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("check touched output directory: %v", err)
+	}
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	fake := filepath.Join(dir, "internal", "verdict", "fakeverdict", fileName)
+	before, err := os.ReadFile(fake)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(configPath, true); err != nil {
+		t.Fatal(err)
+	}
+	write("policy.vd", policy+"\n")
+	if err := Generate(configPath, true); err == nil {
+		t.Fatal("check accepted a changed policy")
+	}
+	after, err := os.ReadFile(fake)
+	if err != nil || !bytes.Equal(before, after) {
+		t.Fatalf("check rewrote fake: %v", err)
+	}
+	write("verdict.gen.yaml", fmt.Sprintf(config, false))
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(fake); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale fake was left in place: %v", err)
+	}
+}
+
+func TestGeneratedExistsSpecializesSharedRoleRules(t *testing.T) {
+	var policy strings.Builder
+	policy.WriteString(`@database("postgres")
+@table("documents", id: "uuid") @where(kind == "folder") declare is_folder(Document);
+@table("lineage", child: "uuid", parent: "uuid") declare is_within(Document, Document);
+@table("shares", actor: "text", role: "text", document: "uuid") declare has_role(User, string, Document);
+@table("suspended", actor: "text") declare is_suspended(User);
+
+propagating_role_grants("viewer", "view");
+propagating_role_grants("editor", "view");
+propagating_role_grants("editor", "edit");
+
+allow(user: User, action: string, document: Document) if
+	is_within(document, parent) and
+	has_role(user, role, parent) and
+	propagating_role_grants(role, action);
+allow(user, "view", folder) if is_folder(folder) and has_role(user, "folder_viewer", folder);
+deny(user: User, _, _) if is_suspended(user);
+`)
+	var tables []string
+	for _, role := range []string{"viewer", "editor", "folder_viewer"} {
+		for i := range 5 {
+			table := fmt.Sprintf("%s_grants_%d", role, i)
+			tables = append(tables, table)
+			fmt.Fprintf(&policy, "@table(%q, actor: \"text\", document: \"uuid\") declare %s(User, Document);\n", table, table)
+			fmt.Fprintf(&policy, "has_role(user, %q, document) if %s(user, document);\n", role, table)
+		}
+	}
+	m, err := buildModel(goConfig{
+		Authorize: map[string]resourceConfig{
+			"Document": {Actions: actions{All: true}, Operations: []string{"sql.exists"}},
+		},
+	}, policy.String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, variant := range m.Resources[0].Variants {
+		if variant.Action != "view" {
+			continue
+		}
+		template := m.Templates[variant.Calls["sql.exists"].Index]
+		if !strings.Contains(template.SQL, "NOT EXISTS (") ||
+			!strings.Contains(template.SQL, outerColumn+" IN (SELECT ") ||
+			strings.Contains(template.SQL, "WITH ") {
+			t.Fatalf("expected a deny gate and a flat membership query: %s", template.SQL)
+		}
+		for _, table := range tables {
+			if count := strings.Count(template.SQL, "FROM "+quote("public")+"."+quote(table)); count != 1 {
+				t.Errorf("%s occurs %d times, want once", table, count)
+			}
+		}
+		return
+	}
+	t.Fatal("wildcard actions did not discover view")
+}

@@ -26,8 +26,9 @@ type Snapshotter = db.Snapshotter
 // Template contains a compiled statement and its ordered parameter origins.
 // Generated packages share templates across clients and keep them immutable.
 type Template struct {
-	SQL              string
-	ParameterOrigins []string
+	SQL                  string
+	ParameterOrigins     []string
+	ComparisonValidation bool
 }
 
 // Check executes a template that returns exactly one PostgreSQL boolean.
@@ -38,13 +39,16 @@ func Check(ctx context.Context, adapter Adapter, template Template, args []any) 
 		if seen {
 			return errors.New("boolean statement returned multiple rows")
 		}
+		if err := rows.Scan(&result); err != nil {
+			return err
+		}
 		seen = true
-		return rows.Scan(&result)
+		return nil
 	})
 	if err != nil {
 		return false, err
 	}
-	if !seen {
+	if !seen && !template.ComparisonValidation {
 		return false, errors.New("boolean statement returned no rows")
 	}
 	return result, nil
@@ -168,7 +172,10 @@ func Filter[ID comparable](ctx context.Context, adapter Adapter, ids []ID, chunk
 	return result, nil
 }
 
-var errStopReading = errors.New("result limit reached")
+var (
+	errStopReading = errors.New("result limit reached")
+	errNoDataRow   = errors.New("no data row after comparison validation")
+)
 
 func eachRow(ctx context.Context, adapter Adapter, template Template, args []any, visit func(Rows) error) (err error) {
 	if db.IsNil(adapter) {
@@ -191,7 +198,9 @@ func eachRow(ctx context.Context, adapter Adapter, template Template, args []any
 		return err
 	}
 	var current Rows = rows
-	if len(columns) == 2 && columns[0] == "invalid_identity_operand" && columns[1] == "verdict_row" {
+	if template.ComparisonValidation {
+		current = comparisonRows{Rows: rows}
+	} else if len(columns) == 2 && columns[0] == "invalid_identity_operand" && columns[1] == "verdict_row" {
 		current = guardedRows{Rows: rows}
 	}
 	for rows.Next() {
@@ -199,11 +208,27 @@ func eachRow(ctx context.Context, adapter Adapter, template Template, args []any
 		if err == errStopReading {
 			break
 		}
-		if err != nil {
+		if err != nil && !errors.Is(err, errNoDataRow) {
 			return err
 		}
 	}
 	return rows.Err()
+}
+
+type comparisonRows struct{ Rows }
+
+func (r comparisonRows) Scan(dest ...any) error {
+	var invalid, found bool
+	if err := r.Rows.Scan(append([]any{&invalid, &found}, dest...)...); err != nil {
+		return err
+	}
+	if invalid {
+		return errors.New("ordering comparisons cannot use an identity operand")
+	}
+	if !found {
+		return errNoDataRow
+	}
+	return nil
 }
 
 // guardedRows unwraps statements that check identity operand types before

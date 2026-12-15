@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/language"
@@ -28,6 +30,11 @@ func (p *Plan) InferQualifier(relation Relation, position int) string {
 		}
 	}
 	return ""
+}
+
+// ClauseTags returns the inferred term tags for one clause head position.
+func (p *Plan) ClauseTags(clause Clause, position int) []string {
+	return slices.Sorted(maps.Keys(p.termTypes(clause.Head.Terms[position], p.typeBindings(clause))))
 }
 
 // MayCompareIdentity checks whether either operand can contain an identity.
