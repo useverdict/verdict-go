@@ -16,6 +16,13 @@ func (e *UndeclaredRuntimeVariable) Error() string {
 	return fmt.Sprintf("undeclared-runtime-variable: $%s", e.Name)
 }
 
+// UnsupportedWhereRuntime identifies a row filter that uses a request variable.
+type UnsupportedWhereRuntime struct{ Name string }
+
+func (e *UnsupportedWhereRuntime) Error() string {
+	return fmt.Sprintf("@where cannot use runtime variable $%s", e.Name)
+}
+
 // runtimeStatement distinguishes scalar statements from predicates named const or let.
 func (p *parser) runtimeStatement(keyword string) bool {
 	return p.peek() == keyword && p.index+1 < len(p.tokens) && strings.HasPrefix(p.tokens[p.index+1].text, "$")
@@ -103,6 +110,11 @@ func (p *parser) checkRuntimeIdentityType(name string) {
 
 // resolveRuntimeTerms resolves forward references and grounds facts before engine lowering.
 func (program *Program) resolveRuntimeTerms(facts []values.Atom) error {
+	for _, source := range program.Sources {
+		if err := program.resolveWhere(source.Where); err != nil {
+			return err
+		}
+	}
 	var err error
 	resolve := func(term values.Term) values.Term {
 		if runtime, ok := term.(values.Runtime); ok {

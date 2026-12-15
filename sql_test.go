@@ -475,3 +475,42 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestWhereSQL(t *testing.T) {
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: `
+		@database("postgres")
+		@table("grants", id: "text")
+		@where(deleted_at == null and (role != $excluded or role == null) or active == true and rank != -1)
+		declare grant(id: string);
+		const $excluded = "org:client";
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt, err := compiler.Compile(verdict.Query{Name: "grant", Terms: []verdict.Term{verdict.String("a")}}, verdict.CompileCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `(("deleted_at" IS NULL AND (("role" IS NOT NULL AND "role" COLLATE "C" != E'org:client'::text COLLATE "C") OR "role" IS NULL)) OR ("active" = TRUE AND ("rank" IS NOT NULL AND "rank" != -1)))`
+	if !strings.Contains(stmt.SQL, want) {
+		t.Fatalf("expected grouped filter %s in SQL:\n%s", want, stmt.SQL)
+	}
+}
+
+func TestWhereRuntimeErrors(t *testing.T) {
+	for _, test := range []struct{ declaration, code string }{
+		{`declare $role: string;`, "unsupported-where-runtime"},
+		{"", "undeclared-runtime-variable"},
+	} {
+		t.Run(test.code, func(t *testing.T) {
+			_, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: `
+				@database("postgres")
+				@table("grants", id: "text") @where(role == $role) declare grant(id: string);
+			` + test.declaration})
+			var engineErr *verdict.EngineError
+			if !errors.As(err, &engineErr) || engineErr.Code != test.code {
+				t.Fatalf("expected %s, got %v", test.code, err)
+			}
+		})
+	}
+}

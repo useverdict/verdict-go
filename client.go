@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"math"
+	"reflect"
 	"slices"
 
 	"useverdict.dev/go/verdict/internal/db"
@@ -95,6 +96,10 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		if errors.As(err, &undeclared) {
 			return nil, engine.Invalid("undeclared-runtime-variable", "%v", err)
 		}
+		var unsupported *language.UnsupportedWhereRuntime
+		if errors.As(err, &unsupported) {
+			return nil, engine.Invalid("unsupported-where-runtime", "%v", err)
+		}
 		return nil, engine.Invalid("invalid-program", "%v", err)
 	}
 	requestedProfile := "general"
@@ -126,7 +131,8 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		}
 		if !slices.ContainsFunc(program.Sources, func(existing language.Source) bool {
 			return source.Predicate == existing.Predicate && source.Table == existing.Table &&
-				source.Schema == existing.Schema && slices.EqualFunc(source.Columns, existing.Columns, equalColumn)
+				source.Schema == existing.Schema && slices.EqualFunc(source.Columns, existing.Columns, equalColumn) &&
+				reflect.DeepEqual(source.Where, existing.Where)
 		}) {
 			program.Sources = append(program.Sources, source)
 			sources = append(sources, sourceFromMapping(source))

@@ -276,7 +276,44 @@ func ValidateSource(source language.Source) error {
 			return Invalid("invalid-source", "%v", err)
 		}
 	}
-	return nil
+	return ValidateWhere(source.Where)
+}
+
+// ValidateWhere checks the structure and operands of a resolved row filter.
+func ValidateWhere(expr *language.WhereExpr) error {
+	if expr == nil {
+		return nil
+	}
+	switch expr.Kind {
+	case "and", "or":
+		if expr.Left == nil || expr.Right == nil || expr.Column != "" || expr.Op != "" ||
+			expr.Null || expr.Literal != nil || expr.Runtime != "" {
+			return Invalid("invalid-source", "invalid %s row filter", expr.Kind)
+		}
+		if err := ValidateWhere(expr.Left); err != nil {
+			return err
+		}
+		return ValidateWhere(expr.Right)
+	case "cmp":
+		if expr.Left != nil || expr.Right != nil || expr.Runtime != "" ||
+			(expr.Op != "==" && expr.Op != "!=") || expr.Null == (expr.Literal != nil) {
+			return Invalid("invalid-source", "invalid row filter comparison on %q", expr.Column)
+		}
+		if err := values.Identifier(expr.Column); err != nil {
+			return Invalid("invalid-source", "%v", err)
+		}
+		if expr.Literal != nil {
+			if !language.WhereScalar(*expr.Literal) {
+				return Invalid("invalid-source", "row filter requires a scalar literal")
+			}
+			if err := expr.Literal.Validate(); err != nil {
+				return Invalid("invalid-source", "row filter on %s: %v", expr.Column, err)
+			}
+		}
+		return nil
+	default:
+		return Invalid("invalid-source", "invalid row filter kind %q", expr.Kind)
+	}
 }
 
 func coveredDeclaration(definition *Definition, declaration language.Context) bool {

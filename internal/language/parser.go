@@ -35,6 +35,8 @@ func Parse(text string) (Program, error) {
 	p.header(&program)
 	for p.peek() != "" && p.err == nil {
 		switch {
+		case p.peek() == "@where":
+			p.fail("@where must follow @table and precede declare")
 		case p.peek() == "@profile" || p.peek() == "@database":
 			p.fail("%s must appear once before declarations", p.peek())
 		case p.runtimeStatement("declare"):
@@ -130,6 +132,11 @@ func (p *parser) declaration(program *Program) {
 			source.Columns = append(source.Columns, Column{Name: name, Physical: p.quoted()})
 		}
 		p.require(")")
+		if p.take("@where") {
+			p.require("(")
+			source.Where = p.whereOr()
+			p.require(")")
+		}
 	}
 	p.require("declare")
 	name := p.predicateName()

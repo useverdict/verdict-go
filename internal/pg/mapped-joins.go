@@ -256,7 +256,13 @@ func scanMappedJoin(source language.Source, alias string, membership bool) mappe
 	}
 	table := RelationName(source.Schema, source.Table)
 	if membership {
+		if filter := RenderWhere(source.Where, alias); filter != "" {
+			tests = append(tests, filter)
+		}
 		return mappedJoinInput{table + " AS " + alias, tuples, tests}
+	}
+	if filter := RenderWhere(source.Where, ""); filter != "" {
+		nonnull = append(nonnull, filter)
 	}
 	return mappedJoinInput{
 		"(SELECT DISTINCT " + strings.Join(columns, ", ") + " FROM " + table + where(nonnull) + ") AS " + alias,

@@ -142,3 +142,27 @@ func TestRuntimeDeclarationErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestWhereParsing(t *testing.T) {
+	const header = `@database("postgres") `
+	const table = `@table("rows", id: "text") `
+	const declaration = `declare row(id: string); `
+	if _, err := Parse(header + table + `@where(deleted_at == null or ("role" != $blocked and active == true) and rank != -1) ` + declaration + `const $blocked = "org:client";`); err != nil {
+		t.Fatal(err)
+	}
+	for _, input := range []string{
+		`@where(a == null) ` + table + declaration,
+		`@context @where(a == null) ` + declaration,
+		declaration + `@where(a == null)`,
+		table + `@where(a == null) @where(b == null) ` + declaration,
+		table + `@where(a < 2) ` + declaration,
+		table + `@where(a in [2]) ` + declaration,
+		table + `@where(a == other) ` + declaration,
+		table + `@where("" == null) ` + declaration,
+		table + `@where(a == $id) ` + declaration + `const $id = User:alice;`,
+	} {
+		if _, err := Parse(header + input); err == nil {
+			t.Errorf("accepted %s", input)
+		}
+	}
+}

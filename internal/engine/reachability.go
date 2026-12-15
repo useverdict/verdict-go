@@ -277,6 +277,9 @@ func (p *Plan) singleMapped(id Relation) (language.Source, bool) {
 		return language.Source{}, false
 	}
 	source := definition.Sources[0]
+	if source.Where != nil {
+		return language.Source{}, false
+	}
 	for _, column := range source.Columns {
 		if column.Literal != nil {
 			return language.Source{}, false
