@@ -447,6 +447,14 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 	if demand := r.bindHeadDemand(clause, bound, gate); demand != "" {
 		from = append(from, demand)
 	}
+	for _, filter := range clause.LiteralFilters {
+		term := r.expression(filter.Term, bound, "program")
+		alternatives := make([]string, 0, len(filter.Values))
+		for _, value := range filter.Values {
+			alternatives = append(alternatives, equal(term, r.ground(value, "program")))
+		}
+		tests = append(tests, "("+strings.Join(alternatives, " OR ")+")")
+	}
 	positiveTests := slices.Clone(tests)
 	var ordered []string
 	for _, check := range clause.Tests {

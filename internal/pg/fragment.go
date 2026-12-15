@@ -53,7 +53,7 @@ func Projection(statement Statement, physical, alias string) string {
 // Count repeated references in dependency order before copying any SQL.
 // An empty negative input is omitted. Every other rule costs at least one leaf.
 func inlineForMembership(definitions []*engine.Definition, root engine.Relation) bool {
-	const maxLeaves = 48
+	const maxLeaves = 128
 	cost := make(map[engine.Relation]int, len(definitions))
 	for _, def := range definitions {
 		if def.Recursive {

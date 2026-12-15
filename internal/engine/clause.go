@@ -8,13 +8,20 @@ import (
 // Clause is a verified relational rule with ordered input joins, binding
 // assignments, and residual tests. The renderer maps these inputs to columns.
 type Clause struct {
-	Head       values.Atom
-	Index      int
-	Recursive  bool
-	Joins      []Join
-	Equalities []Assignment
-	Tests      []Test
-	Unbound    []int
+	Head           values.Atom
+	Index          int
+	Recursive      bool
+	Joins          []Join
+	Equalities     []Assignment
+	Tests          []Test
+	Unbound        []int
+	LiteralFilters []LiteralFilter
+}
+
+// LiteralFilter restricts a term to one of the values from a folded fact join.
+type LiteralFilter struct {
+	Term   values.Term
+	Values []values.GroundTerm
 }
 
 // Join reads one positive predicate and binds its variables in source order.
