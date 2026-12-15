@@ -43,7 +43,7 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 
 	var branches []string
 	for _, source := range sources {
-		if slices.ContainsFunc(source.Columns, func(col language.Column) bool {
+		if source.Where != nil || slices.ContainsFunc(source.Columns, func(col language.Column) bool {
 			return language.PhysicalType(col.Physical) != "text" || col.Literal != nil
 		}) {
 			return "", false

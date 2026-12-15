@@ -141,6 +141,9 @@ func authorizationWalk(definitions []*engine.Definition, root engine.Relation) (
 		return engine.Relation{}, nil
 	}
 	source := relation.Sources[0]
+	if source.Where != nil {
+		return engine.Relation{}, nil
+	}
 	for _, column := range source.Columns {
 		if language.PhysicalType(column.Physical) != "text" || column.Literal != nil {
 			return engine.Relation{}, nil

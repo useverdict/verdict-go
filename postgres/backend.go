@@ -4,10 +4,12 @@ package postgres
 import (
 	"context"
 	"errors"
+	"slices"
 	"strings"
 
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
 )
@@ -92,27 +94,51 @@ func (b *backend) VerifyTables(ctx context.Context, adapter verdict.Adapter, sou
 			issues = append(issues, TableMismatchIssue{Kind: "missing-relation", Relation: relation, Actual: kind})
 			continue
 		}
+		filter, err := language.DecodeWhere(source.Where, func(node verdict.WhereExpr) language.WhereMapping[verdict.WhereExpr] {
+			return language.WhereMapping[verdict.WhereExpr](node)
+		})
+		if err != nil {
+			return err
+		}
+		if err := engine.ValidateWhere(filter); err != nil {
+			return err
+		}
+		issueStart := len(issues)
 		var readable []string
+		seen := make(map[string]bool)
 		permissionDenied := false
-		for _, term := range source.Terms {
-			column, exists := columns[term.Column]
-			expected := catalogType(term.PhysicalType)
+		checkColumn := func(name, want string, allowed []string, deterministic bool) {
+			column, exists := columns[name]
 			switch {
 			case !exists:
-				issues = append(issues, TableMismatchIssue{Kind: "missing-column", Relation: relation, Column: term.Column, Expected: expected, Actual: ""})
-				continue
-			case !matchesCatalogType(expected, column.typ):
-				issues = append(issues, TableMismatchIssue{Kind: "type-mismatch", Relation: relation, Column: term.Column, Expected: expected, Actual: column.typ})
-			case (column.typ == "text" || column.typ == "varchar") && !column.deterministic:
-				issues = append(issues, TableMismatchIssue{Kind: "non-deterministic-collation", Relation: relation, Column: term.Column, Expected: expected, Actual: column.typ})
+				issues = append(issues, TableMismatchIssue{Kind: "missing-column", Relation: relation, Column: name, Expected: want})
+				return
+			case len(allowed) > 0 && !slices.Contains(allowed, column.typ):
+				issues = append(issues, TableMismatchIssue{Kind: "type-mismatch", Relation: relation, Column: name, Expected: want, Actual: column.typ})
+			case deterministic && !column.deterministic:
+				issues = append(issues, TableMismatchIssue{Kind: "non-deterministic-collation", Relation: relation, Column: name, Expected: want, Actual: column.typ})
 			}
-			readable = append(readable, pg.Quote(term.Column))
+			if !seen[name] {
+				readable = append(readable, pg.Quote(name))
+				seen[name] = true
+			}
 			permissionDenied = permissionDenied || !column.readable
 		}
+		for _, term := range source.Terms {
+			expected := catalogType(term.PhysicalType)
+			allowed := []string{expected}
+			if expected == "text" {
+				allowed = []string{"text", "varchar"}
+			}
+			checkColumn(term.Column, expected, allowed, expected == "text")
+		}
+		checkWhereColumns(filter, func(name string, allowed []string, deterministic bool) {
+			checkColumn(name, strings.Join(allowed, " or "), allowed, deterministic)
+		})
 		if permissionDenied {
 			issues = append(issues, TableMismatchIssue{Kind: "unreadable-relation", Relation: relation})
-		} else if len(readable) > 0 {
-			err = verifyReadable(ctx, adapter, relation, readable)
+		} else if len(readable) > 0 && (filter == nil || len(issues) == issueStart) {
+			err = verifyReadable(ctx, adapter, relation, readable, pg.RenderWhere(filter, ""))
 			var state interface{ SQLState() string }
 			switch {
 			case errors.As(err, &state) && state.SQLState() == "42501":
@@ -153,9 +179,37 @@ func inspectColumns(ctx context.Context, adapter verdict.Adapter, relation strin
 	return kind, columns, rows.Err()
 }
 
-func verifyReadable(ctx context.Context, adapter verdict.Adapter, relation string, columns []string) error {
+// checkWhereColumns visits every comparison, including multiple constraints on a column.
+func checkWhereColumns(expr *language.WhereExpr, check func(string, []string, bool)) {
+	if expr == nil {
+		return
+	}
+	if expr.Kind != "cmp" {
+		checkWhereColumns(expr.Left, check)
+		checkWhereColumns(expr.Right, check)
+		return
+	}
+	if expr.Null {
+		check(expr.Column, nil, false)
+		return
+	}
+	switch expr.Literal.Kind() {
+	case "string":
+		check(expr.Column, []string{"text", "varchar"}, true)
+	case "boolean":
+		check(expr.Column, []string{"bool"}, false)
+	case "integer":
+		check(expr.Column, []string{"int4", "int8"}, false)
+	}
+}
+
+func verifyReadable(ctx context.Context, adapter verdict.Adapter, relation string, columns []string, filter string) error {
+	query := "SELECT " + strings.Join(columns, ", ") + " FROM " + relation
+	if filter != "" {
+		query += " WHERE (" + filter + ")"
+	}
 	probe := func(ctx context.Context) error {
-		rows, err := adapter.Query(ctx, "SELECT "+strings.Join(columns, ", ")+" FROM "+relation+" LIMIT 0")
+		rows, err := adapter.Query(ctx, query+" LIMIT 0")
 		if err != nil {
 			return err
 		}
@@ -179,11 +233,4 @@ func catalogType(physical string) string {
 	default:
 		return canonical
 	}
-}
-
-func matchesCatalogType(expected, actual string) bool {
-	if expected == "text" {
-		return actual == "text" || actual == "varchar"
-	}
-	return actual == expected
 }

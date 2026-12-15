@@ -24,6 +24,21 @@ type Source struct {
 	Table      string            `json:"table"`
 	Terms      []SourceTerm      `json:"terms"`
 	Provenance *SourceProvenance `json:"provenance,omitempty"`
+	Where      *WhereExpr        `json:"where,omitempty"`
+}
+
+// WhereExpr describes a row filter with "and", "or", or "cmp" nodes.
+// An "and" or "or" node combines Left and Right. A "cmp" node uses Column and
+// Op ("==" or "!=") with either Null or Value. Value accepts a JSON string,
+// boolean, integer, or an object with an "integer" string field.
+type WhereExpr struct {
+	Kind   string          `json:"kind"`
+	Left   *WhereExpr      `json:"left,omitempty"`
+	Right  *WhereExpr      `json:"right,omitempty"`
+	Column string          `json:"column,omitempty"`
+	Op     string          `json:"op,omitempty"`
+	Null   bool            `json:"null,omitempty"`
+	Value  json.RawMessage `json:"value,omitempty"`
 }
 
 // SourceTerm binds a typed term to a physical column.
@@ -62,8 +77,20 @@ func CaptureSources(sources []Source) ([]Source, error) {
 		if err := engine.ValidateSource(mapping); err != nil {
 			return nil, err
 		}
+		source.Where = copyWhere(source.Where)
 	}
 	return captured, nil
+}
+
+func copyWhere(expr *WhereExpr) *WhereExpr {
+	if expr == nil {
+		return nil
+	}
+	copied := *expr
+	copied.Left = copyWhere(expr.Left)
+	copied.Right = copyWhere(expr.Right)
+	copied.Value = append(json.RawMessage(nil), expr.Value...)
+	return &copied
 }
 
 func copyProvenance(p *SourceProvenance) *SourceProvenance {
@@ -99,6 +126,13 @@ func ParseSources(data []byte) ([]Source, error) {
 
 func (s Source) mapping() (language.Source, error) {
 	mapping := language.Source{Predicate: s.Predicate, Schema: s.Schema, Table: s.Table}
+	where, err := language.DecodeWhere(s.Where, func(node WhereExpr) language.WhereMapping[WhereExpr] {
+		return language.WhereMapping[WhereExpr](node)
+	})
+	if err != nil {
+		return mapping, engine.Invalid("invalid-source", "%s: %v", s.Table, err)
+	}
+	mapping.Where = where
 	for _, term := range s.Terms {
 		tag, err := term.Type.tag()
 		if err != nil {
@@ -159,7 +193,10 @@ func (t TermType) literal(tag string) (GroundTerm, error) {
 }
 
 func sourceFromMapping(mapping language.Source) Source {
-	source := Source{Predicate: mapping.Predicate, Schema: mapping.Schema, Table: mapping.Table}
+	where := language.EncodeWhere(mapping.Where, func(node language.WhereMapping[WhereExpr]) WhereExpr {
+		return WhereExpr(node)
+	})
+	source := Source{Predicate: mapping.Predicate, Schema: mapping.Schema, Table: mapping.Table, Where: where}
 	for _, column := range mapping.Columns {
 		typ := TermType{Kind: "constant", ValueType: column.Tag}
 		switch column.Tag {

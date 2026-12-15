@@ -1,0 +1,208 @@
+package pgx_test
+
+import (
+	"context"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"useverdict.dev/go/verdict"
+	adapter "useverdict.dev/go/verdict/pgx"
+)
+
+func TestWhereAuthorization(t *testing.T) {
+	pool := testPool(t, `
+		CREATE TABLE grants (actor_id text, resource_id text, deleted_at timestamptz,
+			archive_time timestamptz, role varchar, visible boolean, priority bigint);
+		INSERT INTO grants VALUES
+			('alice', 'active', NULL, now(), 'member', true, 1),
+			('alice', 'archived', NULL, now(), NULL, true, 2),
+			('alice', 'null-role', NULL, now(), NULL, true, 1),
+			('alice', 'deleted', now(), now(), 'member', true, 1),
+			('alice', 'client', NULL, now(), 'org:client', true, 1),
+			('alice', 'no-archive', NULL, NULL, 'member', true, 1),
+			('alice', 'hidden', NULL, now(), 'member', false, 1),
+			('alice', NULL, NULL, now(), NULL, true, 2);
+		CREATE TABLE documents (id text);
+		INSERT INTO documents SELECT resource_id FROM grants WHERE resource_id IS NOT NULL;
+	`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: `
+		@database("postgres")
+		@table("grants", actor_id: "text", resource_id: "text")
+		@where(deleted_at == null and archive_time != null and visible == true
+			and (role != "org:client" or (role == null and priority == 2)))
+		declare grant(actor: User, resource: Document);
+		@table("documents", id: "text") declare document(id: Document);
+		allow(actor, "read", resource) if grant(actor, resource) and document(resource);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	if err := client.VerifyTables(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	actor := verdict.Identity("User", "alice")
+	want := []verdict.GroundTerm{doc("active"), doc("archived")}
+	candidates := append(slices.Clone(want), doc("null-role"), doc("deleted"), doc("client"), doc("no-archive"), doc("hidden"))
+	for _, candidate := range candidates {
+		allowed := slices.Contains(want, candidate)
+		actual, err := client.Check(ctx, verdict.Query{Name: "allow", Terms: []verdict.Term{actor, verdict.String("read"), candidate}})
+		if err != nil || actual != allowed {
+			t.Fatalf("Check(%v) = %v, %v", candidate, actual, err)
+		}
+		actual, err = client.Authorize(ctx, actor, "read", candidate)
+		if err != nil || actual != allowed {
+			t.Fatalf("Authorize(%v) = %v, %v", candidate, actual, err)
+		}
+		err = client.Enforce(ctx, actor, "read", candidate)
+		var denied *verdict.AuthorizationDeniedError
+		if (allowed && err != nil) || (!allowed && !errors.As(err, &denied)) {
+			t.Fatalf("Enforce(%v) = %v", candidate, err)
+		}
+	}
+	bindings, err := client.Query(ctx, verdict.Query{
+		Name: "allow", Terms: []verdict.Term{actor, verdict.String("read"), verdict.Var("resource")},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var resources []string
+	for _, binding := range bindings.Bindings {
+		resources = append(resources, binding["resource"].IdentityID())
+	}
+	slices.Sort(resources)
+	if !slices.Equal(resources, []string{"active", "archived"}) {
+		t.Fatalf("Query = %v", resources)
+	}
+	result, err := client.Enumerate(ctx, actor, "read", verdict.Typed("Document"))
+	slices.SortFunc(result.Values, func(a, b verdict.GroundTerm) int { return strings.Compare(a.IdentityID(), b.IdentityID()) })
+	if err != nil || !slices.Equal(result.Values, want) {
+		t.Fatalf("Enumerate = %v, %v", result, err)
+	}
+	filtered, err := verdict.Filter(ctx, client, actor, "read", candidates)
+	if err != nil || !slices.Equal(filtered, want) {
+		t.Fatalf("Filter = %v, %v", filtered, err)
+	}
+
+	column, err := verdict.Column("d.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	exists, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	enumerate, err := client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, query := range []verdict.SQLFragment{
+		{SQL: "SELECT d.id FROM documents AS d WHERE " + exists.SQL, Parameters: exists.Parameters},
+		enumerate,
+	} {
+		rows, err := pool.Query(ctx, query.SQL, query.Parameters...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := pgx.CollectRows(rows, pgx.RowTo[string])
+		slices.Sort(got)
+		if err != nil || !slices.Equal(got, []string{"active", "archived"}) {
+			t.Fatalf("SQL fragment returned %v, %v", got, err)
+		}
+	}
+}
+
+func TestWhereRecursiveAuthorization(t *testing.T) {
+	pool := testPool(t, `
+		CREATE TABLE grants (actor_id text, resource_id text);
+		INSERT INTO grants VALUES ('alice', 'root');
+		CREATE TABLE edges (child text, parent text, hidden boolean);
+		INSERT INTO edges VALUES ('visible', 'root', false), ('blocked', 'visible', true);
+	`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: `
+		@database("postgres")
+		@table("grants", actor_id: "text", resource_id: "text") declare grant(actor: User, resource: Document);
+		@table("edges", child: "text", parent: "text") @where(hidden == false)
+		declare edge(child: Document, parent: Document);
+		path(actor, resource) if grant(actor, resource);
+		path(actor, resource) if edge(resource, parent) and path(actor, parent);
+		allow(actor, "read", resource) if path(actor, resource);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := verdict.Identity("User", "alice")
+	for _, id := range []string{"visible", "blocked"} {
+		got, err := client.Authorize(t.Context(), actor, "read", doc(id))
+		if err != nil || got != (id == "visible") {
+			t.Fatalf("Authorize(%s) = %v, %v", id, got, err)
+		}
+	}
+	got, err := verdict.Filter(t.Context(), client, actor, "read", []verdict.GroundTerm{doc("blocked"), doc("visible")})
+	if err != nil || !slices.Equal(got, []verdict.GroundTerm{doc("visible")}) {
+		t.Fatalf("Filter = %v, %v", got, err)
+	}
+}
+
+func TestVerifyTablesChecksWhereColumns(t *testing.T) {
+	pool := testPool(t, `
+		CREATE COLLATION nondeterministic (provider = icu, locale = 'und', deterministic = false);
+		CREATE TABLE grants (id text, roles varchar COLLATE nondeterministic,
+			deleted_at timestamptz, restricted boolean);
+	`)
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	role := "verdict_role_" + randomSuffix(t)
+	schema := tx.Conn().Config().RuntimeParams["search_path"]
+	for _, sql := range []string{
+		"CREATE ROLE " + role,
+		"GRANT USAGE ON SCHEMA " + schema + " TO " + role,
+		"GRANT SELECT (id, roles, deleted_at) ON grants TO " + role,
+		"SET LOCAL ROLE " + role,
+	} {
+		if _, err := tx.Exec(t.Context(), sql); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backend, err := adapter.NewBackend(adapter.Config{Tx: tx, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(verdict.Config{Backend: backend, Program: `
+		@database("postgres")
+		@table("grants", id: "text") @where(absent == null) declare missing(id: string);
+		@table("grants", id: "text") @where(deleted_at == 2) declare wrong_type(id: string);
+		@table("grants", id: "text") @where(roles == "member") declare collation(id: string);
+		@table("grants", id: "text") @where(restricted != false) declare unreadable(id: string);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mismatch *verdict.TableVerificationError
+	if err := client.VerifyTables(t.Context()); !errors.As(err, &mismatch) {
+		t.Fatalf("expected table mismatches, got %v", err)
+	}
+	var kinds []string
+	for _, issue := range mismatch.Issues {
+		kinds = append(kinds, issue.Kind)
+	}
+	want := []string{"missing-column", "type-mismatch", "non-deterministic-collation", "unreadable-relation"}
+	if !slices.Equal(kinds, want) {
+		t.Fatalf("verification returned %v, want %v", mismatch.Issues, want)
+	}
+}

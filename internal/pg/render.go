@@ -266,6 +266,7 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 	var terms []termSQL
 	var tests []string
 	table := RelationName(source.Schema, source.Table)
+	alias := ""
 	position, correlated := r.outerSources[relation]
 	for i, column := range source.Columns {
 		identifier := Quote(column.Name)
@@ -303,8 +304,8 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 				variable.Name == "candidate" && len(r.request.Candidates) != 0 {
 				// The candidate relation also has columns named tag and value.
 				// Qualify the mapped operand inside the correlated probe.
-				table = RelationName(source.Schema, source.Table) + " AS mapped_source"
-				mapped := physicalTerm(terms[i].tag, "mapped_source."+identifier, physical)
+				alias = "mapped_source"
+				mapped := physicalTerm(terms[i].tag, alias+"."+identifier, physical)
 				tests = append(tests, r.candidateMatch(mapped))
 			}
 		}
@@ -317,6 +318,12 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 			}
 			tests = append(tests, scalarEquality(term, comparison))
 		}
+	}
+	if alias != "" {
+		table += " AS " + alias
+	}
+	if filter := RenderWhere(source.Where, alias); filter != "" {
+		tests = append(tests, filter)
 	}
 	if r.proofDomain != nil {
 		tests = append(tests, r.proofDomain.sourceTests(source)...)
