@@ -89,7 +89,11 @@ jobs:
           if gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             echo "GitHub Release ${TAG} already exists."
           else
-            gh release create "${TAG}" --repo "${GITHUB_REPOSITORY}" --title "${TAG}" --draft --generate-notes
+            args=(--repo "${GITHUB_REPOSITORY}" --title "${TAG}" --draft --generate-notes)
+            if [[ "${TAG}" == *-* ]]; then
+              args+=(--prerelease)
+            fi
+            gh release create "${TAG}" "${args[@]}"
           fi
       - name: Warm Go module proxy
         env:
