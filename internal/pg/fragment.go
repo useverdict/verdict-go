@@ -70,7 +70,7 @@ func inlineForMembership(definitions []*engine.Definition, root engine.Relation)
 			}
 			for _, test := range clause.Tests {
 				if test.Goal.Comparison == "" {
-					leaves += cost[engine.Of(test.Goal.Atom)]
+					leaves += cost[test.Relation]
 				}
 			}
 			n += max(1, leaves)
@@ -82,12 +82,12 @@ func inlineForMembership(definitions []*engine.Definition, root engine.Relation)
 
 // A wildcard deny can run once for the whole query unless another argument
 // or a negative test refers to the same variable.
-func (r *renderer) extractGates(def *engine.Definition) *engine.Definition {
+func (r *renderer) extractGates(def *engine.Definition, cteFree map[engine.Relation]bool) *engine.Definition {
 	rest := *def
 	rest.Clauses = nil
 	for _, clause := range def.Clauses {
-		if independentDeny(clause, r.request.Outer) && r.inlineGate(clause) {
-			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(clause, true)+")")
+		if independentDeny(clause, r.request.Outer) && inlineInputs(clause, cteFree) {
+			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(def.Relation, clause, true)+")")
 		} else {
 			rest.Clauses = append(rest.Clauses, clause)
 		}
@@ -133,22 +133,14 @@ func (r *renderer) membershipPredicate(value termSQL, from string, tests []strin
 }
 
 // Hoisted gates cannot reference names scoped to the membership subquery.
-func (r *renderer) inlineGate(c engine.Clause) bool {
-	available := func(id engine.Relation) bool {
-		for _, dependency := range r.plan.Reachable(id) {
-			if r.inline[dependency.Relation] == "" {
-				return false
-			}
-		}
-		return true
-	}
+func inlineInputs(c engine.Clause, cteFree map[engine.Relation]bool) bool {
 	for _, j := range c.Joins {
-		if !available(j.Relation) {
+		if !cteFree[j.Relation] {
 			return false
 		}
 	}
 	for _, test := range c.Tests {
-		if test.Goal.Comparison == "" && !available(engine.Of(test.Goal.Atom)) {
+		if test.Goal.Comparison == "" && !cteFree[test.Relation] {
 			return false
 		}
 	}

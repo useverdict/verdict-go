@@ -87,7 +87,7 @@ func programLiterals(program language.Program) map[values.GroundTerm]bool {
 // The generated authorize rule only consumes deny through a fully bound antijoin.
 func (p *Plan) DemandSafe(definitions []*Definition, root Relation) bool {
 	for _, definition := range definitions {
-		negativeDeny := p.authorization && root == (Relation{"authorize", 3}) && definition.Relation == (Relation{"deny", 3})
+		negativeDeny := p.authorization && root == (Relation{Name: "authorize", Arity: 3}) && definition.Relation == (Relation{Name: "deny", Arity: 3})
 		for _, clause := range definition.Clauses {
 			if len(clause.Unbound) != 0 && !negativeDeny {
 				return false
@@ -149,7 +149,7 @@ func (p *Plan) SelectAction(definitions []*Definition, root Relation, action val
 			}
 			for _, test := range clause.Tests {
 				if test.Goal.Comparison == "" {
-					visit(Of(test.Goal.Atom))
+					visit(test.Relation)
 				}
 			}
 		}
@@ -174,7 +174,7 @@ func RelationUses(definitions []*Definition) map[Relation]int {
 			}
 			for _, test := range clause.Tests {
 				if test.Goal.Comparison == "" {
-					uses[Of(test.Goal.Atom)]++
+					uses[test.Relation]++
 				}
 			}
 		}
@@ -191,52 +191,131 @@ type Demand struct {
 	Literals []values.GroundTerm
 }
 
-// SpecializeDemands selects producers compatible with every use of a relation.
-// Shared definitions receive only the demands common to all their call sites.
-// Only the invariant argument of a linear step constrains its base rules.
-// The renderer can use the moving argument to walk back to those base rows.
+// Each predicate contributes at most this many definitions, even when
+// successive rules introduce independent literal choices.
+const maxDemandVariants = 8
+
+type demandCall struct {
+	target *Relation
+	input  []Demand
+}
+
+type demandGroup struct {
+	input   []Demand
+	targets []*Relation
+}
+
+// SpecializeDemands selects producers for each distinct call demand. Recursive
+// definitions and predicates with too many demand signatures use a merged scan.
 func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand, map[Relation]Walk) {
 	walks := make(map[Relation]Walk)
-	demands := map[Relation][]Demand{root: input}
-	selected := slices.Clone(definitions)
-	for i := len(definitions) - 1; i >= 0; i-- {
-		definition := definitions[i]
+	demands := make(map[Relation][]Demand)
+	calls := map[Relation][]demandCall{root: {{input: input}}}
+	selected := make([]*Definition, 0, len(definitions))
+	for _, definition := range slices.Backward(definitions) {
 		id := definition.Relation
-		demand, reached := demands[id]
-		if !reached {
-			selected[i] = nil
-			continue
+		for i, group := range groupDemands(calls[id], definition.Recursive) {
+			view := p.selectDemand(definition, group.input)
+			if i != 0 {
+				view.Relation.variant = i
+				for _, target := range group.targets {
+					*target = view.Relation
+				}
+			}
+			demand := group.input
+			if view.Recursive {
+				if step, ok := view.LinearStep(); ok {
+					walks[id] = Walk{LinearStep: step, Start: demand[step.Moving]}
+					demand = slices.Clone(demand)
+					demand[step.Moving] = Demand{}
+				} else {
+					demand = nil
+				}
+			}
+			demands[view.Relation] = demand
+			p.collectCallDemands(view, demand, calls)
+			selected = append(selected, view)
 		}
-		view := p.selectDemand(definition, demand)
-		selected[i] = view
-		if view.Recursive {
-			if step, ok := view.LinearStep(); ok {
-				walks[id] = Walk{LinearStep: step, Start: demand[step.Moving]}
-				demand = slices.Clone(demand)
-				demand[step.Moving] = Demand{}
-				demands[id] = demand
+	}
+	// Resolve walk edges after their call sites have been assigned variants.
+	for _, view := range selected {
+		if walk, ok := walks[view.Relation]; ok {
+			walk.LinearStep, _ = view.LinearStep()
+			walks[view.Relation] = walk
+		}
+	}
+	slices.Reverse(selected)
+	return selected, demands, walks
+}
+
+func groupDemands(calls []demandCall, recursive bool) []demandGroup {
+	if len(calls) == 0 {
+		return nil
+	}
+	var groups []demandGroup
+	if !recursive {
+		for _, call := range calls {
+			i := slices.IndexFunc(groups, func(group demandGroup) bool {
+				return slices.EqualFunc(group.input, call.input, sameDemand)
+			})
+			if i >= 0 {
+				groups[i].targets = append(groups[i].targets, call.target)
 			} else {
-				demand = nil
-				demands[id] = nil
+				groups = append(groups, demandGroup{input: call.input, targets: []*Relation{call.target}})
+				if len(groups) > maxDemandVariants {
+					break
+				}
 			}
 		}
-		for _, clause := range view.Clauses {
-			bound := clauseDemands(clause, demand)
-			for _, join := range clause.Joins {
-				if !join.Self {
-					p.mergeCallDemand(demands, join.Relation, join.Terms, bound)
-				}
+		if len(groups) <= maxDemandVariants {
+			return groups
+		}
+	}
+
+	merged := slices.Clone(calls[0].input)
+	for _, call := range calls[1:] {
+		for i, next := range call.input {
+			if merged[i].Tag != next.Tag {
+				merged[i].Tag = ""
 			}
-			for _, test := range clause.Tests {
-				if test.Goal.Comparison == "" {
-					atom := test.Goal.Atom
-					p.mergeCallDemand(demands, Of(atom), atom.Terms, bound)
-				}
+			if merged[i].Query != next.Query {
+				// A query parameter cannot become a static bind in a shared scan.
+				merged[i].Query = 0
+				merged[i].Literals = nil
+			} else {
+				merged[i].Literals = mergeLiterals(merged[i].Literals, next.Literals)
 			}
 		}
 	}
-	selected = slices.DeleteFunc(selected, func(definition *Definition) bool { return definition == nil })
-	return selected, demands, walks
+	return []demandGroup{{input: merged}}
+}
+
+func sameDemand(a, b Demand) bool {
+	return a.Tag == b.Tag && a.Query == b.Query && len(a.Literals) == len(b.Literals) &&
+		!slices.ContainsFunc(a.Literals, func(v values.GroundTerm) bool { return !slices.Contains(b.Literals, v) })
+}
+
+func (p *Plan) collectCallDemands(view *Definition, demand []Demand, calls map[Relation][]demandCall) {
+	for i := range view.Clauses {
+		clause := &view.Clauses[i]
+		clause.Joins = slices.Clone(clause.Joins)
+		clause.Tests = slices.Clone(clause.Tests)
+		bound := clauseDemands(*clause, demand)
+		for j := range clause.Joins {
+			join := &clause.Joins[j]
+			if !join.Self {
+				id := join.Relation
+				calls[id] = append(calls[id], demandCall{&join.Relation, p.callDemand(join.Terms, bound)})
+			}
+		}
+		for j := range clause.Tests {
+			test := &clause.Tests[j]
+			if test.Goal.Comparison == "" {
+				id := test.Relation
+				calls[id] = append(calls[id], demandCall{&test.Relation, p.callDemand(test.Goal.Atom.Terms, bound)})
+			}
+		}
+	}
 }
 
 func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition {
@@ -260,7 +339,9 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 		}
 		if compatible {
 			if clause.Recursive {
-				return definition
+				view := *definition
+				view.Clauses = slices.Clone(definition.Clauses)
+				return &view
 			}
 			view.Clauses = append(view.Clauses, p.foldFacts(clause, demand)...)
 		}
@@ -303,11 +384,8 @@ func clauseDemands(clause Clause, demand []Demand) map[string]Demand {
 	return bound
 }
 
-func (p *Plan) mergeCallDemand(demands map[Relation][]Demand, id Relation, terms []values.Term, bound map[string]Demand) {
-	previous, seen := demands[id]
-	if !seen {
-		previous = make([]Demand, id.Arity)
-	}
+func (p *Plan) callDemand(terms []values.Term, bound map[string]Demand) []Demand {
+	input := make([]Demand, len(terms))
 	for i, term := range terms {
 		var next Demand
 		switch term := term.(type) {
@@ -325,22 +403,9 @@ func (p *Plan) mergeCallDemand(demands map[Relation][]Demand, id Relation, terms
 		if next.Tag == "any" || next.Tag == "primitive" {
 			next.Tag = ""
 		}
-		if !seen {
-			previous[i] = next
-			continue
-		}
-		if previous[i].Tag != next.Tag {
-			previous[i].Tag = ""
-		}
-		if previous[i].Query != next.Query {
-			previous[i].Query = 0
-			// A query parameter cannot become a static bind in a shared scan.
-			previous[i].Literals = nil
-		} else {
-			previous[i].Literals = mergeLiterals(previous[i].Literals, next.Literals)
-		}
+		input[i] = next
 	}
-	demands[id] = previous
+	return input
 }
 
 func (d Demand) constrained() bool { return d.Tag != "" || d.Query != 0 || len(d.Literals) != 0 }

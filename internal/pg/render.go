@@ -179,7 +179,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	uses := engine.RelationUses(definitions)
 	edges := make(map[engine.Relation]bool)
 	if len(r.walks) > 0 {
-		r.seedJoins = plan.WalkSeeds(definitions, r.walks, r.demands, uses)
+		r.seedJoins = engine.WalkSeeds(definitions, r.walks, r.demands, uses)
 		for id, walk := range r.walks {
 			edges[walk.Edge] = true
 			if len(request.Candidates) > 0 && walk.Start.Query == 3 && r.canReverse(id, walk.LinearStep) {
@@ -192,10 +192,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	}
 	recursive := slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
 	hoist := r.output.Predicate || recursive && request.Outer != nil && optimize && !request.Correlated
+	cteFree := make(map[engine.Relation]bool)
 	for _, definition := range definitions {
 		id := definition.Relation
 		if hoist && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
-			definition = r.extractGates(definition)
+			definition = r.extractGates(definition, cteFree)
 		}
 		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
@@ -203,6 +204,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		}
 		if optimize && !definition.Recursive && (r.output.Predicate && !r.actorWalk || uses[id] <= 1 || r.emptyRelations[id]) {
 			r.inline[id] = "(" + body + ")"
+			if hoist {
+				cteFree[id] = !slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool {
+					return !inlineInputs(clause, cteFree)
+				})
+			}
 		} else {
 			hint := ""
 			if edges[id] && !definition.Recursive {
@@ -278,11 +284,11 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 		seeds = append(seeds, r.source(definition.Relation, source))
 	}
 	for _, fact := range definition.Facts {
-		seeds = append(seeds, r.fact(fact, "program"))
+		seeds = append(seeds, r.fact(definition.Relation, fact, "program"))
 	}
 	if len(definition.Context) != 0 {
 		input, terms := r.contextScan(definition, contextStorage(definition))
-		seeds = append(seeds, selectPrefix(r.deduplicateSeeds[definition.Relation])+r.selectTerms(definition.Name, terms, nil, "", nil, -1)+" FROM "+input)
+		seeds = append(seeds, selectPrefix(r.deduplicateSeeds[definition.Relation])+r.selectTerms(definition.Relation, terms, nil, "", nil, -1)+" FROM "+input)
 	}
 	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
 		seeds = []string{"(" + strings.Join(seeds, "\nUNION\n") + ")"}
@@ -290,10 +296,10 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 	for _, clause := range definition.Clauses {
 		if clause.Recursive {
 			if !reverse {
-				steps = append(steps, r.rule(clause, false))
+				steps = append(steps, r.rule(definition.Relation, clause, false))
 			}
 		} else {
-			seeds = append(seeds, r.rule(clause, false))
+			seeds = append(seeds, r.rule(definition.Relation, clause, false))
 		}
 	}
 	if len(seeds) == 0 {
@@ -396,24 +402,24 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 	if r.proofDomain != nil {
 		tests = append(tests, r.proofDomain.sourceTests(source)...)
 	}
-	projection := r.selectTerms(source.Predicate, terms, nil, "", nil, -1)
+	projection := r.selectTerms(relation, terms, nil, "", nil, -1)
 	if position, native := r.nativePositions[relation]; native {
 		projection += ", " + Quote(source.Columns[position].Name)
 	}
 	return selectPrefix(r.deduplicateSeeds[relation]) + projection + " FROM " + table + where(tests)
 }
 
-func (r *renderer) fact(fact values.Fact, origin string) string {
+func (r *renderer) fact(relation engine.Relation, fact values.Fact, origin string) string {
 	terms := make([]termSQL, len(fact.Terms))
 	for i, term := range fact.Terms {
 		terms[i] = r.ground(term, fmt.Sprintf("%s:%d", origin, i))
 	}
-	return "SELECT " + r.selectTerms(fact.Name, terms, nil, "", nil, -1)
+	return "SELECT " + r.selectTerms(relation, terms, nil, "", nil, -1)
 }
 
 const allowedRow = "allowed_row"
 
-func (r *renderer) rule(clause engine.Clause, gate bool) string {
+func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool) string {
 	bound := make(map[string]termSQL)
 	var from, tests, witness []string
 	ancestry := ""
@@ -453,12 +459,12 @@ func (r *renderer) rule(clause engine.Clause, gate bool) string {
 			tests = append(tests, test)
 		} else if goal.Negated {
 			alias := fmt.Sprintf("neg%d", check.Index)
-			relation := engine.Of(goal.Atom)
-			if r.emptyRelations[relation] {
+			input := check.Relation
+			if r.emptyRelations[input] {
 				continue
 			}
-			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+r.input(relation, alias)+
-				where(r.conditions(relation, goal.Atom.Terms, alias, maps.Clone(bound), "program"))+")")
+			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+r.input(input, alias)+
+				where(r.conditions(input, goal.Atom.Terms, alias, maps.Clone(bound), "program"))+")")
 		}
 	}
 	head := make([]termSQL, len(clause.Head.Terms))
@@ -477,7 +483,7 @@ func (r *renderer) rule(clause engine.Clause, gate bool) string {
 	if len(ordered) != 0 {
 		guardFrom := slices.Clone(from)
 		if clause.Recursive {
-			guardFrom = append(guardFrom, r.names[engine.Of(clause.Head)]+" AS recursive_row")
+			guardFrom = append(guardFrom, r.names[relation]+" AS recursive_row")
 		}
 		input := ""
 		if len(guardFrom) != 0 {
@@ -490,9 +496,9 @@ func (r *renderer) rule(clause engine.Clause, gate bool) string {
 	}
 	sql := "SELECT 1"
 	if !gate {
-		sql = "SELECT " + r.selectTerms(clause.Head.Name, head, witness, ancestry, bound, clause.Index)
+		sql = "SELECT " + r.selectTerms(relation, head, witness, ancestry, bound, clause.Index)
 	}
-	if position, native := r.nativePositions[engine.Of(clause.Head)]; native {
+	if position, native := r.nativePositions[relation]; native {
 		variable := clause.Head.Terms[position].(values.Variable)
 		for _, join := range clause.Joins {
 			index, projected := r.nativePositions[join.Relation]
@@ -849,15 +855,15 @@ func (r *renderer) empty(arity int) string {
 	return "SELECT " + strings.Join(list, ", ") + " WHERE FALSE"
 }
 
-func (r *renderer) selectTerms(name string, terms []termSQL, witness []string, ancestry string, bound map[string]termSQL, ruleIndex int) string {
-	projection := r.project(engine.Relation{Name: name, Arity: len(terms)}, terms)
+func (r *renderer) selectTerms(relation engine.Relation, terms []termSQL, witness []string, ancestry string, bound map[string]termSQL, ruleIndex int) string {
+	projection := r.project(relation, terms)
 	if r.proof {
 		var bindings []string
 		for _, variable := range slices.Sorted(maps.Keys(bound)) {
 			term := bound[variable]
 			bindings = append(bindings, literal(variable), tuple([]termSQL{term}))
 		}
-		step := "jsonb_build_array(jsonb_build_array(" + literal(name) + ", " + tuple(terms) +
+		step := "jsonb_build_array(jsonb_build_array(" + literal(relation.Name) + ", " + tuple(terms) +
 			", " + strconv.Itoa(ruleIndex) + ", " + strconv.Itoa(len(witness)) +
 			", jsonb_build_object(" + strings.Join(bindings, ", ") + ")))"
 		trace := strings.Join(append(witness, step), " || ")
