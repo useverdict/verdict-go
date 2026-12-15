@@ -102,19 +102,24 @@ func (r *renderer) clauseStorage(clause engine.Clause) []storage {
 		}
 	}
 	for _, assignment := range clause.Equalities {
-		bound[assignment.Name] = expressionStorage(assignment.Term, bound)
+		bound[assignment.Name] = r.expressionStorage(assignment.Term, bound)
 	}
 	arm := make([]storage, len(clause.Head.Terms))
 	for i, term := range clause.Head.Terms {
-		arm[i] = expressionStorage(term, bound)
+		arm[i] = r.expressionStorage(term, bound)
 	}
 	return arm
 }
 
-func expressionStorage(term values.Term, bound map[string]storage) storage {
+func (r *renderer) expressionStorage(term values.Term, bound map[string]storage) storage {
 	switch term := term.(type) {
 	case values.GroundTerm:
 		return literalStorage(term)
+	case values.Runtime:
+		if value, ok := r.request.Runtime[string(term)]; ok {
+			return literalStorage(value)
+		}
+		return storage{}
 	case values.Variable:
 		return bound[term.Name]
 	default:
@@ -213,7 +218,7 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 }
 
 // scalarEquality preserves canonical UUID identity when comparing UUID storage
-// to text. Ordering still uses the existing logical comparison and diagnostics.
+// to text.
 func scalarEquality(a, b termSQL) string {
 	if a.physical == b.physical && a.physical != "" && a.physical != "text" ||
 		numeric(a.physical) && numeric(b.physical) {

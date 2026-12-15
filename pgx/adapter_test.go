@@ -402,3 +402,95 @@ func TestFilterQualifiesMappedValueInCandidateProbe(t *testing.T) {
 		t.Fatalf("Filter returned %v, %v, want [%v]", got, err, allowed)
 	}
 }
+
+func TestSpecializedAuthorization(t *testing.T) {
+	pool := testPool(t, `CREATE TABLE roles (actor text, role text, folder uuid, org uuid, distance integer, depth bigint);
+		INSERT INTO roles VALUES
+		('alice','viewer','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',1,2),
+		('bob','editor','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',1,2),
+		('eve','editor','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',1,1),
+		('sam','member','00000000-0000-0000-0000-000000000001','00000000-0000-0000-0000-000000000002',1,2);
+		CREATE TABLE suspended (actor text);`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	newClient := func(program string) *verdict.AuthorizationClient {
+		t.Helper()
+		client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: `@database("postgres")` + "\n" + program})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return client
+	}
+	client := newClient(`
+		declare $org_id: Organization;
+		declare $team_role: string;
+		@table("roles", actor: "text", role: "text", folder: "uuid", org: "uuid", distance: "integer", depth: "bigint")
+		declare role_row(actor: User, role: string, folder: Folder, org: Organization, distance: int, depth: int);
+		@table("suspended", actor: "text") declare suspended(actor: User);
+		role_grants("viewer", "view");
+		role_grants("editor", "view");
+		role_grants("editor", "edit");
+		staff_role("member");
+		staff_role("admin");
+		has_role(u, r, f) if role_row(u, r, f, $org_id, distance, depth) and distance < depth;
+		has_permission(u, a, f) if has_role(u, r, f) and role_grants(r, a);
+		has_permission(u, "view", f) if has_role(u, "folder_viewer", f);
+		has_permission(u, "edit", f) if has_role(u, r, f) and staff_role(r);
+		allow(u, a, f) if has_permission(u, a, f);
+		allow(u, "view", Team:one) if has_role(u, $team_role, _);
+		deny(u: User, _, _) if suspended(u);`)
+	folder := verdict.Identity("Folder", "00000000-0000-0000-0000-000000000001")
+	runtime := verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"org_id": verdict.Identity("Organization", "00000000-0000-0000-0000-000000000002")})
+	check := func(user, action string, want bool) {
+		t.Helper()
+		allowed, err := client.Authorize(t.Context(), verdict.Identity("User", user), action, folder, runtime)
+		if err != nil || allowed != want {
+			t.Errorf("%s %s: got %t, %v, want %t", user, action, allowed, err, want)
+		}
+	}
+	check("alice", "view", true)
+	check("alice", "edit", false)
+	check("bob", "edit", true)
+	check("eve", "edit", false)
+	check("sam", "edit", true)
+	if _, err := pool.Exec(t.Context(), "INSERT INTO suspended VALUES ('bob')"); err != nil {
+		t.Fatal(err)
+	}
+	check("bob", "edit", false)
+	for _, tc := range []struct {
+		actor string
+		want  int
+	}{{"alice", 1}, {"bob", 0}} {
+		result, err := client.Enumerate(t.Context(), verdict.Identity("User", tc.actor), "view", verdict.Typed("Folder"), runtime)
+		if err != nil || len(result.Values) != tc.want {
+			t.Errorf("enumerate %s: %+v, %v", tc.actor, result, err)
+		}
+	}
+	check("alice", "view", true)
+	var invalid *verdict.EngineError
+	_, err = client.Authorize(t.Context(), verdict.Identity("User", "alice"), "view", verdict.Identity("Team", "one"), runtime)
+	if !errors.As(err, &invalid) || invalid.Code != "missing-runtime-bindings" {
+		t.Fatalf("missing team role: %v", err)
+	}
+
+	static := newClient(`
+		@table("suspended", actor: "text") declare suspended(actor: User);
+		allow(User:bob, "view", Document:one);
+		deny(u: User, _, _) if suspended(u);`)
+	if allowed, err := static.Authorize(t.Context(), verdict.Identity("User", "bob"), "view", doc("one")); err != nil || allowed {
+		t.Fatalf("suspended user with static grant: %t, %v", allowed, err)
+	}
+
+	mixed := newClient(`
+		@context declare operand(int);
+		operand(1);
+		operand(User:bob);
+		allow(User:alice, "view", Document:one);
+		allow(User:bob, "edit", Document:one) if operand(x) and x < 2;`)
+	_, err = mixed.Authorize(t.Context(), verdict.Identity("User", "alice"), "view", doc("one"))
+	if !errors.As(err, &invalid) || invalid.Code != "invalid-identity-operand" {
+		t.Fatalf("identity ordering: %v", err)
+	}
+}

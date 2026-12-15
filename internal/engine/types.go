@@ -34,7 +34,7 @@ func (p *Plan) InferQualifier(relation Relation, position int) string {
 func (p *Plan) MayCompareIdentity(clause Clause, left, right values.Term) bool {
 	bindings := p.typeBindings(clause)
 	for _, operand := range []values.Term{left, right} {
-		tags := termTypes(operand, bindings)
+		tags := p.termTypes(operand, bindings)
 		if len(tags) == 0 {
 			return true
 		}
@@ -76,7 +76,7 @@ func (p *Plan) inferTypes() {
 				}
 				for i, term := range clause.Head.Terms {
 					dst := p.types[def.Relation][i]
-					for tag := range termTypes(term, bindings) {
+					for tag := range p.termTypes(term, bindings) {
 						if !dst[tag] {
 							dst[tag], changed = true, true
 						}
@@ -110,16 +110,19 @@ func (p *Plan) typeBindings(clause Clause) map[string]tagSet {
 		}
 	}
 	for _, equality := range clause.Equalities {
-		bindings[equality.Name] = termTypes(equality.Term, bindings)
+		bindings[equality.Name] = p.termTypes(equality.Term, bindings)
 	}
 	return bindings
 }
 
-func termTypes(term values.Term, bindings map[string]tagSet) tagSet {
+func (p *Plan) termTypes(term values.Term, bindings map[string]tagSet) tagSet {
 	switch term := term.(type) {
 	case values.GroundTerm:
 		return tagSet{term.Tag(): true}
 	case values.Runtime:
+		if tag := p.runtimeTypes[string(term)]; tag != "" {
+			return tagSet{tag: true}
+		}
 		return tagSet{"any": true}
 	case values.Variable:
 		if term.Type != "" {

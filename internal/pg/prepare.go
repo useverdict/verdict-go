@@ -46,8 +46,16 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 	}
 	key := shape(request)
-	if action, ok := c.plan.BoundAction(request.Query); ok && request.Mode != Proof {
-		key += c.plan.ActionClass(action)
+	if request.Mode != Proof {
+		action, hasAction := c.plan.BoundAction(request.Query)
+		for i, term := range request.Query.Terms {
+			if value, ground := term.(values.GroundTerm); ground && !(hasAction && i == 1) && c.plan.HasLiteral(value) {
+				key += fmt.Sprintf("/literal:%d:%q", i, value.Text())
+			}
+		}
+		if hasAction {
+			key += c.plan.ActionClass(action)
+		}
 	}
 	if cached, ok := c.templates.Get(key); ok {
 		return cached.bind(request)

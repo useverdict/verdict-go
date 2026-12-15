@@ -1,0 +1,148 @@
+package pg
+
+import (
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/values"
+)
+
+func specializationCompiler(t *testing.T, policy string) *Compiler {
+	t.Helper()
+	program, err := language.Parse(`@database("postgres")` + "\n" + policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := engine.Build(program, true, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return NewCompiler(plan, 16, 1<<20, 65535, 1<<20)
+}
+
+func authorizationRequest(action, typ, id string) Request {
+	return Request{Mode: Check, Query: values.Atom{Name: "authorize", Terms: []values.Term{
+		values.Identity("User", "alice"), values.String(action), values.Identity(typ, id),
+	}}}
+}
+
+func TestSpecializeRuntimeAndOrdering(t *testing.T) {
+	c := specializationCompiler(t, `
+		declare $org_id: Organization;
+		declare $team_role: string;
+		@table("documents", owner: "uuid", id: "uuid", org: "uuid", distance: "integer", depth: "bigint")
+		declare document(user: User, doc: Document, org: Organization, distance: int, depth: int);
+		@table("teams", member: "uuid", id: "uuid", role: "text")
+		declare team(user: User, team: Team, role: string);
+		@table("suspended", id: "uuid") declare suspended(user: User);
+		allow(u, "read", d) if document(u, d, $org_id, distance, depth) and distance < depth;
+		allow(u, "read", t) if team(u, t, $team_role);
+		allow(u, "edit", d) if document(u, d, $org_id, _, _) and team(u, _, $team_role);
+		deny(u: User, _, _) if suspended(u);`)
+	req := authorizationRequest("read", "Document", "b")
+	req.Runtime = map[string]values.GroundTerm{"org_id": values.Identity("Organization", "org")}
+	stmt, err := c.Prepare(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"owner" = CASE WHEN`, `"suspended"`, `g0.t3_value < g0.t4_value`} {
+		if !strings.Contains(stmt.SQL, want) {
+			t.Errorf("missing %s in %s", want, stmt.SQL)
+		}
+	}
+	if strings.Contains(stmt.SQL, `"teams"`) || strings.Contains(stmt.SQL, "::bigint <") || stmt.ComparisonValidation {
+		t.Fatal(stmt.SQL)
+	}
+	req.Query.Terms[2] = values.Identity("Team", "b")
+	_, err = c.Prepare(req)
+	var invalid *engine.Error
+	if !errors.As(err, &invalid) || invalid.Code != "missing-runtime-bindings" {
+		t.Fatalf("team read: %v", err)
+	}
+}
+
+func TestSpecializeForwardedAction(t *testing.T) {
+	c := specializationCompiler(t, `
+		@table("roles", actor: "uuid", role: "text", folder: "uuid") declare role_row(actor: User, role: string, folder: Folder);
+		@table("viewers", actor: "uuid", folder: "uuid") declare viewer(actor: User, folder: Folder);
+		role_grants("viewer", "view");
+		role_grants("editor", "view");
+		role_grants("editor", "edit");
+		staff_role("admin");
+		staff_role("member");
+		has_role(u, r, f) if role_row(u, r, f);
+		has_role(u, "folder_viewer", f) if viewer(u, f);
+		has_permission(u: User, a: string, f: Folder) if has_role(u, r, f) and role_grants(r, a);
+		has_permission(u, "view", f) if has_role(u, "folder_viewer", f);
+		has_permission(u, "staff", f) if has_role(u, r, f) and staff_role(r);
+		allow(u, a, f) if has_permission(u, a, f);`)
+	for _, action := range []string{"view", "edit", "delete", "staff", "edit"} {
+		stmt, err := c.Prepare(authorizationRequest(action, "Folder", "f"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if action == "delete" {
+			if !stmt.StaticFalse {
+				t.Errorf("unknown action reused a grant: %s", stmt.SQL)
+			}
+			continue
+		}
+		if strings.Contains(stmt.SQL, `"viewers"`) != (action == "view") || !strings.Contains(stmt.SQL, `"role" COLLATE "C" = $`) {
+			t.Errorf("%s: %s", action, stmt.SQL)
+		}
+		for _, tag := range []string{"identity:Folder", "identity:User", "string"} {
+			if strings.Contains(stmt.SQL, literal(tag)+" = "+literal(tag)) {
+				t.Errorf("redundant %s tag in %s", tag, stmt.SQL)
+			}
+		}
+		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || slices.Contains(stmt.Parameters, any("viewer")) || !slices.Contains(stmt.Parameters, any("editor"))) {
+			t.Errorf("edit: %+v", stmt)
+		}
+		if action == "staff" && (!slices.Contains(stmt.Parameters, any("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
+			t.Errorf("staff: %+v", stmt)
+		}
+	}
+}
+
+func TestSpecializeDeclaredScalarTypes(t *testing.T) {
+	c := specializationCompiler(t, `
+		declare $org: Organization;
+		declare $limit: int;
+		@table("members", id: "uuid", rank: "integer", name: "text", active: "boolean")
+		declare member(u: User, rank: int, name: string, active: boolean);
+		allow(u, "read", $org) if member(u, _, _, _);
+		allow(u, "read", Folder:one) if member(u, n, name, active) and n < $limit and name >= "a" and active > false;`)
+	req := authorizationRequest("read", "Folder", "one")
+	req.Runtime = map[string]values.GroundTerm{"limit": values.Int(2)}
+	stmt, err := c.Prepare(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, "g0.t1_value < ") ||
+		!strings.Contains(stmt.SQL, `g0.t2_value COLLATE "C" >= `) || !strings.Contains(stmt.SQL, "g0.t3_value > ") {
+		t.Fatal(stmt.SQL)
+	}
+}
+
+func TestSpecializeLiteralCache(t *testing.T) {
+	c := specializationCompiler(t, `
+		declare $role: string;
+		@table("roles", actor: "uuid", role: "text") declare role_row(u: User, role: string);
+		allow(u, "view", Folder:shared) if role_row(u, $role);
+		allow(u, "view", Folder:home) if role_row(u, "owner");`)
+	for _, id := range []string{"home", "other", "shared", "home"} {
+		stmt, err := c.Prepare(authorizationRequest("view", "Folder", id))
+		if id == "shared" {
+			var invalid *engine.Error
+			if !errors.As(err, &invalid) || invalid.Code != "missing-runtime-bindings" {
+				t.Fatalf("shared: %v", err)
+			}
+		} else if err != nil || stmt.StaticFalse != (id == "other") {
+			t.Errorf("%s: static false %t, %v", id, stmt.StaticFalse, err)
+		}
+	}
+}

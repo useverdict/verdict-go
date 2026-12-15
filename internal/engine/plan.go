@@ -47,12 +47,14 @@ type Definition struct {
 
 // Plan retains immutable, dependency-ordered definitions for one captured program.
 type Plan struct {
-	authorization bool
-	constants     map[values.GroundTerm]struct{}
-	definitions   map[Relation]*Definition
-	order         []*Definition
-	types         map[Relation][]tagSet
-	reachable     *Cache[[]*Definition]
+	runtimeTypes    map[string]string
+	programLiterals map[values.GroundTerm]bool
+	authorization   bool
+	constants       map[values.GroundTerm]struct{}
+	definitions     map[Relation]*Definition
+	order           []*Definition
+	types           map[Relation][]tagSet
+	reachable       *Cache[[]*Definition]
 }
 
 // IsPolicyConstant reports whether a ground value belongs to the policy's declared constants.
@@ -73,9 +75,11 @@ func (p *Plan) Sources() []language.Source {
 // Build validates a parsed program and composes the authorization profile.
 func Build(program language.Program, authorization bool, cacheEntries int) (*Plan, error) {
 	plan := &Plan{
-		authorization: authorization,
-		definitions:   make(map[Relation]*Definition),
-		reachable:     NewCache[[]*Definition](cacheEntries, 0),
+		authorization:   authorization,
+		runtimeTypes:    program.RuntimeTypes,
+		programLiterals: programLiterals(program),
+		definitions:     make(map[Relation]*Definition),
+		reachable:       NewCache[[]*Definition](cacheEntries, 0),
 	}
 	if len(program.Constants) != 0 {
 		plan.constants = make(map[values.GroundTerm]struct{}, len(program.Constants))
@@ -451,10 +455,10 @@ func Impossible(definitions []*Definition, root Relation, context []values.Fact)
 				break
 			}
 		}
-		for _, rule := range definition.Rules {
+		for _, clause := range definition.Clauses {
 			possible := true
-			for _, goal := range rule.Body {
-				if goal.Comparison == "" && !goal.Negated && !nonempty[Of(goal.Atom)] {
+			for _, join := range clause.Joins {
+				if !nonempty[join.Relation] {
 					possible = false
 					break
 				}

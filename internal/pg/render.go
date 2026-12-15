@@ -116,7 +116,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if query, ok := r.mappedReachability(definitions, root); ok {
 		return r.finish(query, maxParameters, maxSQLBytes)
 	}
-	optimize := !r.proof && engine.DemandSafe(definitions)
+	optimize := !r.proof && plan.DemandSafe(definitions, root)
 	if optimize {
 		if action, ok := plan.BoundAction(request.Query); ok {
 			definitions = plan.SelectAction(definitions, root, action)
@@ -308,6 +308,17 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 				tests = append(tests, r.candidateMatch(mapped))
 			}
 		}
+		if demand := r.demands[relation]; len(demand) != 0 && demand[i].Query == 0 && len(demand[i].Literals) != 0 {
+			var alternatives []string
+			for _, v := range demand[i].Literals {
+				if v.Tag() == column.Tag {
+					alternatives = append(alternatives, scalarEquality(term, r.ground(v, "program")))
+				}
+			}
+			if len(alternatives) > 0 {
+				tests = append(tests, "("+strings.Join(alternatives, " OR ")+")")
+			}
+		}
 		if column.Literal != nil {
 			comparison := termSQL{value: literal(column.Literal.Text())}
 			if !r.request.Fragment {
@@ -346,12 +357,17 @@ func (r *renderer) fact(fact values.Fact, origin string) string {
 	return "SELECT " + r.selectTerms(fact.Name, terms, nil, "", nil, -1)
 }
 
+const allowedRow = "allowed_row"
+
 func (r *renderer) rule(clause engine.Clause) string {
 	bound := make(map[string]termSQL)
 	var from, tests, witness []string
 	ancestry := ""
 	for _, join := range clause.Joins {
 		alias := fmt.Sprintf("g%d", join.Index)
+		if clause.Index == -1 {
+			alias = allowedRow
+		}
 		if join.Self {
 			alias = "recursive_row"
 			if r.proof {
@@ -377,7 +393,7 @@ func (r *renderer) rule(clause engine.Clause) string {
 		goal := check.Goal
 		if goal.Comparison != "" {
 			test, invalid := r.comparison(goal, bound)
-			if invalid != "" && (!r.request.Fragment || r.plan.MayCompareIdentity(clause, goal.Left, goal.Right)) {
+			if invalid != "" && r.layouts == nil && (!r.request.Fragment || r.plan.MayCompareIdentity(clause, goal.Left, goal.Right)) {
 				ordered = append(ordered, invalid)
 			}
 			tests = append(tests, test)
@@ -395,7 +411,7 @@ func (r *renderer) rule(clause engine.Clause) string {
 	for i, term := range clause.Head.Terms {
 		head[i] = r.expression(term, bound, "program")
 		if variable, ok := term.(values.Variable); ok && variable.Type != "" {
-			tests = append(tests, head[i].tag+" = "+literal(language.Tag(variable.Type)))
+			tests = checkTag(tests, head[i], variable.Type)
 		}
 	}
 	if len(ordered) != 0 {
@@ -437,6 +453,12 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 	for _, i := range clause.DemandPositions(engine.Of(r.request.Query)) {
 		variable := clause.Head.Terms[i].(values.Variable)
 		if bound[variable.Name].tag != "" {
+			continue
+		}
+		// The generated antijoin inlines deny under the current allow row.
+		// That row also supplies positions left open for enumeration.
+		if r.layouts != nil && clause.Head.Name == "deny" && r.request.Query.Name == "authorize" {
+			bound[variable.Name] = r.relationTerm(engine.Relation{Name: "allow", Arity: 3}, allowedRow, i)
 			continue
 		}
 		input := r.request.Query.Terms[i]
@@ -588,7 +610,7 @@ func (r *renderer) conditions(relation engine.Relation, terms []values.Term, ali
 		variable, isVariable := term.(values.Variable)
 		if isVariable {
 			if variable.Type != "" {
-				tests = append(tests, column.tag+" = "+literal(language.Tag(variable.Type)))
+				tests = checkTag(tests, column, variable.Type)
 			}
 			if _, exists := bound[variable.Name]; !exists {
 				bound[variable.Name] = column
@@ -638,6 +660,15 @@ func (r *renderer) comparison(goal language.Goal, bound map[string]termSQL) (str
 		return comparisonEquality(left, right, goal.Negated), ""
 	case "!=":
 		return comparisonEquality(left, right, !goal.Negated), ""
+	}
+	if r.layouts != nil && left.tag == right.tag {
+		switch {
+		case left.tag == literal("integer") && numeric(left.physical) && numeric(right.physical),
+			left.tag == literal("boolean") && left.physical == "boolean" && right.physical == "boolean":
+			return negate(left.native+" "+goal.Comparison+" "+right.native, goal.Negated), ""
+		case left.tag == literal("string") && left.physical == "text" && right.physical == "text":
+			return negate(left.value+" "+goal.Comparison+" "+right.value, goal.Negated), ""
+		}
 	}
 	// CASE protects the numeric conversion when either operand belongs to a
 	// heterogeneous relation. String comparisons use deterministic text ordering.
@@ -790,6 +821,14 @@ func ancestryEntry(terms []termSQL) string {
 	return "jsonb_build_array((" + tuple(terms) + ")::text)"
 }
 
+func checkTag(tests []string, term termSQL, typ string) []string {
+	tag := literal(language.Tag(typ))
+	if term.tag == tag {
+		return tests
+	}
+	return append(tests, term.tag+" = "+tag)
+}
+
 func equal(a, b termSQL) string {
 	if a.tag == b.tag {
 		return "(" + scalarEquality(a, b) + ")"
@@ -846,7 +885,7 @@ func queryDemands(request Request) []engine.Demand {
 	for i, term := range request.Query.Terms {
 		switch term := term.(type) {
 		case values.GroundTerm:
-			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1}
+			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1, Literals: []values.GroundTerm{term}}
 		case values.Variable:
 			if term.Type != "" && term.Type != "any" && term.Type != "primitive" {
 				input[i].Tag = language.Tag(term.Type)
