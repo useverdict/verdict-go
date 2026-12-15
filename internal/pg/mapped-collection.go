@@ -75,14 +75,9 @@ func (r *renderer) mappedCollection(definitions []*engine.Definition, root engin
 			arms = append(arms, fmt.Sprintf(`SELECT %s::text COLLATE "C" FROM %s AS s WHERE %s AND %s AND %s IS NOT NULL`,
 				column(grant, 1), table(grant), allow, actorMatches(grant), column(grant, 1)))
 		}
-		arms = append(arms, step(1, 0, ""))
-		query := fmt.Sprintf("WITH RECURSIVE %s(node) AS (%s) SELECT %s FROM %s AS path WHERE %s",
-			walk, strings.Join(arms, " UNION "), projection("path.node"), walk, denied("path.node"))
-		query = "SELECT DISTINCT * FROM (" + query + `) AS "verdict_distinct_bindings"`
-		if r.request.Limit > 0 {
-			query += fmt.Sprintf(" LIMIT %d", r.request.Limit)
-		}
-		return query, true
+		query := fmt.Sprintf("WITH RECURSIVE %s(node) AS ((%s) UNION %s) SELECT %s FROM %s AS path WHERE %s",
+			walk, strings.Join(arms, " UNION ALL "), step(1, 0, ""), projection("path.node"), walk, denied("path.node"))
+		return r.bindingsSQL([]string{"*"}, " FROM ("+query+") AS allowed"), true
 	}
 	seed := r.arrayParameter(candidateColumn(candidates, false), "candidate-array:value", "text")
 	var grants []string

@@ -27,7 +27,7 @@ type mappedJoinInput struct {
 func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Relation) (string, bool) {
 	request := r.request
 	if r.proof || request.Fragment || len(request.Candidates) != 0 ||
-		request.Distinct || request.Limit > 0 || request.Outer != nil || request.Projection != nil {
+		request.Outer != nil || request.Projection != nil {
 		return "", false
 	}
 	action, boundAction := r.plan.BoundAction(request.Query)
@@ -86,7 +86,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 	}
 
 	var inputs, tests []string
-	membership := request.Mode == Check
+	skipDistinct := r.membership() || request.distinctBindings()
 	usesMapping := false
 	for i, goal := range rule.Body {
 		if goal.Comparison != "" {
@@ -100,13 +100,13 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		var input mappedJoinInput
 		switch {
 		case len(target.Rules) != 0 && !goal.Negated && len(target.Sources)+len(target.Context) == 0:
-			input = draft.scanJoinAlternatives(target, byRelation, alias, membership)
+			input = draft.scanJoinAlternatives(target, byRelation, alias, skipDistinct)
 			usesMapping = true
 		case len(target.Rules) == 0 && len(target.Sources) == 1 && len(target.Context) == 0:
-			input = scanMappedJoin(target.Sources[0], alias, membership || goal.Negated)
+			input = scanMappedJoin(target.Sources[0], alias, skipDistinct || goal.Negated)
 			usesMapping = usesMapping || !goal.Negated
 		case len(target.Rules)+len(target.Sources) == 0 && len(target.Context) != 0:
-			input = draft.scanContextJoin(target, alias)
+			input = draft.scanContextJoin(target, alias, skipDistinct || goal.Negated)
 		}
 		if input.sql == "" {
 			return "", false
@@ -126,7 +126,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		return "", false
 	}
 	from := " FROM " + strings.Join(inputs, " CROSS JOIN ") + where(tests)
-	if membership {
+	if r.membership() {
 		r.output = draft.output
 		return "SELECT EXISTS (SELECT 1" + from + ") AS result", true
 	}
@@ -142,7 +142,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		selections = append(selections, "1 AS unit")
 	}
 	r.output = draft.output
-	return "SELECT " + strings.Join(selections, ", ") + from, true
+	return r.bindingsSQL(selections, from), true
 }
 
 // matchJoinArguments adds native filters and binds values from a positive call.
@@ -178,7 +178,7 @@ func (r *renderer) matchJoinArguments(terms []values.Term, input mappedJoinInput
 
 // scanJoinAlternatives retains each proof of a helper whose rules each read
 // one mapped source. It requires every arm to emit a compatible native layout.
-func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelation map[engine.Relation]*engine.Definition, alias string, membership bool) mappedJoinInput {
+func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelation map[engine.Relation]*engine.Definition, alias string, skipDistinct bool) mappedJoinInput {
 	var branches []string
 	var layout []mappedJoinValue
 	for _, rule := range definition.Rules {
@@ -191,7 +191,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 			len(target.Sources) != 1 || len(target.Rules)+len(target.Facts)+len(target.Context) != 0 {
 			return mappedJoinInput{}
 		}
-		input := scanMappedJoin(target.Sources[0], "arm", membership)
+		input := scanMappedJoin(target.Sources[0], "arm", skipDistinct)
 		if input.sql == "" {
 			return mappedJoinInput{}
 		}
@@ -228,7 +228,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 
 // scanMappedJoin rejects nulls and removes storage duplicates before binding
 // while leaving the underlying relation visible for a membership probe.
-func scanMappedJoin(source language.Source, alias string, membership bool) mappedJoinInput {
+func scanMappedJoin(source language.Source, alias string, skipDistinct bool) mappedJoinInput {
 	if len(source.Columns) == 0 {
 		return mappedJoinInput{}
 	}
@@ -255,7 +255,7 @@ func scanMappedJoin(source language.Source, alias string, membership bool) mappe
 		}
 	}
 	table := RelationName(source.Schema, source.Table)
-	if membership {
+	if skipDistinct {
 		if filter := RenderWhere(source.Where, alias); filter != "" {
 			tests = append(tests, filter)
 		}
@@ -271,7 +271,7 @@ func scanMappedJoin(source language.Source, alias string, membership bool) mappe
 }
 
 // scanContextJoin retains the native layout for a fixed declaration.
-func (r *renderer) scanContextJoin(definition *engine.Definition, alias string) mappedJoinInput {
+func (r *renderer) scanContextJoin(definition *engine.Definition, alias string, skipDistinct bool) mappedJoinInput {
 	layout := contextStorage(definition)
 	if len(layout) == 0 {
 		return mappedJoinInput{}
@@ -289,7 +289,7 @@ func (r *renderer) scanContextJoin(definition *engine.Definition, alias string) 
 		projections[i] = term.native + " AS " + column
 		tuples[i] = mappedJoinValue{layout[i].tag, alias + "." + column, term.physical}
 	}
-	sql := "(SELECT DISTINCT " + strings.Join(projections, ", ") + " FROM " + input + ") AS " + alias
+	sql := "(" + selectPrefix(!skipDistinct) + strings.Join(projections, ", ") + " FROM " + input + ") AS " + alias
 	return mappedJoinInput{sql, tuples, nil}
 }
 

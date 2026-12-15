@@ -1,0 +1,267 @@
+package pgx_test
+
+import (
+	"context"
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/jackc/pgx/v5"
+	"useverdict.dev/go/verdict"
+	adapter "useverdict.dev/go/verdict/pgx"
+)
+
+type planNode struct {
+	Node   string `json:"Node Type"`
+	Cond   string `json:"Index Cond"`
+	Index  string `json:"Index Name"`
+	Join   string `json:"Join Type"`
+	Parent string `json:"Parent Relationship"`
+	Plans  []planNode
+}
+
+func explain(t *testing.T, db interface {
+	QueryRow(context.Context, string, ...any) pgx.Row
+}, sql string, args ...any) []planNode {
+	t.Helper()
+	var plans []struct{ Plan planNode }
+	if err := db.QueryRow(t.Context(), "EXPLAIN (FORMAT JSON) "+sql, args...).Scan(&plans); err != nil {
+		t.Fatal(err, sql)
+	}
+	nodes := []planNode{plans[0].Plan}
+	for i := 0; i < len(nodes); i++ {
+		nodes = append(nodes, nodes[i].Plans...)
+		nodes[i].Plans = nil
+	}
+	return nodes
+}
+
+type recordingAdapter struct {
+	verdict.Adapter
+	sql  string
+	args []any
+}
+
+func (a *recordingAdapter) Query(ctx context.Context, sql string, args ...any) (verdict.Rows, error) {
+	a.sql, a.args = sql, slices.Clone(args)
+	return a.Adapter.Query(ctx, sql, args...)
+}
+
+func TestEnumerateUsesUserIndexUnderRLS(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t, `CREATE TABLE users(id uuid PRIMARY KEY, org_id text);
+		CREATE TABLE shares(user_id uuid, folder text, role text);
+		INSERT INTO users SELECT md5(i::text)::uuid, 'one' FROM generate_series(1,2000) i;
+		INSERT INTO shares SELECT md5(i::text)::uuid,'root','reader' FROM generate_series(1,5) i;
+		ALTER TABLE users ENABLE ROW LEVEL SECURITY;
+		CREATE POLICY organization ON users USING (org_id = current_setting('app.org_id',true));
+		ANALYZE users; ANALYZE shares;`)
+	tx, err := pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(context.Background())
+	backend, err := adapter.NewBackend(adapter.Config{Tx: tx, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const program = `@database("postgres")
+		@table("users", id:"uuid") declare active(user: User);
+		@table("shares", user_id:"uuid", folder:"text", role:"text") declare share(user: User, folder: Folder, role: string);
+		eligible_target(u,f) if share(u,f,_) and active(u);`
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: program + `
+		allow(u,"read",f) if eligible_target(u,f);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	folder := verdict.Identity("Folder", "root")
+	fragment, err := client.SQL().Enumerate(verdict.Typed("User"), "read", folder, verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	role := "reader_" + randomSuffix(t)
+	schema := pool.Config().ConnConfig.RuntimeParams["search_path"]
+	_, err = tx.Exec(ctx, fmt.Sprintf(`CREATE ROLE %[1]s NOSUPERUSER NOBYPASSRLS;
+		GRANT USAGE ON SCHEMA %[2]s TO %[1]s;
+		GRANT SELECT ON users, shares TO %[1]s;
+		SET LOCAL ROLE %[1]s; SET LOCAL app.org_id='one';`, role, schema))
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := &recordingAdapter{Adapter: backend.Adapter()}
+	result, err := client.Enumerate(ctx, verdict.Typed("User"), "read", folder, verdict.WithAdapter(record))
+	if err != nil || len(result.Values) != 5 {
+		t.Fatalf("enumeration: %v, %v", result, err)
+	}
+	for _, stmt := range []struct {
+		sql  string
+		args []any
+	}{{record.sql, record.args}, {fragment.SQL, fragment.Parameters}} {
+		nodes := explain(t, tx, stmt.sql, stmt.args...)
+		if !slices.ContainsFunc(nodes, func(n planNode) bool {
+			return n.Index == "users_pkey" && n.Cond != "" && (n.Node == "Index Scan" || n.Node == "Index Only Scan")
+		}) {
+			t.Errorf("missing primary key lookup: %+v\n%s", nodes, stmt.sql)
+		}
+	}
+
+	if _, err := tx.Exec(ctx, `RESET ROLE; INSERT INTO shares SELECT * FROM shares;
+		INSERT INTO shares VALUES(md5('1')::uuid,'root','editor')`); err != nil {
+		t.Fatal(err)
+	}
+	general, err := verdict.NewGeneralClient(verdict.Config{Backend: backend, Program: program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := verdict.Query{Name: "eligible_target", Terms: []verdict.Term{verdict.Var("user"), folder}}
+	rows, err := general.Query(ctx, q)
+	if err != nil || len(rows.Bindings) != 6 {
+		t.Fatalf("expected one derivation per distinct share: %+v, %v", rows, err)
+	}
+	limited, err := general.Query(ctx, q, verdict.WithLimit(10))
+	if err != nil || len(limited.Bindings) != 5 {
+		t.Fatalf("expected distinct users: %+v, %v", limited, err)
+	}
+}
+
+func TestExistsPullsUpFolderGrants(t *testing.T) {
+	ctx := t.Context()
+	pool := testPool(t, `CREATE TABLE candidates(id uuid);
+		CREATE TABLE folder_lineage(descendant_id uuid, ancestor_id uuid);
+		CREATE TABLE shares(folder uuid, team text, org text, deleted_at timestamp);
+		CREATE TABLE memberships(actor text, team text, role text);
+		CREATE TABLE suspended(actor text);
+		INSERT INTO candidates SELECT lpad(i::text,32,'0')::uuid FROM generate_series(1,2000) i;
+		INSERT INTO folder_lineage SELECT id,id FROM candidates;
+		INSERT INTO folder_lineage VALUES(lpad('2',32,'0')::uuid,lpad('1',32,'0')::uuid);
+		INSERT INTO candidates VALUES(NULL);
+		INSERT INTO shares VALUES
+			(lpad('1',32,'0')::uuid,'team','org',NULL),
+			(lpad('3',32,'0')::uuid,'team','org',now()),
+			(lpad('4',32,'0')::uuid,'team','other',NULL);
+		INSERT INTO memberships VALUES ('alice','team','viewer'),('bob','team','viewer');
+		INSERT INTO suspended VALUES ('bob');
+		ANALYZE candidates; ANALYZE folder_lineage; ANALYZE shares; ANALYZE memberships; ANALYZE suspended;`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: `@database("postgres")
+		declare $org_id: Organization;
+		@table("folder_lineage",descendant_id:"uuid",ancestor_id:"uuid") declare lineage(child: Folder,parent: Folder);
+		@table("shares",folder:"uuid",team:"text",org:"text") @where(deleted_at == null) declare share(folder: Folder,team: Team,org: Organization);
+		@table("memberships",actor:"text",team:"text",role:"text") declare member(actor: User,team: Team,role: string);
+		@table("suspended",actor:"text") declare is_suspended(actor: User);
+		role_grants("viewer","read");
+		access(u,a,f) if member(u,t,r) and role_grants(r,a) and share(f,t,$org_id);
+		allow(u,a,f) if access(u,a,parent) and lineage(f,parent);
+		deny(u: User,_,_) if is_suspended(u);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	column, err := verdict.Column("c.id", "Folder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runtime := map[string]verdict.GroundTerm{"org_id": verdict.Identity("Organization", "org")}
+	var folders []verdict.GroundTerm
+	for i := 1; i <= 4; i++ {
+		folders = append(folders, verdict.Identity("Folder", fmt.Sprintf("00000000-0000-0000-0000-%012d", i)))
+	}
+	for _, user := range []string{"alice", "bob"} {
+		actor := verdict.Identity("User", user)
+		want := folders[:2]
+		if user == "bob" {
+			want = nil
+		}
+		got, err := verdict.Filter(ctx, client, actor, "read", folders, verdict.WithFilterOptions[verdict.GroundTerm](verdict.WithRuntimeBindings(runtime)))
+		if err != nil || !slices.Equal(got, want) {
+			t.Fatalf("filter %s: %v, %v", user, got, err)
+		}
+		for _, f := range folders {
+			ok, err := client.Authorize(ctx, actor, "read", f, verdict.WithRuntimeBindings(runtime))
+			if err != nil || ok != slices.Contains(want, f) {
+				t.Fatalf("authorize %s %v: %t, %v", user, f, ok, err)
+			}
+		}
+		for _, correlated := range []bool{false, true} {
+			fragment, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{RuntimeBindings: runtime, Correlated: correlated})
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql := "SELECT c.id::text FROM candidates c WHERE " + fragment.SQL + " ORDER BY 1"
+			rows, err := pool.Query(ctx, sql, fragment.Parameters...)
+			if err != nil {
+				t.Fatal(err, sql)
+			}
+			ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+			if err != nil || len(ids) != len(want) {
+				t.Fatalf("exists %s: %v, %v", user, ids, err)
+			}
+			for i, id := range ids {
+				if id != want[i].Text() {
+					t.Fatalf("unexpected folder %s", id)
+				}
+			}
+			if correlated {
+				if !strings.HasPrefix(fragment.SQL, "EXISTS (WITH ") {
+					t.Fatal(fragment.SQL)
+				}
+				continue
+			}
+			if strings.Contains(fragment.SQL, "WITH ") {
+				t.Fatalf("unexpected CTE: %s", fragment.SQL)
+			}
+			nodes := explain(t, pool, sql, fragment.Parameters...)
+			if !slices.ContainsFunc(nodes, func(n planNode) bool { return n.Join == "Semi" }) ||
+				!slices.ContainsFunc(nodes, func(n planNode) bool { return n.Parent == "InitPlan" }) ||
+				slices.ContainsFunc(nodes, func(n planNode) bool { return n.Parent == "SubPlan" }) {
+				t.Fatalf("expected semi join without subplans: %+v\n%s", nodes, sql)
+			}
+		}
+	}
+}
+
+func TestExistsMatchesCanonicalUUIDsWithResourceExceptions(t *testing.T) {
+	const allowed = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"
+	const denied = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
+	const noncanonical = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+	pool := testPool(t, `CREATE TABLE candidates(id uuid);
+		INSERT INTO candidates VALUES ('`+allowed+`'), ('`+denied+`'), ('`+noncanonical+`'), (NULL);`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: `@database("postgres")
+		@context declare visible(d: Document);
+		@context declare exempt(d: Document);
+		allow(User:alice,"read",d) if visible(d);
+		deny(User:alice,"read",d) if not exempt(d);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	column, err := verdict.Column("c.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var facts []verdict.Fact
+	for _, id := range []string{allowed, denied, strings.ToUpper(noncanonical), "malformed"} {
+		facts = append(facts, verdict.Fact{Name: "visible", Terms: []verdict.GroundTerm{doc(id)}})
+		if id != denied {
+			facts = append(facts, verdict.Fact{Name: "exempt", Terms: []verdict.GroundTerm{doc(id)}})
+		}
+	}
+	frag, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{PhysicalType: "uuid", ContextFacts: facts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(t.Context(), "SELECT c.id::text FROM candidates c WHERE "+frag.SQL, frag.Parameters...)
+	if err != nil {
+		t.Fatal(err, frag.SQL)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{allowed}) {
+		t.Fatalf("unexpected authorized documents %v, %v", ids, err)
+	}
+}

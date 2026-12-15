@@ -16,7 +16,7 @@ type SQLColumn struct {
 	qualifier string
 }
 
-// Column captures a column reference for correlated authorization.
+// Column identifies an outer query column for SQLComposer.Exists.
 func Column(reference, qualifier string) (SQLColumn, error) {
 	quoted, err := pg.FragmentIdentifier(reference, 3)
 	return SQLColumn{quoted, qualifier}, err
@@ -29,6 +29,9 @@ type SQLOptions struct {
 	Column          string
 	ContextFacts    []Fact
 	RuntimeBindings map[string]GroundTerm
+	// Correlated forces Exists to use a correlated subquery. Use it when
+	// PostgreSQL chooses a slower plan for the default membership predicate.
+	Correlated bool
 }
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
@@ -143,7 +146,7 @@ func (c SQLComposer) Enumerate(actor, action, resource EnumArg, opts SQLOptions)
 	return c.compile([]EnumArg{actor, action, resource}, SQLColumn{}, opts)
 }
 
-// Exists returns a predicate correlated to an actor or resource column.
+// Exists returns an authorization predicate for an actor or resource column.
 func (c SQLComposer) Exists(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
 	args := []EnumArg{actor, action, resource}
 	var column SQLColumn
@@ -229,6 +232,7 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	request.Distinct, request.Fragment, request.Start = !exists, true, start
 	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
 	if exists {
+		request.Correlated = opts.Correlated
 		request.Outer = &pg.OuterColumn{Reference: reference.reference, TypedColumn: typed}
 	} else {
 		request.Projection = &typed
@@ -243,7 +247,9 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	result.Parameters = append(result.Parameters, statement.Parameters...)
 	result.ParameterOrigins = append(result.ParameterOrigins, statement.Origins...)
 	result.NextParameter += len(statement.Parameters)
-	if exists {
+	if statement.Predicate {
+		result.SQL = statement.SQL
+	} else if exists {
 		result.SQL = "EXISTS (" + statement.SQL + ")"
 	} else {
 		result.SQL = pg.Projection(statement, physical, column)

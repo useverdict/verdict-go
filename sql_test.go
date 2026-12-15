@@ -10,7 +10,7 @@ import (
 	"useverdict.dev/go/verdict/postgres"
 )
 
-func TestExistsCorrelatesMappedUUIDBeforeProjection(t *testing.T) {
+func TestExistsSelectsNativeUUIDOrCorrelatesOnRequest(t *testing.T) {
 	client := newDirectUUIDGrantClient(t)
 	column, err := verdict.Column("d.id", "Document")
 	if err != nil {
@@ -20,7 +20,14 @@ func TestExistsCorrelatesMappedUUIDBeforeProjection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fragment.SQL, `"resource" = `) {
+	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT root.t2_value`) || strings.Contains(fragment.SQL, "WITH ") {
+		t.Fatalf("expected native membership predicate: %s", fragment.SQL)
+	}
+	fragment, err = client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{Correlated: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(fragment.SQL, "EXISTS (WITH ") || !strings.Contains(fragment.SQL, `"resource" = `) {
 		t.Fatalf("expected native UUID correlation in the mapped scan:\n%s", fragment.SQL)
 	}
 }
@@ -228,7 +235,7 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 		name, sql, meetingFilter string
 	}{
 		{"Check", check.SQL, `"meeting_id" = CASE WHEN`},
-		{"Exists", exists.SQL, `"meeting_id" = (SELECT value FROM`},
+		{"Exists", exists.SQL, `"m"."id" IN (SELECT`},
 		{"Enumerate", enumerate.SQL, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -526,5 +533,38 @@ func TestWhereRuntimeErrors(t *testing.T) {
 				t.Fatalf("expected %s, got %v", test.code, err)
 			}
 		})
+	}
+}
+
+func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
+	column, err := verdict.Column("d.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const program = `@database("postgres")
+		@table("documents", id: "uuid") declare visible(d: Document);
+		two(d) if visible(d) and visible(d);
+		four(d) if two(d) and two(d);
+		eight(d) if four(d) and four(d);
+		sixteen(d) if eight(d) and eight(d);
+		thirty_two(d) if sixteen(d) and sixteen(d);
+		allow(User:alice, "read", d) if thirty_two(d) and sixteen(d);
+		allow(User:alice, "edit", d) if thirty_two(d) and thirty_two(d);`
+	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Authorization: true, Program: program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, action := range []string{"read", "edit"} {
+		frag, err := compiler.SQL().Exists(verdict.Identity("User", "alice"), action, column, verdict.SQLOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if action == "read" {
+			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 48 {
+				t.Fatalf("expected inline shared definitions: %s", frag.SQL)
+			}
+		} else if !strings.HasPrefix(frag.SQL, "EXISTS (WITH ") || strings.Count(frag.SQL, `"documents"`) != 1 {
+			t.Fatalf("expected shared CTEs: %s", frag.SQL)
+		}
 	}
 }

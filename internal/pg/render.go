@@ -34,6 +34,7 @@ type Request struct {
 	Start      int
 	Fragment   bool
 	Outer      *OuterColumn
+	Correlated bool
 	Projection *TypedColumn
 }
 
@@ -46,6 +47,7 @@ type Statement struct {
 	ComparisonValidation bool
 	StaticFalse          bool
 	NativeProjection     bool
+	Predicate            bool
 	ProofPath            *ProofPath
 }
 
@@ -71,6 +73,8 @@ type renderer struct {
 	plan             *engine.Plan
 	candidateName    string
 	outerName        string
+	gates            []string
+	deduplicateSeeds map[engine.Relation]bool
 	outerSources     map[engine.Relation]int
 	demands          map[engine.Relation][]engine.Demand
 	groundBinds      map[int]termSQL
@@ -145,6 +149,20 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			r.output.NativeProjection = r.nativePositions != nil
 		}
 	}
+	// Only positive paths to a non-distinct result can expose duplicate derivations.
+	if !r.membership() && !request.distinctBindings() {
+		r.deduplicateSeeds = map[engine.Relation]bool{root: true}
+		for _, def := range slices.Backward(definitions) {
+			if !r.deduplicateSeeds[def.Relation] {
+				continue
+			}
+			for _, clause := range def.Clauses {
+				for _, join := range clause.Joins {
+					r.deduplicateSeeds[join.Relation] = true
+				}
+			}
+		}
+	}
 	for i, definition := range definitions {
 		r.names[definition.Relation] = allocateName(reserved, fmt.Sprintf("r%d", i))
 	}
@@ -152,7 +170,8 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if scopeProof {
 		ctes = r.prepareProofDomain(definitions, root, reserved)
 	}
-	if request.Outer != nil {
+	r.output.Predicate = request.Outer != nil && !request.Correlated && optimize && inlineForMembership(definitions, root)
+	if request.Outer != nil && !r.output.Predicate {
 		ctes = append(ctes, r.outerName+"(value) AS (SELECT "+request.Outer.Reference+")")
 	}
 	if len(request.Candidates) > 0 {
@@ -167,11 +186,14 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			ctes = append(ctes, r.candidateWalk(definition))
 			continue
 		}
+		if r.output.Predicate && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
+			definition = r.extractGates(definition)
+		}
 		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
 			r.emptyRelations[id] = true
 		}
-		if optimize && !definition.Recursive && (uses[id] <= 1 || r.emptyRelations[id]) {
+		if optimize && !definition.Recursive && (r.output.Predicate || uses[id] <= 1 || r.emptyRelations[id]) {
 			r.inline[id] = "(" + body + ")"
 		} else {
 			ctes = append(ctes, fmt.Sprintf("%s(%s) AS (\n%s\n)", r.names[id], strings.Join(columns, ", "), body))
@@ -201,6 +223,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		query = prefix + strings.Join(ctes, ",\n") + "\n" + query
 	}
 	statement, err := r.finish(query, maxParameters, maxSQLBytes)
+	if err != nil && r.output.Predicate {
+		request.Correlated = true
+		return renderRequest(plan, request, maxParameters, maxSQLBytes, scopeProof)
+	}
 	if err != nil && r.proofDomain != nil {
 		return renderRequest(plan, request, maxParameters, maxSQLBytes, false)
 	}
@@ -231,16 +257,16 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 	}
 	if len(definition.Context) != 0 {
 		input, terms := r.contextScan(definition, contextStorage(definition))
-		seeds = append(seeds, "SELECT DISTINCT "+r.selectTerms(definition.Name, terms, nil, "", nil, -1)+" FROM "+input)
+		seeds = append(seeds, selectPrefix(r.deduplicateSeeds[definition.Relation])+r.selectTerms(definition.Name, terms, nil, "", nil, -1)+" FROM "+input)
 	}
-	if len(seeds) > 1 && !r.membership() {
+	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
 		seeds = []string{"(" + strings.Join(seeds, "\nUNION\n") + ")"}
 	}
 	for _, clause := range definition.Clauses {
 		if clause.Recursive {
-			steps = append(steps, r.rule(clause))
+			steps = append(steps, r.rule(clause, false))
 		} else {
-			seeds = append(seeds, r.rule(clause))
+			seeds = append(seeds, r.rule(clause, false))
 		}
 	}
 	if len(seeds) == 0 {
@@ -296,7 +322,7 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 				} else {
 					tests = append(tests, identifier+" = "+nativeBound(query.value, physical))
 				}
-			} else if outer := r.request.Outer; outer != nil && position == outer.Position && outer.Tag == column.Tag {
+			} else if outer := r.request.Outer; outer != nil && !r.output.Predicate && position == outer.Position && outer.Tag == column.Tag {
 				ref := physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
 				tests = append(tests, scalarEquality(terms[i], ref))
 			} else if variable, free := r.request.Query.Terms[position].(values.Variable); free &&
@@ -342,11 +368,7 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 	if position, native := r.nativePositions[relation]; native {
 		projection += ", " + Quote(source.Columns[position].Name)
 	}
-	prefix := "SELECT DISTINCT "
-	if r.membership() {
-		prefix = "SELECT "
-	}
-	return prefix + projection + " FROM " + table + where(tests)
+	return selectPrefix(r.deduplicateSeeds[relation]) + projection + " FROM " + table + where(tests)
 }
 
 func (r *renderer) fact(fact values.Fact, origin string) string {
@@ -359,7 +381,7 @@ func (r *renderer) fact(fact values.Fact, origin string) string {
 
 const allowedRow = "allowed_row"
 
-func (r *renderer) rule(clause engine.Clause) string {
+func (r *renderer) rule(clause engine.Clause, gate bool) string {
 	bound := make(map[string]termSQL)
 	var from, tests, witness []string
 	ancestry := ""
@@ -384,7 +406,7 @@ func (r *renderer) rule(clause engine.Clause) string {
 	for _, equality := range clause.Equalities {
 		bound[equality.Name] = r.expression(equality.Term, bound, "program")
 	}
-	if demand := r.bindHeadDemand(clause, bound); demand != "" {
+	if demand := r.bindHeadDemand(clause, bound, gate); demand != "" {
 		from = append(from, demand)
 	}
 	positiveTests := slices.Clone(tests)
@@ -409,7 +431,13 @@ func (r *renderer) rule(clause engine.Clause) string {
 	}
 	head := make([]termSQL, len(clause.Head.Terms))
 	for i, term := range clause.Head.Terms {
+		if gate && i == r.request.Outer.Position {
+			continue
+		}
 		head[i] = r.expression(term, bound, "program")
+		if gate {
+			tests = append(tests, equal(head[i], r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))))
+		}
 		if variable, ok := term.(values.Variable); ok && variable.Type != "" {
 			tests = checkTag(tests, head[i], variable.Type)
 		}
@@ -428,7 +456,10 @@ func (r *renderer) rule(clause engine.Clause) string {
 	if ancestry != "" {
 		tests = append(tests, "NOT ("+ancestry+" @> "+ancestryEntry(head)+")")
 	}
-	sql := "SELECT " + r.selectTerms(clause.Head.Name, head, witness, ancestry, bound, clause.Index)
+	sql := "SELECT 1"
+	if !gate {
+		sql = "SELECT " + r.selectTerms(clause.Head.Name, head, witness, ancestry, bound, clause.Index)
+	}
 	if position, native := r.nativePositions[engine.Of(clause.Head)]; native {
 		variable := clause.Head.Terms[position].(values.Variable)
 		for _, join := range clause.Joins {
@@ -448,11 +479,17 @@ func (r *renderer) rule(clause engine.Clause) string {
 	return sql + where(tests)
 }
 
-func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL) string {
+func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL, gate bool) string {
 	demand := ""
 	for _, i := range clause.DemandPositions(engine.Of(r.request.Query)) {
 		variable := clause.Head.Terms[i].(values.Variable)
 		if bound[variable.Name].tag != "" {
+			continue
+		}
+		if gate {
+			if i != r.request.Outer.Position {
+				bound[variable.Name] = r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))
+			}
 			continue
 		}
 		// The generated antijoin inlines deny under the current allow row.
@@ -554,6 +591,9 @@ func (r *renderer) query(root engine.Relation) string {
 		}
 		from += " AS root(" + strings.Join(names, ", ") + ")"
 	}
+	if r.output.Predicate {
+		return r.membershipPredicate(bound["value"], from, tests)
+	}
 	if r.request.Outer != nil {
 		tests = append(tests, r.outerName+".value IS NOT NULL", equal(bound["value"], r.outerTerm()))
 		return "SELECT 1 FROM " + from + " CROSS JOIN " + r.outerName + where(tests)
@@ -575,18 +615,10 @@ func (r *renderer) query(root engine.Relation) string {
 	case Proof:
 		return "SELECT root.witness::text AS proof_steps" + source + " LIMIT 1"
 	default:
-		prefix := "SELECT "
 		if len(selections) == 0 {
 			selections = []string{"1 AS unit"}
 		}
-		if r.request.Distinct || r.request.Limit > 0 {
-			prefix += "DISTINCT "
-		}
-		limit := ""
-		if r.request.Limit > 0 {
-			limit = fmt.Sprintf(" LIMIT %d", r.request.Limit)
-		}
-		return prefix + strings.Join(selections, ", ") + source + limit
+		return r.bindingsSQL(selections, source)
 	}
 }
 
@@ -868,7 +900,7 @@ func literal(value string) string {
 	return "E'" + escaped + "'::text"
 }
 
-// input references a shared definition or places its body at its sole use.
+// input references a CTE or inserts the definition at the call site.
 func (r *renderer) input(relation engine.Relation, alias string) string {
 	if body := r.inline[relation]; body != "" {
 		return body + " AS " + alias + "(" + strings.Join(r.relationColumns(relation), ", ") + ")"
@@ -877,7 +909,26 @@ func (r *renderer) input(relation engine.Relation, alias string) string {
 }
 
 func (r *renderer) membership() bool {
-	return r.layouts != nil && (r.request.Mode == Check || r.request.Outer != nil)
+	return r.request.Mode == Check || r.request.Outer != nil
+}
+
+func (request Request) distinctBindings() bool {
+	return request.Distinct || request.Projection != nil || request.Limit > 0
+}
+
+func selectPrefix(distinct bool) string {
+	if distinct {
+		return "SELECT DISTINCT "
+	}
+	return "SELECT "
+}
+
+func (r *renderer) bindingsSQL(selections []string, source string) string {
+	sql := selectPrefix(r.request.distinctBindings()) + strings.Join(selections, ", ") + source
+	if r.request.Limit > 0 {
+		sql += fmt.Sprintf(" LIMIT %d", r.request.Limit)
+	}
+	return sql
 }
 
 func queryDemands(request Request) []engine.Demand {
