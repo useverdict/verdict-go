@@ -50,8 +50,9 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 	key := shape(request)
 	if request.Mode != Proof {
 		action, hasAction := c.plan.BoundAction(request.Query)
+		hasAction = hasAction && !slices.Contains(request.Parameterized, 1)
 		for i, term := range request.Query.Terms {
-			if value, ground := term.(values.GroundTerm); ground && !(hasAction && i == 1) && c.plan.HasLiteral(value) {
+			if value, ground := term.(values.GroundTerm); ground && !slices.Contains(request.Parameterized, i) && !(hasAction && i == 1) && c.plan.HasLiteral(value) {
 				key += fmt.Sprintf("/literal:%d:%q", i, value.Text())
 			}
 		}
@@ -144,7 +145,10 @@ func shape(request Request) string {
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
 	}
-	for _, term := range request.Query.Terms {
+	for i, term := range request.Query.Terms {
+		if slices.Contains(request.Parameterized, i) {
+			key.WriteString("/parameter")
+		}
 		switch term := term.(type) {
 		case values.GroundTerm:
 			fmt.Fprintf(&key, "/g%q", term.Tag())

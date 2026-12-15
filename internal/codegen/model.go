@@ -1,0 +1,524 @@
+package codegen
+
+import (
+	"encoding/json"
+	"fmt"
+	"maps"
+	"slices"
+	"strconv"
+	"strings"
+
+	"useverdict.dev/go/verdict/aot"
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/pg"
+	"useverdict.dev/go/verdict/internal/values"
+)
+
+const outerColumn = `"verdict_aot_outer"."verdict_aot_input"`
+
+type parameter struct {
+	Name string
+	Tag  string
+}
+
+type contextOption struct {
+	Name  string
+	Terms []language.SignatureTerm
+}
+
+type call struct {
+	Index int
+	Args  []string
+}
+
+type variant struct {
+	Actor, Action string
+	Calls         map[string]call
+}
+
+type resource struct {
+	Name, Tag                   string
+	Actors, Actions, Operations []string
+	Variants                    []variant
+}
+
+type customQuery struct {
+	Name            string
+	Inputs, Outputs []parameter
+	Check           bool
+	Call            call
+}
+
+type model struct {
+	Config    goConfig
+	Bindings  []parameter
+	Context   map[string]contextOption
+	Resources []resource
+	Queries   []customQuery
+	Templates []aot.Template
+	Tables    []aot.Table
+	Sources   []language.Source
+}
+
+type builder struct {
+	*model
+	program  language.Program
+	plan     *engine.Plan
+	compiler *pg.Compiler
+	runtime  map[string]values.GroundTerm
+	interned map[string]int
+}
+
+func buildModel(cfg goConfig, source string) (*model, error) {
+	program, err := language.Parse(source)
+	if err != nil {
+		return nil, err
+	}
+	auth := program.Profile == "authorization" || (program.Profile == "" && len(cfg.Authorize) != 0)
+	if !auth && len(cfg.Authorize) != 0 {
+		return nil, fmt.Errorf("authorization resources require an authorization policy")
+	}
+	for i := range program.Sources {
+		if program.Sources[i].Schema == "" && !cfg.UseSearchPath {
+			program.Sources[i].Schema = "public"
+		}
+	}
+	plan, err := engine.Build(program, auth, 64)
+	if err != nil {
+		return nil, err
+	}
+	b := &builder{
+		model:   &model{Config: cfg, Sources: plan.Sources(), Context: make(map[string]contextOption)},
+		program: program, plan: plan,
+		compiler: pg.NewCompiler(plan, 0, 0, 65535, 32*1024*1024),
+		runtime:  make(map[string]values.GroundTerm), interned: make(map[string]int),
+	}
+	for name, tag := range program.RuntimeTypes {
+		b.runtime[name] = b.sample(tag)
+	}
+	for _, source := range b.Sources {
+		table := aot.Table{Schema: source.Schema, Table: source.Table, WhereSQL: pg.RenderWhere(source.Where, ""), WhereColumns: pg.WhereColumns(source.Where)}
+		for _, col := range source.Columns {
+			table.Columns = append(table.Columns, aot.Column{Column: col.Name, PhysicalType: language.PhysicalType(col.Physical)})
+		}
+		b.Tables = append(b.Tables, table)
+	}
+	for _, sig := range program.Context {
+		key := signatureKey(sig.Predicate, len(sig.Terms))
+		option := contextOption{Name: goName(sig.Predicate), Terms: sig.Terms}
+		if other, exists := b.Context[key]; exists && !slices.EqualFunc(other.Terms, option.Terms, func(a, c language.SignatureTerm) bool {
+			return a.Tag == c.Tag && a.Literal == nil && c.Literal == nil
+		}) {
+			return nil, fmt.Errorf("context predicate %s requires a single concrete type signature", sig.Predicate)
+		}
+		for _, term := range sig.Terms {
+			if term.Tag == "" || term.Tag == "any" || term.Tag == "primitive" || term.Literal != nil {
+				return nil, fmt.Errorf("context predicate %s requires concrete column types", sig.Predicate)
+			}
+		}
+		b.Context[key] = option
+	}
+
+	queryAtoms := make([]values.Atom, len(cfg.Queries))
+	shared := make(map[string]bool)
+	if len(cfg.Authorize) != 0 {
+		for name := range b.runtimeDependencies(values.Atom{Name: "authorize", Terms: make([]values.Term, 3)}) {
+			shared[name] = true
+		}
+	}
+	counts := make(map[string]int)
+	for i, entry := range cfg.Queries {
+		atom, err := language.ParseAtom(entry.Query)
+		if err != nil {
+			return nil, fmt.Errorf("query %s: %w", entry.Name, err)
+		}
+		for i, term := range atom.Terms {
+			if name, ok := term.(values.Runtime); ok {
+				if literal, defined := program.Constants[string(name)]; defined {
+					atom.Terms[i] = literal
+				} else if program.RuntimeTypes[string(name)] == "" {
+					return nil, fmt.Errorf("query %s references undeclared runtime variable $%s", entry.Name, name)
+				}
+			}
+		}
+		queryAtoms[i] = atom
+		for name := range b.runtimeDependencies(atom) {
+			counts[name]++
+			shared[name] = shared[name] || counts[name] > 1
+		}
+	}
+	for _, name := range sortedKeys(shared) {
+		if shared[name] {
+			b.Bindings = append(b.Bindings, parameter{goName(name), program.RuntimeTypes[name]})
+		}
+	}
+	for _, name := range sortedKeys(cfg.Authorize) {
+		resource, err := b.resource(name, cfg.Authorize[name])
+		if err != nil {
+			return nil, err
+		}
+		b.Resources = append(b.Resources, resource)
+	}
+	names := []string{"WithTx", "VerifyTables", "Bind"}
+	for _, resource := range b.Resources {
+		names = append(names, resource.Name)
+	}
+	for i, entry := range cfg.Queries {
+		query, err := b.query(entry, queryAtoms[i], shared)
+		if err != nil {
+			return nil, fmt.Errorf("query %s: %w", entry.Name, err)
+		}
+		b.Queries = append(b.Queries, query)
+		names = append(names, query.Name)
+	}
+	if err := unique(names, "client method"); err != nil {
+		return nil, err
+	}
+	if err := b.validateNames(); err != nil {
+		return nil, err
+	}
+	return b.model, nil
+}
+
+func (b *builder) runtimeDependencies(atom values.Atom) map[string]bool {
+	names := make(map[string]bool)
+	record := func(terms ...values.Term) {
+		for _, term := range terms {
+			if name, ok := term.(values.Runtime); ok {
+				names[string(name)] = true
+			}
+		}
+	}
+	record(atom.Terms...)
+	for _, def := range b.plan.Reachable(engine.Of(atom)) {
+		for _, rule := range def.Rules {
+			record(rule.Head.Terms...)
+			for _, goal := range rule.Body {
+				record(goal.Atom.Terms...)
+				record(goal.Left, goal.Right)
+			}
+		}
+	}
+	return names
+}
+
+func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
+	r := resource{Name: goName(name), Tag: "identity:" + name, Operations: cfg.Operations, Actions: cfg.Actions.Explicit}
+	finite, actors := map[string]bool{}, map[string]bool{}
+	open := false
+	for _, predicate := range []string{"allow", "deny"} {
+		id := engine.Relation{Name: predicate, Arity: 3}
+		for _, def := range b.plan.Reachable(id) {
+			if def.Relation != id {
+				continue
+			}
+			record := func(resourceTags, actorTags []string, domain actionSet) {
+				if len(resourceTags) != 0 && !slices.Contains(resourceTags, r.Tag) && !slices.Contains(resourceTags, "any") {
+					return
+				}
+				if predicate == "allow" || !cfg.Actions.All {
+					maps.Copy(finite, domain.Literals)
+					open = open || domain.Open
+				}
+				if cfg.Actions.All || domain.Open || slices.ContainsFunc(r.Actions, func(a string) bool { return domain.Literals[a] }) {
+					for _, tag := range actorTags {
+						if strings.HasPrefix(tag, "identity:") {
+							actors[tag] = true
+						}
+					}
+				}
+			}
+			for _, clause := range def.Clauses {
+				domain := b.actionDomain(clause.Head.Terms[1], def.Rules, clause.Index, make(map[actionPosition]bool))
+				record(b.plan.ClauseTags(clause, 2), b.plan.ClauseTags(clause, 0), domain)
+			}
+			for _, fact := range def.Facts {
+				record([]string{fact.Terms[2].Tag()}, []string{fact.Terms[0].Tag()}, literalAction(fact.Terms[1]))
+			}
+			for _, source := range def.Sources {
+				record([]string{source.Columns[2].Tag}, []string{source.Columns[0].Tag}, mappedAction(source.Columns[1].Literal))
+			}
+			for _, context := range def.Context {
+				record([]string{context.Terms[2].Tag}, []string{context.Terms[0].Tag}, mappedAction(context.Terms[1].Literal))
+			}
+		}
+	}
+	if cfg.Actions.All {
+		r.Actions = sortedKeys(finite)
+		if open || len(r.Actions) == 0 {
+			return r, fmt.Errorf("cannot discover a finite set of allowed actions for %s; list actions explicitly", name)
+		}
+	}
+	if len(actors) == 0 {
+		return r, fmt.Errorf("unknown authorization resource %s or no actor type for the selected actions", name)
+	}
+	r.Actors = sortedKeys(actors)
+	var identifiers []string
+	for _, action := range r.Actions {
+		if !finite[action] && !open {
+			return r, fmt.Errorf("unknown action %s.%s", name, action)
+		}
+		identifiers = append(identifiers, goName(action))
+	}
+	if err := unique(identifiers, name+" action name"); err != nil {
+		return r, err
+	}
+	for _, actor := range r.Actors {
+		for _, action := range r.Actions {
+			v := variant{Actor: actor, Action: action, Calls: make(map[string]call)}
+			for _, op := range r.Operations {
+				if op == "enforce" {
+					op = "can"
+				}
+				if _, exists := v.Calls[op]; exists {
+					continue
+				}
+				c, err := b.resourceCall(r, v, op)
+				if err != nil {
+					return r, fmt.Errorf("%s %s %s: %w", name, action, op, err)
+				}
+				v.Calls[op] = c
+			}
+			r.Variants = append(r.Variants, v)
+		}
+	}
+	return r, nil
+}
+
+func (b *builder) resourceCall(r resource, v variant, op string) (call, error) {
+	tag := r.Tag
+	physical := b.physical(tag)
+	inputs := map[int]string{0: "actorID", 1: "string(action)"}
+	req := pg.Request{
+		Query: values.Atom{Name: "authorize", Terms: []values.Term{
+			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
+		}},
+		Mode: pg.Bindings, Distinct: true, Runtime: b.runtime, Parameterized: []int{0},
+	}
+	column := pg.TypedColumn{Position: 2, Tag: tag, Physical: physical}
+	switch op {
+	case "can":
+		req.Mode = pg.Check
+		req.Query.Terms[2] = b.sample(tag)
+		req.Parameterized = append(req.Parameterized, 2)
+		inputs[2] = "resourceID"
+	case "filter":
+		req.Query.Terms[2] = values.Variable{Name: "candidate", Type: entity(tag)}
+		req.Candidates = []values.GroundTerm{b.sample(tag)}
+	case "sql.exists":
+		req.Fragment = true
+		req.Distinct = false
+		req.Outer = &pg.OuterColumn{Reference: outerColumn, TypedColumn: column}
+	case "sql.enumerate":
+		req.Fragment = true
+		req.Projection = &column
+	}
+	stmt, err := b.compiler.Prepare(req)
+	if err != nil {
+		return call{}, err
+	}
+	switch op {
+	case "sql.exists":
+		if stmt.StaticFalse {
+			stmt.SQL = "FALSE"
+		} else if !stmt.Predicate {
+			stmt.SQL = "EXISTS (" + stmt.SQL + ")"
+		}
+	case "sql.enumerate":
+		if stmt.StaticFalse {
+			stmt.SQL = "SELECT NULL::" + physical + ` AS "value" WHERE FALSE`
+		} else {
+			stmt.SQL = pg.Projection(stmt, physical, `"value"`)
+		}
+	}
+	return b.intern(stmt, op, inputs, nil)
+}
+
+func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]bool) (customQuery, error) {
+	q := customQuery{Name: cfg.Name, Check: cfg.Mode == "check"}
+	id := engine.Of(atom)
+	if !slices.ContainsFunc(b.plan.Reachable(id), func(d *engine.Definition) bool { return d.Relation == id }) {
+		return q, fmt.Errorf("unknown predicate %s/%d", id.Name, id.Arity)
+	}
+	variableTypes := make(map[string]string)
+	var order []string
+	for i, term := range atom.Terms {
+		if v, ok := term.(values.Variable); ok {
+			typ := v.Type
+			if typ == "" {
+				typ = b.plan.InferQualifier(id, i)
+			}
+			if typ == "" || typ == "any" || typ == "primitive" {
+				return q, fmt.Errorf("variable %s requires a concrete type qualifier", v.Name)
+			}
+			tag := language.Tag(typ)
+			if prior := variableTypes[v.Name]; prior != "" {
+				if prior != tag {
+					return q, fmt.Errorf("incompatible types for variable %s", v.Name)
+				}
+			} else {
+				variableTypes[v.Name] = tag
+				order = append(order, v.Name)
+			}
+		}
+	}
+	inputs := cfg.Inputs
+	if q.Check && inputs == nil {
+		inputs = order
+	}
+	for _, name := range inputs {
+		if variableTypes[name] == "" {
+			return q, fmt.Errorf("unknown input %q", name)
+		}
+		q.Inputs = append(q.Inputs, parameter{goName(name), variableTypes[name]})
+	}
+	runtimeInputs := make(map[string]string)
+	for _, name := range sortedKeys(b.runtimeDependencies(atom)) {
+		if !shared[name] {
+			field := "Runtime" + goName(name)
+			runtimeInputs[name] = "value" + field
+			q.Inputs = append(q.Inputs, parameter{field, b.program.RuntimeTypes[name]})
+		}
+	}
+	if err := unique(parameterNames(q.Inputs), "query input"); err != nil {
+		return q, err
+	}
+	req := pg.Request{Query: atom, Mode: pg.Bindings, Distinct: true, Runtime: b.runtime}
+	if q.Check {
+		req.Mode = pg.Check
+	}
+	positions := make(map[int]string)
+	for i, term := range atom.Terms {
+		if v, ok := term.(values.Variable); ok {
+			if slices.Contains(inputs, v.Name) {
+				req.Query.Terms[i] = b.sample(variableTypes[v.Name])
+				req.Parameterized = append(req.Parameterized, i)
+				positions[i] = "value" + goName(v.Name)
+			} else if q.Check {
+				return q, fmt.Errorf("check requires input %q", v.Name)
+			}
+		}
+	}
+	stmt, err := b.compiler.Prepare(req)
+	if err != nil {
+		return q, err
+	}
+	for _, name := range stmt.Bindings {
+		q.Outputs = append(q.Outputs, parameter{goName(name), variableTypes[name]})
+	}
+	if !q.Check && len(q.Outputs) == 0 {
+		return q, fmt.Errorf("query requires an output variable")
+	}
+	if err := unique(parameterNames(q.Outputs), "query output field"); err != nil {
+		return q, err
+	}
+	q.Call, err = b.intern(stmt, cfg.Mode, positions, runtimeInputs)
+	return q, err
+}
+
+func parameterNames(params []parameter) []string {
+	names := make([]string, len(params))
+	for i, p := range params {
+		names[i] = p.Name
+	}
+	return names
+}
+
+func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]string, runtimeInputs map[string]string) (call, error) {
+	origins := slices.Clone(stmt.Origins)
+	args := make([]string, len(origins))
+	for i, origin := range origins {
+		kind, key, _ := strings.Cut(origin, ":")
+		switch kind {
+		case "query":
+			position, _ := strconv.Atoi(key)
+			if args[i] = queryArgs[position]; args[i] != "" {
+				continue
+			}
+		case "runtime":
+			args[i] = runtimeInputs[key]
+			if args[i] == "" {
+				args[i] = "value" + goName(key)
+			}
+			continue
+		case "candidate-array":
+			if key != "value" {
+				return call{}, fmt.Errorf("unsupported candidate parameter %s", origin)
+			}
+			args[i] = "aot.EncodeArray(candidates)"
+			continue
+		case "context-array":
+			name, rest, _ := strings.Cut(key, ":")
+			arity, rest, _ := strings.Cut(rest, ":")
+			position, _, _ := strings.Cut(rest, ":")
+			option := b.Context[name+"/"+arity]
+			if option.Name == "" {
+				return call{}, fmt.Errorf("unrecognized context parameter %s", origin)
+			}
+			args[i] = "aot.EncodeArray(call." + option.Name + "[" + position + "])"
+			continue
+		}
+		value, ok := stmt.Parameters[i].(string)
+		if !ok {
+			return call{}, fmt.Errorf("unsupported compiled parameter %s", origin)
+		}
+		args[i] = strconv.Quote(value)
+		origins[i] = "literal:" + value
+	}
+	// JSON preserves the boundaries between SQL, origins, and result modes.
+	key, _ := json.Marshal([]any{stmt.SQL, origins, mode})
+	index, ok := b.interned[string(key)]
+	if !ok {
+		index = len(b.Templates)
+		b.interned[string(key)] = index
+		b.Templates = append(b.Templates, aot.Template{SQL: stmt.SQL, ParameterOrigins: origins, ComparisonValidation: stmt.ComparisonValidation})
+	}
+	return call{index, args}, nil
+}
+
+func (m *model) physical(tag string) string {
+	switch tag {
+	case "integer":
+		return "bigint"
+	case "boolean":
+		return "boolean"
+	}
+	hasUUID := false
+	for _, source := range m.Sources {
+		for _, column := range source.Columns {
+			if column.Tag != tag {
+				continue
+			}
+			if column.Physical != "uuid" {
+				return "text"
+			}
+			hasUUID = true
+		}
+	}
+	if hasUUID {
+		return "uuid"
+	}
+	return "text"
+}
+
+func (m *model) sample(tag string) values.GroundTerm {
+	switch tag {
+	case "integer":
+		return values.Int(0)
+	case "boolean":
+		return values.Bool(false)
+	case "string":
+		return values.String("verdict-gen")
+	default:
+		id := "verdict-gen"
+		if m.physical(tag) == "uuid" {
+			id = "00000000-0000-0000-0000-000000000001"
+		}
+		return values.Identity(entity(tag), id)
+	}
+}
+
+func entity(tag string) string { return strings.TrimPrefix(tag, "identity:") }
+
+func signatureKey(name string, arity int) string { return fmt.Sprintf("%s/%d", name, arity) }

@@ -1,0 +1,187 @@
+package codegen
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+)
+
+func emitResource(p *printer, m *model, r resource) {
+	name, typ := r.Name, m.goType(r.Tag, "")
+	p.line("type %sAction string", name)
+	p.line("const (")
+	for _, action := range r.Actions {
+		p.line("%s%s %sAction = %q", name, goName(action), name, action)
+	}
+	p.line(")")
+	if len(r.Actors) > 1 {
+		p.line("type %sActor = actorRef", name)
+	}
+	p.line("type %sClient interface {", name)
+	for _, op := range r.Operations {
+		p.line("%s", m.signature(r, op, ""))
+	}
+	p.line("}")
+	if slices.Contains(r.Operations, "filter") {
+		p.line("type %sFilterer interface { %s }", name, m.signature(r, "filter", ""))
+		p.line(`func Filter%ss[T any](ctx context.Context, c %sFilterer, actor %s, action %sAction, items []T, idFn func(T) %s, opts ...CallOption) ([]T, error) {
+			ids := make([]%s, len(items))
+			for i, item := range items { ids[i] = idFn(item) }
+			filtered, err := c.FilterIDs(ctx, actor, action, ids, opts...)
+			if err != nil { return nil, err }
+			allowed := make(map[%s]bool, len(filtered))
+			for _, id := range filtered { allowed[id] = true }
+			result := make([]T, 0, len(filtered))
+			for i, item := range items { if allowed[ids[i]] { result = append(result, item) } }
+			return result, nil
+		}`, name, name, m.actorType(r, ""), name, typ, typ, typ)
+	}
+	p.line("type client%s struct { c client }", name)
+	p.line("func (c client) %s() %sClient { return client%s{c: c} }", name, name, name)
+	if slices.Contains(r.Operations, "enumerate") || slices.Contains(r.Operations, "filter") {
+		emitDecoder(p, m, "decode"+name+"Resource", typ, []parameter{{Tag: r.Tag}})
+	}
+	selected := make(map[string]bool)
+	for _, op := range r.Operations {
+		if op == "enforce" {
+			op = "can"
+		}
+		if !selected[op] {
+			emitOperation(p, m, r, op)
+			selected[op] = true
+		}
+	}
+	if slices.Contains(r.Operations, "can") {
+		p.line(`func (r client%s) %s {
+			return r.check(ctx, actor, action, id, collectOptions(opts))
+		}`, name, m.signature(r, "can", ""))
+	}
+	if slices.Contains(r.Operations, "enforce") {
+		p.line(`func (r client%s) %s {
+			call := collectOptions(opts)
+			allowed, err := r.check(ctx, actor, action, id, call)
+			if allowed || err != nil { return err }
+			if call.denial != nil { return call.denial }
+			if r.c.denial != nil { return r.c.denial }`, name, m.signature(r, "enforce", ""))
+		if len(r.Actors) == 1 {
+			p.line("kind := %q; actorID, _ := encode%s(actor)", entity(r.Actors[0]), codec(r.Actors[0]))
+		} else {
+			p.line("kind, actorID, _ := actor.Identity()")
+		}
+		p.line(`resourceID, _ := encode%s(id)
+			return aot.Denied(kind, actorID, string(action), %q, resourceID)
+		}`, codec(r.Tag), entity(r.Tag))
+	}
+}
+
+func emitOperation(p *printer, m *model, r resource, op string) {
+	sig := m.signature(r, op, "")
+	if op == "can" {
+		sig = strings.Replace(sig, "Can(", "check(", 1)
+		sig = strings.Replace(sig, "opts ...CallOption", "call callOptions", 1)
+	}
+	zero := methods[op].Zero
+	if strings.HasPrefix(op, "sql.") {
+		zero = fmt.Sprintf(zero, "")
+	}
+	p.line("func (r client%s) %s {", r.Name, sig)
+	if op == "filter" {
+		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
+	}
+	if op != "can" {
+		p.line("call := collectOptions(opts)")
+	}
+	p.line("if call.err != nil { return %scall.err }", zero)
+	if len(r.Actors) > 1 {
+		p.line("kind, actorID, err := actor.Identity()")
+	} else {
+		p.line("kind := %q; actorID, err := encode%s(actor)", entity(r.Actors[0]), codec(r.Actors[0]))
+	}
+	p.line("if err != nil { return %serr }; _ = actorID", zero)
+	for _, field := range m.Bindings {
+		emitBinding(p, field, zero, "r.c.bindings."+field.Name)
+	}
+	if op == "can" {
+		p.line(`resourceID, err := encode%s(id)
+			if err != nil { return false, err }; _ = resourceID`, codec(r.Tag))
+	}
+	if op == "filter" {
+		p.line(`for _, id := range ids {
+			if _, err := encode%s(id); err != nil { return nil, err }
+		}`, codec(r.Tag))
+	}
+	p.line("switch {")
+	for _, v := range r.Variants {
+		c, ok := v.Calls[op]
+		if !ok {
+			continue
+		}
+		template, args := callArgs(c)
+		p.line("case kind == %q && action == %s%s:", entity(v.Actor), r.Name, goName(v.Action))
+		switch op {
+		case "can":
+			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)
+		case "enumerate":
+			p.line(`result, truncated, err := aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
+				if err == nil && truncated && call.throw {
+					return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
+				}
+				return result, truncated && call.truncate, err`, template, args, r.Name)
+		case "filter":
+			p.line(`return aot.Filter(ctx, r.c.db, ids, call.chunkSize, func(ctx context.Context, db aot.Adapter, chunk []%s) ([]%s, error) {
+				candidates := make([]string, len(chunk))
+				for i, id := range chunk {
+					value, err := encode%s(id)
+					if err != nil { return nil, err }
+					candidates[i] = value
+				}
+				result, _, err := aot.Read(ctx, db, %s, %s, 0, decode%sResource)
+				return result, err
+			})`, m.goType(r.Tag, ""), m.goType(r.Tag, ""), codec(r.Tag), template, args, r.Name)
+		case "sql.exists":
+			p.line("return aot.Fragment(%s, %s, startParam, %q, %q, col)", template, args, m.physical(r.Tag), outerColumn)
+		case "sql.enumerate":
+			p.line(`fragment, err := aot.Fragment(%s, %s, startParam, %q, "", "")
+				if err == nil { fragment.Column = "value" }
+				return fragment, err`, template, args, m.physical(r.Tag))
+		}
+	}
+	p.line("}")
+	p.line(`return %sfmt.Errorf("unsupported actor/action combination for %%q", action)`, zero)
+	p.line("}")
+}
+
+func emitQuery(p *printer, m *model, q customQuery) {
+	zero := "false, "
+	if !q.Check {
+		zero = "nil, "
+		typ := strings.TrimPrefix(m.queryResult(q, ""), "[]")
+		if len(q.Outputs) > 1 {
+			p.line("type %s struct {", typ)
+			for _, out := range q.Outputs {
+				p.line("%s %s", out.Name, m.goType(out.Tag, ""))
+			}
+			p.line("}")
+		}
+		emitDecoder(p, m, "decode"+q.Name+"Row", typ, q.Outputs)
+	}
+	p.line("func (c client) %s {", m.querySignature(q, ""))
+	p.line("call := collectOptions(opts); if call.err != nil { return %scall.err }", zero)
+	for _, input := range q.Inputs {
+		emitBinding(p, input, zero, "input"+input.Name)
+	}
+	for _, field := range m.Bindings {
+		if slices.Contains(q.Call.Args, "value"+field.Name) {
+			emitBinding(p, field, zero, "c.bindings."+field.Name)
+		}
+	}
+	template, args := callArgs(q.Call)
+	if q.Check {
+		p.line("return aot.Check(ctx, c.db, %s, %s)", template, args)
+	} else {
+		p.line(`rows, truncated, err := aot.Read(ctx, c.db, %s, %s, call.limit, decode%sRow)
+			if err == nil && truncated && call.throw { return nil, &QueryLimitExceededError{Limit: call.limit} }
+			return rows, err`, template, args, q.Name)
+	}
+	p.line("}")
+}
