@@ -33,20 +33,21 @@ type Request struct {
 	// MaxStorageVariants enables splitting non-recursive intermediate layouts.
 	MaxStorageVariants int
 	// PolicyLiterals identifies fixed arguments from a generated query definition.
-	PolicyLiterals []int
-	Query          values.Atom
-	Context        []values.Fact
-	Runtime        map[string]values.GroundTerm
-	Mode           Mode
-	Distinct       bool
-	Limit          int
-	Candidates     []values.GroundTerm
-	Start          int
-	Fragment       bool
-	Outer          *OuterColumn
-	Correlated     bool
-	Traversal      string
-	Projection     *TypedColumn
+	PolicyLiterals   []int
+	Query            values.Atom
+	Context          []values.Fact
+	Runtime          map[string]values.GroundTerm
+	Mode             Mode
+	Distinct         bool
+	Limit            int
+	Candidates       []values.GroundTerm
+	Start            int
+	Fragment         bool
+	Outer            *OuterColumn
+	Correlated       bool
+	Traversal        string
+	Projection       *TypedColumn
+	NativeArrayBinds bool
 }
 
 // Statement contains SQL, positional parameters, and their sources.
@@ -709,14 +710,20 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 
 func (r *renderer) candidateRelation() string {
 	r.output.UUIDCandidates = r.candidateType == "uuid"
-	value := r.arrayParameter(candidateColumn(r.request.Candidates, false, r.output.UUIDCandidates), "candidate-array:value", "text")
+	physical := "text"
+	if r.request.NativeArrayBinds && r.candidateType != "" {
+		physical = r.candidateType
+	}
+	value := r.arrayParameter(candidateColumn(r.request.Candidates, false, r.output.UUIDCandidates), "candidate-array:value", physical)
 	tag := candidateTag(r.request.Candidates)
+	if r.candidateType != "" && r.candidateType != physical {
+		value += "::" + r.candidateType + "[]"
+	}
 	if r.candidateType == "uuid" {
-		return r.candidateName + "(tag, native) AS (SELECT " + literal(tag) + ", id FROM unnest(" + value + "::uuid[]) AS candidate(id))"
+		return r.candidateName + "(tag, native) AS (SELECT " + literal(tag) + ", id FROM unnest(" + value + ") AS candidate(id))"
 	}
 	if r.candidateType != "" {
-		// Keep the driver bind compatible with text arrays in both adapters.
-		return r.candidateName + "(tag, value, native) AS (SELECT " + literal(tag) + ", id::text, id FROM unnest(" + value + "::" + r.candidateType + "[]) AS candidate(id))"
+		return r.candidateName + "(tag, value, native) AS (SELECT " + literal(tag) + ", id::text, id FROM unnest(" + value + ") AS candidate(id))"
 	}
 	if tag != "" {
 		return r.candidateName + "(tag, value) AS (SELECT " + literal(tag) + ", value FROM unnest(" + value + ") AS candidate(value))"

@@ -615,6 +615,82 @@ func TestTraversalDirection(t *testing.T) {
 	}
 }
 
+func TestSQLCompilerSymbolicParameters(t *testing.T) {
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, Program: `
+		@database("postgres")
+		declare $org: Organization;
+		@table("grants", actor: "uuid", document: "uuid", org: "uuid")
+		declare grant(User, Document, Organization);
+		allow(user, "read", document) if grant(user, document, $org);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	param := func(typ, token string) verdict.SQLParameter {
+		t.Helper()
+		bind, err := verdict.Param(typ, token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return bind
+	}
+	actor := param("User", "sqlc.arg(actor_id)")
+	runtime := map[string]string{"org": "sqlc.narg(org_id)"}
+	opts := verdict.SQLOptions{RuntimeParameters: runtime, Correlated: true}
+	for _, alias := range []string{"m", "g0", "root", "allowed_row"} {
+		col, err := verdict.Column(alias+".id", "Document")
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := compiler.SQL().Exists(actor, "read", col, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, expected := range []string{`"` + alias + `"."id"`, "sqlc.arg(actor_id)::uuid", "sqlc.narg(org_id)::uuid"} {
+			if !strings.Contains(got.SQL, expected) {
+				t.Errorf("%s missing %s: %s", alias, expected, got.SQL)
+			}
+		}
+		if strings.Contains(got.SQL, "verdict_outer") || strings.Contains(got.SQL, " ~ ") {
+			t.Errorf("expected native direct correlation: %s", got.SQL)
+		}
+		if len(got.Parameters) != 2 || got.Parameters[0] != nil || got.Parameters[1] != nil ||
+			len(got.ParameterPlaceholders) != 2 || got.NextParameter != 1 {
+			t.Errorf("symbolic bind metadata: %+v", got)
+		}
+	}
+	list, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Document"), opts)
+	if err != nil || !strings.Contains(list.SQL, "sqlc.arg(actor_id)::uuid") {
+		t.Fatalf("Enumerate: %+v, %v", list, err)
+	}
+	filter, err := compiler.SQL().Filter(actor, "read", param("Document", "sqlc.arg(ids)"), opts)
+	if err != nil || !strings.Contains(filter.SQL, "sqlc.arg(ids)::uuid[]") {
+		t.Fatalf("Filter: %+v, %v", filter, err)
+	}
+
+	q := verdict.Query{Name: "authorize", Terms: []verdict.Term{actor, param("string", ":action"), param("Document", "$8")}}
+	stmt, err := compiler.Compile(q, verdict.CompileCheck, verdict.WithSQLRuntimeParameters(map[string]string{"org": "@org"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, bind := range []string{"sqlc.arg(actor_id)::uuid", ":action::text", "$8::uuid", "@org::uuid"} {
+		if !strings.Contains(stmt.SQL, bind) {
+			t.Errorf("missing bind %s: %s", bind, stmt.SQL)
+		}
+	}
+	if strings.Contains(stmt.SQL, "00000000-0000") {
+		t.Fatal(stmt.SQL)
+	}
+}
+
+func TestSQLParameterRejectsNonPlaceholderTokens(t *testing.T) {
+	for _, token := range []string{"", "$0", "$65536", "actor", "@actor.id", "sqlc.arg(actor, org)", "sqlc.arg(actor) ", "sqlc.arg('actor')", "sqlc.narg(actor)::uuid"} {
+		if _, err := verdict.Param("User", token); err == nil {
+			t.Errorf("accepted %q", token)
+		}
+	}
+}
+
 func TestDirectCorrelatedOuterColumn(t *testing.T) {
 	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, Program: `
 		@database("postgres")

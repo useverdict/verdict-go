@@ -195,6 +195,38 @@ In a custom query, leave an entity variable unqualified to infer its supported t
 
 Text equality assumes deterministic PostgreSQL collations, as checked by `VerifyTables`. If you manage schema verification separately and use nondeterministic collations, set `go.defensive_collation: true` to require byte equality. Set `DefensiveCollation: true` on `SQLCompilerConfig` or the client `Config` for the same behavior when compiling SQL at runtime.
 
+### Generate SQL for sqlc
+
+Use a top-level `sql` target to emit SQL files without generating a Go SDK. A single configuration can also include a `go` target.
+
+```yaml
+version: 1
+policy: policy.vd
+sql:
+  out: fragments
+  placeholder_style: sqlc
+  outer_column: d.id
+  authorize:
+    Document:
+      actions: [read]
+      operations: [sql.exists, sql.exists_correlated, sql.enumerate, filter, can]
+  parameters:
+    query:0: sqlc.arg(actor_id)
+    runtime:organization: sqlc.arg(organization_id)
+  templates:
+    - src: queries/*.sql.tmpl
+```
+
+Add a block comment such as `/* verdict: document_read_exists_correlated */` where a template needs the named fragment. The generator wraps the expansion in parentheses and writes `list.sql.tmpl` to `list.gen.sql` beside the source. Use `out` on a template entry to put its output in a different directory or to name a single `.gen.sql` file. Point sqlc at the generated query directory. The `.sql.tmpl` sources stay outside sqlc's SQL inputs.
+
+The SQL target uses `sql_variants: specialized` and `max_variants: 64` by default. Shared variants use a bound action and, for polymorphic inputs, a separate logical tag such as `identity:User`. Change `placeholder_style` to `postgres` for positional binds. The optional `parameters` map overrides generated placeholders by origin, including `query:0` for an authorization actor, `runtime:<name>` for a policy binding, and `candidate-array:value` for filter IDs. The generated fragment header lists its bind origins. Set `emit_fragments: false` to write only expanded templates. Run `verdict-gen --check` to check both kinds of SQL for drift.
+
+### Compile SQL with caller-supplied parameters
+
+Pass `Param("User", "sqlc.arg(actor_id)")` to `SQLCompiler.SQL().Exists`, `Enumerate`, or `Filter`, or as a term in `SQLCompiler.Compile`. `Filter` takes a typed candidate parameter for the array of resource IDs. Omit the token to allocate a positional bind. Supply runtime placeholders with `SQLOptions.RuntimeParameters` for fragments or `WithSQLRuntimeParameters` for `Compile`.
+
+Each symbolic result lists the token and origin for each parameter slot. A symbolic slot has a nil value until the caller binds it. Use a qualified column with `Correlated: true` when composing SQL for static analysis. Symbolic fragments use that column directly, and concrete fragments can select the same behavior with `DirectOuterColumn: true`.
+
 ## Authoring and testing policies locally
 
 The [Verdict CLI](https://github.com/useverdict/verdict/tree/main/packages/cli#readme) provides policy validation, formatting, an editor language server, and a test runner for inline `test` blocks. It is optional and used only during authoring or CI:

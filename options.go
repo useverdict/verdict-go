@@ -12,6 +12,7 @@ const (
 type options struct {
 	context      []Fact
 	runtime      map[string]GroundTerm
+	sqlRuntime   map[string]string
 	adapters     []Adapter
 	limit        int
 	overflow     Overflow

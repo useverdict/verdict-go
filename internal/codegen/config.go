@@ -13,9 +13,10 @@ import (
 )
 
 type config struct {
-	Version int      `yaml:"version"`
-	Policy  string   `yaml:"policy"`
-	Go      goConfig `yaml:"go"`
+	Version int        `yaml:"version"`
+	Policy  string     `yaml:"policy"`
+	Go      *goConfig  `yaml:"go"`
+	SQL     *sqlConfig `yaml:"sql"`
 }
 
 const defaultMaxVariants = 64
@@ -34,6 +35,7 @@ type goConfig struct {
 	TestPackage        string                    `yaml:"test_package"`
 	Authorize          map[string]resourceConfig `yaml:"authorize"`
 	Queries            []queryConfig             `yaml:"queries"`
+	sqlOuter           string
 }
 
 type resourceConfig struct {
@@ -81,10 +83,21 @@ func readConfig(source []byte) (config, error) {
 	if err := validateYAML(&tree); err != nil {
 		return config{}, err
 	}
-	c := config{Go: goConfig{
-		Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5",
-		UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
-	}}
+	var c config
+	if len(tree.Content) != 0 && tree.Content[0].Kind == yaml.MappingNode {
+		fields := tree.Content[0].Content
+		for i := 0; i < len(fields); i += 2 {
+			switch fields[i].Value {
+			case "go":
+				c.Go = &goConfig{
+					Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5",
+					UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
+				}
+			case "sql":
+				c.SQL = &sqlConfig{Out: "sql", PlaceholderStyle: "postgres", EmitFragments: true, SQLVariants: "specialized", MaxVariants: defaultMaxVariants}
+			}
+		}
+	}
 	decoder := yaml.NewDecoder(bytes.NewReader(source))
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&c); err != nil {
@@ -94,7 +107,7 @@ func readConfig(source []byte) (config, error) {
 	if err := decoder.Decode(&extra); err != io.EOF {
 		return config{}, fmt.Errorf("expected exactly one YAML document")
 	}
-	if c.Go.TestPackage == "" {
+	if c.Go != nil && c.Go.TestPackage == "" {
 		c.Go.TestPackage = "fake" + c.Go.Package
 	}
 	return c, c.validate()
@@ -113,15 +126,23 @@ func validateYAML(node *yaml.Node) error {
 }
 
 func (c config) validate() error {
-	g := c.Go
-	if g.SQLVariants != "specialized" && g.SQLVariants != "shared" {
-		return fmt.Errorf("go.sql_variants must be specialized or shared, got %q", g.SQLVariants)
-	}
-	if g.MaxVariants < 1 {
-		return fmt.Errorf("go.max_variants must be a positive integer")
-	}
 	if c.Version != 1 || strings.TrimSpace(c.Policy) == "" {
 		return fmt.Errorf("config requires version: 1 and a policy path")
+	}
+	if c.Go == nil && c.SQL == nil {
+		return fmt.Errorf("config requires a go or sql target")
+	}
+	if c.SQL != nil {
+		if err := c.SQL.validate(); err != nil {
+			return err
+		}
+	}
+	if c.Go == nil {
+		return nil
+	}
+	g := c.Go
+	if err := validateVariants("go", g.SQLVariants, g.MaxVariants); err != nil {
+		return err
 	}
 	if !identifier.MatchString(g.Package) || token.IsKeyword(g.Package) ||
 		!identifier.MatchString(g.TestPackage) || token.IsKeyword(g.TestPackage) ||
@@ -133,11 +154,25 @@ func (c config) validate() error {
 		!slices.Contains([]string{"raw", "newtype"}, g.IDTypes) {
 		return fmt.Errorf("invalid Go driver, uuid_type, or id_types")
 	}
-	if len(g.Authorize)+len(g.Queries) == 0 {
+	return validateEntries(g.Authorize, g.Queries, false)
+}
+
+func validateVariants(target, mode string, limit int) error {
+	if mode != "specialized" && mode != "shared" {
+		return fmt.Errorf("%s.sql_variants must be specialized or shared, got %q", target, mode)
+	}
+	if limit < 1 {
+		return fmt.Errorf("%s.max_variants must be a positive integer", target)
+	}
+	return nil
+}
+
+func validateEntries(authorize map[string]resourceConfig, queries []queryConfig, standalone bool) error {
+	if len(authorize)+len(queries) == 0 {
 		return fmt.Errorf("declare at least one authorization resource or query")
 	}
-	for _, name := range sortedKeys(g.Authorize) {
-		entry := g.Authorize[name]
+	for _, name := range sortedKeys(authorize) {
+		entry := authorize[name]
 		if !identifier.MatchString(name) || (!entry.Actions.All && len(entry.Actions.Explicit) == 0) || len(entry.Operations) == 0 {
 			return fmt.Errorf("resource %q requires actions and operations", name)
 		}
@@ -148,13 +183,13 @@ func (c config) validate() error {
 			return err
 		}
 		for _, op := range entry.Operations {
-			if _, exists := methods[op]; !exists {
+			if _, exists := methods[op]; !exists && !(standalone && op == "sql.exists_correlated") {
 				return fmt.Errorf("unknown operation %q for %s", op, name)
 			}
 		}
 	}
-	for _, q := range g.Queries {
-		if !identifier.MatchString(q.Name) || !token.IsExported(q.Name) || q.Query == "" ||
+	for _, q := range queries {
+		if !identifier.MatchString(q.Name) || !standalone && !token.IsExported(q.Name) || q.Query == "" ||
 			(q.Mode != "check" && q.Mode != "query") {
 			return fmt.Errorf("invalid query entry %q", q.Name)
 		}

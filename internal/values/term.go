@@ -126,6 +126,33 @@ type Runtime string
 
 func (Runtime) term() {}
 
+// Parameter identifies a typed bind supplied by an SQL consumer.
+type Parameter struct {
+	qualifier string
+	token     string
+}
+
+func (Parameter) term() {}
+
+func NewParameter(qualifier, token string) Parameter { return Parameter{qualifier, token} }
+func (p Parameter) Qualifier() string                { return p.qualifier }
+func (p Parameter) Placeholder() string              { return p.token }
+
+// Sample supplies the storage planner with a representative of a logical type.
+// It is used only with parameterized inputs or bindings.
+func Sample(tag string) GroundTerm {
+	switch tag {
+	case "integer":
+		return Int(0)
+	case "boolean":
+		return Bool(false)
+	case "string":
+		return String("")
+	default:
+		return Identity(strings.TrimPrefix(tag, "identity:"), "00000000-0000-0000-0000-000000000001")
+	}
+}
+
 // Atom is a predicate invocation.
 type Atom struct {
 	Name  string
