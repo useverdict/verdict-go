@@ -420,9 +420,15 @@ sql:
 	const exists = "sdk/sql/document_read_exists.gen.sql"
 	generate(yaml)
 	plainCan, plainExists := read(can), read(exists)
+	if !strings.Contains(plainCan, "\nSELECT (NOT EXISTS") {
+		t.Fatalf("expected a top-level deny gate in Can SQL:\n%s", plainCan)
+	}
 	generate(strings.Replace(yaml, "go:\n", "go:\n  sql_comments: true\n", 1))
 	for path, plain := range map[string]string{can: plainCan, exists: plainExists} {
 		annotated := read(path)
+		if !strings.Contains(annotated, "Actor gate · Suspended users cannot read.") {
+			t.Errorf("missing hoisted deny provenance in %s:\n%s", path, annotated)
+		}
 		if !strings.Contains(annotated, "Direct document share. · allow(u, \"read\", d) <- granted */") ||
 			!strings.Contains(annotated, "Owners may read. * / / * / \"$99\"") {
 			t.Errorf("missing sanitized provenance in %s:\n%s", path, annotated)
@@ -443,5 +449,44 @@ sql:
 		if !strings.Contains(body, "Suspended users cannot read.") || !strings.Contains(body, "sqlc.arg(actor_id)") {
 			t.Errorf("missing gate provenance or sqlc parameter in %s:\n%s", path, body)
 		}
+	}
+}
+
+func TestGenerateContextUUIDArrayStorage(t *testing.T) {
+	const policy = `@database("postgres")
+@context declare grant(User, Document);
+@table("users", id: "uuid") declare suspended(User);
+@table("documents", id: "uuid") declare document(Document);
+allow(user, "read", doc) if grant(user, doc);
+deny(user: User, _, _) if suspended(user);
+`
+	for _, tc := range []struct {
+		name, uuidType, extraPolicy string
+		uuidArrays                  int
+	}{
+		{name: "google UUID", uuidType: "google/uuid", uuidArrays: 2},
+		{name: "pgtype UUID", uuidType: "pgtype", uuidArrays: 2},
+		{name: "string identities", uuidType: "string"},
+		{name: "mixed table storage", uuidType: "google/uuid", extraPolicy: `@table("external_users", id: "text") declare external(User);`, uuidArrays: 1},
+		{name: "noncanonical policy fact", uuidType: "google/uuid", extraPolicy: `external(User:admin);`, uuidArrays: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := goConfig{
+				UUIDType: tc.uuidType, SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
+				Authorize: map[string]resourceConfig{"Document": {
+					Actions: actions{Explicit: []string{"read"}}, Operations: []string{"can"},
+				}},
+			}
+			model, err := buildModel(cfg, policy+tc.extraPolicy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			call := model.Resources[0].Variants[0].Calls["can"]
+			sql := model.Templates[call.Index].SQL
+			if strings.Count(sql, "::uuid[]") != tc.uuidArrays || strings.Contains(sql, "::text[]::uuid[]") ||
+				strings.Count(strings.Join(call.Args, " "), "aot.EncodeUUIDArray") != tc.uuidArrays {
+				t.Fatalf("expected %d UUID context arrays, got arguments %v and SQL:\n%s", tc.uuidArrays, call.Args, sql)
+			}
+		})
 	}
 }

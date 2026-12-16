@@ -16,6 +16,7 @@ import (
 // Compiler owns reusable statement templates for one immutable plan.
 type Compiler struct {
 	plan                       *engine.Plan
+	contextUUIDTags            map[string]bool
 	templates                  *engine.Cache[template]
 	maxParameters, maxSQLBytes int
 }
@@ -31,6 +32,7 @@ type slot struct {
 	position int
 	arity    int
 	encoding string
+	filter   string
 	key      string
 	static   any
 	uuid     bool
@@ -38,7 +40,7 @@ type slot struct {
 
 // NewCompiler assembles PostgreSQL preparation with program-scoped cache limits.
 func NewCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes int) *Compiler {
-	return &Compiler{plan: plan, templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
+	return &Compiler{plan: plan, contextUUIDTags: policyUUIDTags(plan), templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
 }
 
 // Prepare reuses SQL templates without retaining request values.
@@ -49,6 +51,10 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 	}
 	key := shape(request)
+	request.contextUUIDTags, request.filterContextUUIDTags = c.contextUUIDShape(request)
+	for _, tag := range slices.Sorted(maps.Keys(request.contextUUIDTags)) {
+		key += fmt.Sprintf("/context-uuid:%q", tag)
+	}
 	if request.Mode != Proof {
 		action, hasAction := c.plan.BoundAction(request.Query)
 		hasAction = hasAction && !slices.Contains(request.Parameterized, 1)
@@ -95,6 +101,7 @@ func (c *Compiler) VerifyFragment(sql string, start, parameters int) error {
 func (t template) bind(request Request) (Statement, error) {
 	result := t.statement
 	result.Parameters = make([]any, len(t.slots))
+	var contextRows map[contextInput][]values.Fact
 	for i, slot := range t.slots {
 		var term values.GroundTerm
 		switch slot.origin {
@@ -104,7 +111,16 @@ func (t template) bind(request Request) (Statement, error) {
 		case "query":
 			term = request.Query.Terms[slot.index].(values.GroundTerm)
 		case "context-array":
-			result.Parameters[i] = contextColumn(request.Context, engine.Relation{Name: slot.key, Arity: slot.arity}, slot.position, slot.encoding)
+			input := contextInput{relation: engine.Relation{Name: slot.key, Arity: slot.arity}, filter: slot.filter}
+			rows, found := contextRows[input]
+			if !found {
+				if contextRows == nil {
+					contextRows = make(map[contextInput][]values.Fact)
+				}
+				rows = input.rows(request.Context)
+				contextRows[input] = rows
+			}
+			result.Parameters[i] = contextColumn(rows, slot.position, slot.encoding)
 			continue
 		case "candidate-array":
 			result.Parameters[i] = candidateColumn(request.Candidates, slot.key == "tag", result.UUIDCandidates)
@@ -136,7 +152,8 @@ func parameterSlot(origin string, value any) slot {
 		parts := strings.Split(arg, ":")
 		arity, _ := strconv.Atoi(parts[1])
 		position, _ := strconv.Atoi(parts[2])
-		return slot{origin: kind, key: parts[0], arity: arity, position: position, encoding: parts[3]}
+		encoding, filter, _ := strings.Cut(parts[3], "/")
+		return slot{origin: kind, key: parts[0], arity: arity, position: position, encoding: encoding, filter: filter}
 	case "runtime", "candidate-array":
 		return slot{origin: kind, key: arg}
 	default:
@@ -150,7 +167,7 @@ func shape(request Request) string {
 	if request.Outer != nil {
 		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
-	fmt.Fprintf(&key, "/poly:%v/%d/%t", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds)
+	fmt.Fprintf(&key, "/poly:%v/%d/%t/%d", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds, request.ContextIDs)
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
 	}

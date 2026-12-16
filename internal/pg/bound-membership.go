@@ -13,6 +13,11 @@ import (
 // positive producer arms. Negated producers retain their whole union so a
 // matching row in any arm still denies the result.
 func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause) []sqlArm {
+	if r.hasContext && clause.Index == -1 &&
+		len(clause.Joins) == 1 && len(clause.Tests) == 1 && r.emptyRelations[clause.Tests[0].Relation] &&
+		len(r.fixed[relation]) != 0 && !slices.ContainsFunc(r.fixed[relation], func(d engine.Demand) bool { return d.Tag == "" }) {
+		return r.boundArms[clause.Joins[0].Relation]
+	}
 	var branches []sqlArm
 	chosen := make(map[int]string)
 	selected := make([]sqlArm, len(clause.Joins))
@@ -44,24 +49,38 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 // from binding to an identically named column inside a probe.
 func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, value termSQL, tests []string) string {
 	outer := r.request.Outer
-	if outer != nil {
+	if outer != nil && !r.omitted(root, outer.Position) {
 		tests = append(tests, r.equal(value, r.outerTerm()))
 	}
+	filter := where(tests)
 	probes := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		source := r.derivedInput(root, r.alias("root"), arm.sql)
-		probe := annotateSQL("SELECT 1 FROM "+source+where(tests), "", arm.provenance)
-		probes = append(probes, "EXISTS ("+probe+")")
+		probe := arm.sql
+		if !r.hasContext || filter != "" {
+			source := r.derivedInput(root, r.alias("root"), arm.sql)
+			probe = "SELECT 1 FROM " + source + filter
+		}
+		probes = append(probes, "EXISTS ("+annotateSQL(probe, "", arm.provenance)+")")
 	}
 	predicate := strings.Join(probes, " OR ")
 	if outer == nil {
-		return "SELECT (" + predicate + ") AS result"
+		if len(probes) > 1 || len(r.gates) == 0 {
+			predicate = "(" + predicate + ")"
+		}
+		return r.checkResult(predicate)
 	}
 	if outer.Direct {
 		return "(" + outer.Reference + " IS NOT NULL AND (" + predicate + "))"
 	}
 	return "(SELECT " + r.outerName + ".value IS NOT NULL AND (" + predicate +
 		") FROM (SELECT " + outer.Reference + " AS value) AS " + r.outerName + ")"
+}
+
+func (r *renderer) checkResult(predicate string) string {
+	if len(r.gates) > 0 {
+		predicate = "(" + strings.Join(r.gates, " AND ") + " AND " + predicate + ")"
+	}
+	return "SELECT " + predicate + " AS result"
 }
 
 // extractPositiveGate hoists a common actor/action check from every allow arm.
@@ -131,7 +150,7 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 			other, ok := term.(values.Variable)
 			return ok && other.Name == variable.Name
 		}
-		if matches(clause.Head.Terms[r.request.Outer.Position]) {
+		if matches(clause.Head.Terms[r.gateResourcePosition()]) {
 			return nil, false
 		}
 		position := slices.IndexFunc(clause.Head.Terms, matches)
@@ -156,7 +175,7 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 // recordLiteralScans tracks restrictions that every row inherited from a
 // mapped scan. A projection can forward the restriction through a helper.
 func (r *renderer) recordLiteralScans(def *engine.Definition) {
-	if len(def.Facts)+len(def.Context) != 0 || len(def.Sources)+len(def.Clauses) == 0 {
+	if len(def.Facts) != 0 || len(def.Sources)+len(def.Clauses)+len(def.Context) == 0 {
 		return
 	}
 	positions := make([][]values.GroundTerm, def.Arity)
@@ -209,16 +228,93 @@ func (r *renderer) joinEnforcesLiterals(clause engine.Clause, term values.Term, 
 	return false
 }
 
+// recordQueryScans tracks candidate and correlated inputs already enforced by
+// every producer. Candidate values still have to be projected in the result.
+func (r *renderer) recordQueryScans(def *engine.Definition) {
+	if r.queryScans == nil || len(def.Facts) != 0 || len(def.Sources)+len(def.Clauses)+len(def.Context) == 0 {
+		return
+	}
+	var scanned []int
+	for i, demand := range r.demands[def.Relation] {
+		if demand.Query == 0 {
+			continue
+		}
+		position := demand.Query - 1
+		input, free := r.request.Query.Terms[position].(values.Variable)
+		if !free {
+			continue
+		}
+		outer := r.request.Outer
+		correlated := outer != nil && outer.Position == position && r.boundArms != nil
+		candidate := input.Name == "candidate" && len(r.request.Candidates) != 0
+		if !correlated && !candidate {
+			continue
+		}
+		if slices.ContainsFunc(def.Sources, func(source language.Source) bool {
+			return correlated && source.Columns[i].Tag != outer.Tag
+		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
+			return !r.joinEnforcesQuery(clause, clause.Head.Terms[i], demand.Query)
+		}) {
+			continue
+		}
+		if scanned == nil {
+			scanned = make([]int, def.Arity)
+		}
+		scanned[i] = demand.Query
+	}
+	r.queryScans[def.Relation] = scanned
+}
+
+func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, query int) bool {
+	variable, ok := term.(values.Variable)
+	if !ok || slices.ContainsFunc(clause.Equalities, func(assignment engine.Assignment) bool {
+		return assignment.Name == variable.Name
+	}) {
+		return false
+	}
+	for _, join := range clause.Joins {
+		for i, scanned := range r.queryScans[join.Relation] {
+			if v, ok := join.Terms[i].(values.Variable); ok && v.Name == variable.Name && scanned == query {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (r *renderer) scansCandidates(root engine.Relation) bool {
+	for _, scanned := range r.queryScans[root] {
+		if scanned > 0 {
+			if input, ok := r.request.Query.Terms[scanned-1].(values.Variable); ok && input.Name == "candidate" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // recordFixed keeps a bound column virtual when every producer guarantees
 // exactly the same value. Recursive definitions never use virtual columns.
 func (r *renderer) recordFixed(def *engine.Definition) {
-	if r.layouts[def.Relation] == nil || len(def.Context) != 0 {
+	if r.layouts[def.Relation] == nil {
 		return
+	}
+	var context []storage
+	if len(def.Context) != 0 {
+		context = r.contextStorage(def)
 	}
 	for i, demand := range r.demands[def.Relation] {
 		if demand.Query != 0 {
 			ground, ok := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
 			if !ok {
+				outer := r.request.Outer
+				if outer != nil && !outer.Direct && r.boundArms != nil && outer.Position == demand.Query-1 &&
+					len(r.queryScans[def.Relation]) != 0 && r.queryScans[def.Relation][i] == demand.Query {
+					if r.fixed[def.Relation] == nil {
+						r.fixed[def.Relation] = make([]engine.Demand, def.Arity)
+					}
+					r.fixed[def.Relation][i] = demand
+				}
 				continue
 			}
 			if r.queryIsLiteral(demand.Query-1, ground) {
@@ -234,13 +330,17 @@ func (r *renderer) recordFixed(def *engine.Definition) {
 		} else if demand.Query == 0 && len(demand.Literals) != 1 {
 			continue
 		}
+		if len(context) != 0 && (demand.Tag == "" || context[i].tag != demand.Tag) {
+			continue
+		}
 		if slices.ContainsFunc(def.Sources, func(source language.Source) bool {
 			column := source.Columns[i]
 			return column.Tag != demand.Tag
 		}) || slices.ContainsFunc(def.Facts, func(fact values.Fact) bool {
 			return len(demand.Literals) != 1 || demand.Literals[0] != fact.Terms[i]
 		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
-			return !r.clauseEnforces(clause, clause.Head.Terms[i], demand) && !r.headInputEnforces(clause, i, demand)
+			return !r.clauseEnforces(clause, clause.Head.Terms[i], demand) &&
+				!r.headInputEnforces(clause, i, demand) && !r.fixedRuntimeAssignment(clause, i, demand)
 		}) {
 			continue
 		}
@@ -249,6 +349,22 @@ func (r *renderer) recordFixed(def *engine.Definition) {
 		}
 		r.fixed[def.Relation][i] = demand
 	}
+}
+
+// A head assigned from a runtime binding can be virtual after the producer
+// checks equality against the query input.
+func (r *renderer) fixedRuntimeAssignment(clause engine.Clause, position int, demand engine.Demand) bool {
+	if !r.hasContext || demand.Query == 0 || demand.Tag == "" {
+		return false
+	}
+	variable, ok := clause.Head.Terms[position].(values.Variable)
+	if !ok {
+		return false
+	}
+	return slices.ContainsFunc(clause.Equalities, func(assignment engine.Assignment) bool {
+		runtime, ok := assignment.Term.(values.Runtime)
+		return ok && assignment.Name == variable.Name && r.request.Runtime[string(runtime)].Tag() == demand.Tag
+	})
 }
 
 // Head demand supplies unbound variables in checks, including wildcard deny

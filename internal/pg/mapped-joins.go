@@ -287,7 +287,7 @@ func (r *renderer) scanMappedJoin(source language.Source, alias string, skipDist
 
 // scanContextJoin retains the native layout for a fixed declaration.
 func (r *renderer) scanContextJoin(definition *engine.Definition, alias string, skipDistinct bool) mappedJoinInput {
-	layout := contextStorage(definition)
+	layout := r.contextStorage(definition)
 	if len(layout) == 0 {
 		return mappedJoinInput{}
 	}
@@ -296,7 +296,7 @@ func (r *renderer) scanContextJoin(definition *engine.Definition, alias string, 
 			return mappedJoinInput{}
 		}
 	}
-	input, terms := r.contextScan(definition, layout)
+	input, terms, tests := r.contextScan(definition, "incoming")
 	projections := make([]string, len(terms))
 	tuples := make([]mappedJoinValue, len(terms))
 	for i, term := range terms {
@@ -304,7 +304,7 @@ func (r *renderer) scanContextJoin(definition *engine.Definition, alias string, 
 		projections[i] = term.native + " AS " + column
 		tuples[i] = mappedJoinValue{tag: layout[i].tag, sql: alias + "." + column, physical: term.physical}
 	}
-	sql := "(" + selectPrefix(!skipDistinct) + strings.Join(projections, ", ") + " FROM " + input + ") AS " + alias
+	sql := "(" + selectPrefix(!skipDistinct) + strings.Join(projections, ", ") + " FROM " + input + where(tests) + ") AS " + alias
 	return mappedJoinInput{sql, tuples, nil}
 }
 

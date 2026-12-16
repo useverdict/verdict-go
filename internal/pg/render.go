@@ -23,6 +23,15 @@ const (
 	Proof
 )
 
+// ContextIDMode selects the identity inputs available to context scans.
+type ContextIDMode uint8
+
+const (
+	RequestContextIDs ContextIDMode = iota
+	TypedContextIDs
+	TextContextIDs
+)
+
 // Request supplies query inputs and result requirements for one statement.
 type Request struct {
 	// Parameterized positions carry a type and bind slot without a known value.
@@ -48,6 +57,10 @@ type Request struct {
 	Traversal        string
 	Projection       *TypedColumn
 	NativeArrayBinds bool
+	ContextIDs       ContextIDMode
+
+	contextUUIDTags       map[string]bool
+	filterContextUUIDTags map[string]bool
 }
 
 // Statement contains SQL, positional parameters, and their sources.
@@ -71,6 +84,7 @@ type termSQL struct {
 	constant         bool
 	parameter        string
 	rawText          bool
+	uuidInput        bool
 	column           string
 }
 
@@ -107,8 +121,12 @@ type renderer struct {
 	inline             map[engine.Relation]string
 	boundArms          map[engine.Relation][]sqlArm
 	literalScans       map[engine.Relation][][]values.GroundTerm
+	queryScans         map[engine.Relation][]int
 	fixed              map[engine.Relation][]engine.Demand
 	flat               map[engine.Relation]language.Source
+	flatContext        map[engine.Relation]*engine.Definition
+	hasContext         bool
+	contextUUIDFilters map[engine.Relation][]bool
 	emptyRelations     map[engine.Relation]bool
 	layouts            map[engine.Relation][]storage
 	walks              map[engine.Relation]engine.Walk
@@ -161,6 +179,12 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			definitions = plan.SelectAction(definitions, root, action)
 		}
 	}
+	r.hasContext = slices.ContainsFunc(definitions, func(def *engine.Definition) bool { return len(def.Context) != 0 })
+	if optimize && len(request.filterContextUUIDTags) != 0 {
+		r.planStorage(definitions)
+		r.contextUUIDFilters = r.contextTableRequirements(definitions, root)
+		r.layouts = nil
+	}
 	if len(request.PolymorphicInputs) == 0 {
 		if query, ok := r.mappedJoins(definitions, root); ok {
 			return r.finish(query, maxParameters, maxSQLBytes)
@@ -199,6 +223,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		r.literalScans = make(map[engine.Relation][][]values.GroundTerm)
 		r.fixed = make(map[engine.Relation][]engine.Demand)
 		r.flat = make(map[engine.Relation]language.Source)
+		r.flatContext = make(map[engine.Relation]*engine.Definition)
+		if r.hasContext {
+			r.queryScans = make(map[engine.Relation][]int)
+		}
 		r.emptyRelations = make(map[engine.Relation]bool)
 	} else {
 		if request.Outer != nil {
@@ -262,6 +290,12 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		slices.ContainsFunc(definitions, func(d *engine.Definition) bool {
 			return d.Relation == root && len(d.Clauses) == 1 && d.Clauses[0].Index == -1
 		})
+	if request.Mode == Check && request.Outer == nil && optimize && syntheticAuthorize && len(request.PolymorphicInputs) == 0 {
+		hoist = !slices.ContainsFunc(request.Query.Terms, func(term values.Term) bool {
+			_, ground := term.(values.GroundTerm)
+			return !ground
+		})
+	}
 	for _, definition := range definitions {
 		id := definition.Relation
 		if hoist && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
@@ -272,6 +306,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		}
 		if optimize && !definition.Recursive {
 			r.recordLiteralScans(definition)
+			r.recordQueryScans(definition)
 			r.recordFixed(definition)
 		}
 		body, columns := r.definition(definition)
@@ -282,6 +317,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			r.inline[id] = body
 			if !r.deduplicateSeeds[id] && len(definition.Sources) == 1 && len(definition.Facts)+len(definition.Context)+len(definition.Clauses) == 0 {
 				r.flat[id] = definition.Sources[0]
+			}
+			if !r.deduplicateSeeds[id] && len(definition.Context) != 0 && len(definition.Facts)+len(definition.Sources)+len(definition.Clauses) == 0 {
+				r.flatContext[id] = definition
 			}
 			if hoist {
 				cteFree[id] = !slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool {
@@ -322,12 +360,12 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	}
 	if !r.output.Predicate {
 		query = prefix + query
-		if len(r.gates) > 0 {
+		if request.Mode != Check && len(r.gates) > 0 {
 			query = "EXISTS (" + query + ")"
 			r.output.Predicate = true
 		}
 	}
-	if len(r.gates) > 0 {
+	if request.Mode != Check && len(r.gates) > 0 {
 		query = "(" + strings.Join(r.gates, " AND ") + " AND " + query + ")"
 	}
 	if r.candidateType == "uuid" && r.candidateNeedsText {
@@ -372,8 +410,8 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 		seeds = append(seeds, sqlArm{sql: r.fact(definition.Relation, fact, "program")})
 	}
 	if len(definition.Context) != 0 {
-		input, terms := r.contextScan(definition, contextStorage(definition))
-		seeds = append(seeds, sqlArm{sql: selectPrefix(r.deduplicateSeeds[definition.Relation]) + r.selectTerms(definition.Relation, terms, nil, "", nil, -1) + " FROM " + input})
+		input, terms, tests := r.contextScan(definition, r.alias("incoming"))
+		seeds = append(seeds, sqlArm{sql: selectPrefix(r.deduplicateSeeds[definition.Relation]) + r.selectTerms(definition.Relation, terms, nil, "", nil, -1) + " FROM " + input + where(tests)})
 	}
 	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
 		parts := make([]string, len(seeds))
@@ -584,6 +622,12 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			from = append(from, fromSQL)
 			columns = terms
 			scanTests = append(scanTests, filters...)
+		} else if definition := r.flatContext[join.Relation]; definition != nil {
+			alias = r.alias(alias)
+			fromSQL, terms, filters := r.contextScan(definition, alias)
+			from = append(from, fromSQL)
+			columns = terms
+			scanTests = append(scanTests, filters...)
 		} else if body, ok := arms[join.Index]; ok {
 			alias = r.alias(alias)
 			from = append(from, r.derivedInput(join.Relation, alias, body))
@@ -632,10 +676,14 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 	}
 	head := make([]termSQL, len(clause.Head.Terms))
 	for i, term := range clause.Head.Terms {
-		if gate && i == r.request.Outer.Position {
+		if gate && i == r.gateResourcePosition() {
 			continue
 		}
 		head[i] = r.expression(term, bound, "program")
+		if r.omitted(relation, i) && r.fixedRuntimeAssignment(clause, i, r.fixed[relation][i]) {
+			input := r.fixed[relation][i].Query - 1
+			tests = append(tests, r.equal(head[i], r.queryGround(input, r.request.Query.Terms[input].(values.GroundTerm))))
+		}
 		if gate && !r.clauseEnforces(clause, term, engine.Demand{Query: i + 1}) {
 			tests = append(tests, r.equal(head[i], r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))))
 		}
@@ -688,7 +736,7 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 			continue
 		}
 		if gate {
-			if i != r.request.Outer.Position {
+			if i != r.gateResourcePosition() {
 				bound[variable.Name] = r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))
 			}
 			continue
@@ -802,7 +850,7 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 			r.output.Bindings = append(r.output.Bindings, variable.Name)
 		}
 	}
-	if len(r.request.Candidates) != 0 {
+	if len(r.request.Candidates) != 0 && !r.scansCandidates(root) {
 		tests = append(tests, r.candidateMatch(bound["candidate"]))
 	}
 	from := r.input(root, rootAlias)
@@ -841,7 +889,7 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 	}
 	switch r.request.Mode {
 	case Check:
-		return "SELECT EXISTS (SELECT 1" + source + ") AS result"
+		return r.checkResult("EXISTS (SELECT 1" + source + ")")
 	case Proof:
 		return "SELECT root.witness::text AS proof_steps" + source + " LIMIT 1"
 	default:
@@ -1030,6 +1078,7 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 	term.constant = isProgramOrigin(origin)
 	if strings.HasPrefix(value.Tag(), "identity:") && (strings.HasPrefix(origin, "query:") || strings.HasPrefix(origin, "runtime:")) {
 		term.parameter, _ = strings.CutSuffix(sql, "::text")
+		term.uuidInput = r.request.contextUUIDTags[value.Tag()]
 	}
 	return term
 }
