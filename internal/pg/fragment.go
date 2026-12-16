@@ -52,9 +52,10 @@ func Projection(statement Statement, physical, alias string) string {
 
 // Count repeated references in dependency order before copying any SQL.
 // An empty negative input is omitted. Every other rule costs at least one leaf.
-func inlineForMembership(definitions []*engine.Definition, root engine.Relation) bool {
+func inlineForMembership(definitions []*engine.Definition, root engine.Relation, distribute bool) bool {
 	const maxLeaves = 128
 	cost := make(map[engine.Relation]int, len(definitions))
+	arms := make(map[engine.Relation]int, len(definitions))
 	for _, def := range definitions {
 		if def.Recursive {
 			return false
@@ -63,18 +64,29 @@ func inlineForMembership(definitions []*engine.Definition, root engine.Relation)
 		if len(def.Context) > 0 {
 			n++
 		}
+		count := n
 		for _, clause := range def.Clauses {
-			leaves := 0
+			leaves, branches := 0, 1
 			for _, join := range clause.Joins {
-				leaves += max(1, cost[join.Relation])
+				if distribute {
+					// Every alternative of this input repeats the preceding
+					// inputs, and every preceding branch repeats this input.
+					alternatives := max(1, arms[join.Relation])
+					leaves = min(maxLeaves+1, leaves*alternatives+branches*max(1, cost[join.Relation]))
+					branches = min(maxLeaves+1, branches*alternatives)
+				} else {
+					leaves += max(1, cost[join.Relation])
+				}
 			}
 			for _, test := range clause.Tests {
 				if test.Goal.Comparison == "" {
-					leaves += cost[test.Relation]
+					leaves += branches * cost[test.Relation]
 				}
 			}
 			n += max(1, leaves)
+			count += branches
 		}
+		arms[def.Relation] = min(maxLeaves+1, count)
 		cost[def.Relation] = min(maxLeaves+1, n)
 	}
 	return cost[root] <= maxLeaves
@@ -87,7 +99,7 @@ func (r *renderer) extractGates(def *engine.Definition, cteFree map[engine.Relat
 	rest.Clauses = nil
 	for _, clause := range def.Clauses {
 		if independentDeny(clause, r.request.Outer) && inlineInputs(clause, cteFree) {
-			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(def.Relation, clause, true)+")")
+			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(def.Relation, clause, true, nil)+")")
 		} else {
 			rest.Clauses = append(rest.Clauses, clause)
 		}
@@ -129,7 +141,7 @@ func (r *renderer) membershipPredicate(value termSQL, from string, tests []strin
 		left += `::text COLLATE "C"`
 		right = value.value
 	}
-	return left + " IN (" + prefix + "SELECT " + right + " FROM " + from + where(tests) + ")"
+	return left + " IN (" + prefix + "SELECT DISTINCT " + right + " FROM " + from + where(tests) + ")"
 }
 
 // Hoisted gates cannot reference names scoped to the membership subquery.

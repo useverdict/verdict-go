@@ -209,7 +209,7 @@ func TestFragmentsRejectDynamicComparisonAndFinalBindOverflow(t *testing.T) {
 	if err != nil || fragment.PhysicalType != "text" {
 		t.Fatalf("unique output qualifier was not inferred: %v, %v", fragment.PhysicalType, err)
 	}
-	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{StartParameter: 4})
+	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{StartParameter: 5})
 	if !errors.As(err, &classified) || classified.Code != "parameter-limit-exceeded" {
 		t.Fatalf("final shifted bind limit enforced incorrectly: %v", err)
 	}

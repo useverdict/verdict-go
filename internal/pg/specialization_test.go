@@ -91,18 +91,21 @@ func TestSpecializeForwardedAction(t *testing.T) {
 			}
 			continue
 		}
-		if strings.Contains(stmt.SQL, `"viewers"`) != (action == "view") || !strings.Contains(stmt.SQL, `"role" COLLATE "C" = $`) {
+		if strings.Contains(stmt.SQL, `"viewers"`) != (action == "view") || !strings.Contains(stmt.SQL, `"role" COLLATE "C" = E'`) {
 			t.Errorf("%s: %s", action, stmt.SQL)
+		}
+		if !slices.Equal(stmt.Origins, []string{"query:0", "query:2"}) {
+			t.Errorf("%s parameter origins: %v", action, stmt.Origins)
 		}
 		for _, tag := range []string{"identity:Folder", "identity:User", "string"} {
 			if strings.Contains(stmt.SQL, literal(tag)+" = "+literal(tag)) {
 				t.Errorf("redundant %s tag in %s", tag, stmt.SQL)
 			}
 		}
-		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || slices.Contains(stmt.Parameters, any("viewer")) || !slices.Contains(stmt.Parameters, any("editor"))) {
+		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || strings.Contains(stmt.SQL, literal("viewer")) || strings.Count(stmt.SQL, literal("editor")) != 1) {
 			t.Errorf("edit: %+v", stmt)
 		}
-		if action == "staff" && (!slices.Contains(stmt.Parameters, any("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
+		if action == "staff" && (!strings.Contains(stmt.SQL, literal("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
 			t.Errorf("staff: %+v", stmt)
 		}
 	}

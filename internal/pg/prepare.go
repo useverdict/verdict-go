@@ -152,6 +152,9 @@ func shape(request Request) string {
 		switch term := term.(type) {
 		case values.GroundTerm:
 			fmt.Fprintf(&key, "/g%q", term.Tag())
+			if slices.Contains(request.PolicyLiterals, i) {
+				fmt.Fprintf(&key, "/fixed:%q", term.Text())
+			}
 		case values.Variable:
 			fmt.Fprintf(&key, "/v%q:%q", term.Name, term.Type)
 		case values.Runtime:

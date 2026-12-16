@@ -5,6 +5,8 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"useverdict.dev/go/verdict/internal/sqllex"
 )
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
@@ -42,12 +44,9 @@ func Fragment(template Template, args []any, start int, physical, columnMarker, 
 		}
 		qualified = strings.Join(parts, ".")
 	}
-	sql, err := shiftParameters(template.SQL, len(args), start-1)
+	sql, err := composeFragment(template.SQL, len(args), start-1, columnMarker, qualified)
 	if err != nil {
 		return SQLFragment{}, err
-	}
-	if columnMarker != "" {
-		sql = strings.ReplaceAll(sql, columnMarker, qualified)
 	}
 	return SQLFragment{
 		SQL: sql, Parameters: append([]any{}, args...), ParameterOrigins: append([]string{}, template.ParameterOrigins...),
@@ -57,24 +56,36 @@ func Fragment(template Template, args []any, start int, physical, columnMarker, 
 
 var columnIdentifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{M}\p{N}_$]*$`)
 
-// The compiler emits quoted identifiers, standard SQL strings, and numbered placeholders.
-var fragmentToken = regexp.MustCompile(`"(?:""|[^"])*"|'(?:''|[^'])*'|[[:alpha:]_][[:alnum:]_$]*|\$([0-9]+)`)
+// CleanSQL removes the metadata header and outer whitespace from embedded SQL.
+func CleanSQL(sql string) string {
+	for strings.HasPrefix(sql, "--") {
+		_, sql, _ = strings.Cut(sql, "\n")
+	}
+	return strings.TrimSpace(sql)
+}
 
-func shiftParameters(sql string, count, start int) (string, error) {
+func composeFragment(sql string, count, start int, marker, column string) (string, error) {
 	var out strings.Builder
 	end := 0
-	for _, token := range fragmentToken.FindAllStringSubmatchIndex(sql, -1) {
-		if token[2] == -1 {
+	for token := range sqllex.Tokens(sql) {
+		text := sql[token.Start:token.End]
+		if token.Kind == sqllex.Identifier && text == marker {
+			out.WriteString(sql[end:token.Start])
+			out.WriteString(column)
+			end = token.End
 			continue
 		}
-		ordinal, err := strconv.Atoi(sql[token[2]:token[3]])
-		if err != nil || ordinal < 1 || ordinal > count {
-			return "", fmt.Errorf("invalid template parameter %s", sql[token[0]:token[1]])
+		if token.Kind != sqllex.Parameter {
+			continue
 		}
-		out.WriteString(sql[end:token[0]])
+		ordinal, err := strconv.Atoi(text[1:])
+		if err != nil || ordinal < 1 || ordinal > count {
+			return "", fmt.Errorf("invalid template parameter %s", text)
+		}
+		out.WriteString(sql[end:token.Start])
 		out.WriteByte('$')
 		out.WriteString(strconv.Itoa(ordinal + start))
-		end = token[1]
+		end = token.End
 	}
 	out.WriteString(sql[end:])
 	return out.String(), nil

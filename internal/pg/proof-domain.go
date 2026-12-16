@@ -83,7 +83,6 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 	}
 	walk, actor, node := graph.walk, graph.actor, graph.node
 	nodePosition := graph.nodePosition
-	r.groundBinds = make(map[int]termSQL)
 	domain := proofDomain{
 		walk:     walk,
 		nodes:    allocateName(reserved, "verdict_proof_nodes"),

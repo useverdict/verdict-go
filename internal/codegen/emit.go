@@ -150,7 +150,7 @@ func (m *model) polymorphicActors() []string {
 func (m *model) validateNames() error {
 	names := []string{"New", "DBTX", "Tx", "Root", "Client", "SQLFragment", "Bindings",
 		"CallOption", "EnforceOption", "EnumerateOption", "Option", "WithLimit", "WithOverflowThrow",
-		"WithOverflowTruncate", "WithChunkSize", "WithDenied", "WithDenialError",
+		"WithOverflowTruncate", "WithChunkSize", "WithCorrelated", "WithDenied", "WithDenialError",
 		"AuthorizationDeniedError", "PostgresBackendError", "EnumerationLimitExceededError",
 		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue"}
 	if m.Config.Driver == "stdsql" {
@@ -194,11 +194,14 @@ func (m *model) validateNames() error {
 	return unique(names, "package declaration")
 }
 
-func emitClient(m *model) string {
+func emitClient(m *model, sqlFiles []sqlFile) string {
 	var p printer
 	p.line("package %s", m.Config.Package)
 	p.line("import (")
 	p.line(`"context"`)
+	if len(sqlFiles) != 0 {
+		p.line(`_ "embed"`)
+	}
 	p.line(`"fmt"`)
 	p.line(`"useverdict.dev/go/verdict/aot"`)
 	driver := driverConfig[m.Config.Driver]
@@ -207,7 +210,7 @@ func emitClient(m *model) string {
 	if slices.ContainsFunc(tags, func(tag string) bool { return tag == "integer" || tag == "boolean" }) {
 		p.line(`"strconv"`)
 	}
-	if slices.ContainsFunc(tags, func(tag string) bool { return m.base(tag) == "string" && m.physical(tag) != "uuid" }) {
+	if slices.ContainsFunc(tags, func(tag string) bool { return m.base(tag) == "string" }) {
 		p.line(`"strings"`)
 		p.line(`"unicode/utf8"`)
 	}
@@ -227,7 +230,7 @@ type TableMismatchIssue = aot.TableMismatchIssue`)
 	for _, tag := range tags {
 		emitCodec(&p, m, tag)
 	}
-	emitTables(&p, m)
+	emitTables(&p, m, sqlFiles)
 	emitActors(&p, m)
 	for _, r := range m.Resources {
 		emitResource(&p, m, r)
@@ -325,7 +328,7 @@ func emitInterfaces(p *printer, m *model, d driver) {
 func emitOptions(p *printer, m *model) {
 	p.line(`type callOptions struct {
 		limit, chunkSize int
-		throw, truncate bool
+		throw, truncate, correlated bool
 		denial, err error`)
 	for _, key := range sortedKeys(m.Context) {
 		p.line("%s [][]string", m.Context[key].Name)
@@ -343,6 +346,11 @@ func emitOptions(p *printer, m *model) {
 	}
 	func WithOverflowTruncate() EnumerateOption {
 		return func(c *callOptions) { c.throw, c.truncate = false, true }
+	}
+	// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+	// Use it when the outer query returns a small set of candidate rows.
+	func WithCorrelated() CallOption {
+		return func(c *callOptions) { c.correlated = true }
 	}
 	func WithChunkSize(size int) CallOption {
 		return func(c *callOptions) { c.chunkSize = size }
@@ -425,15 +433,11 @@ func emitCodec(p *printer, m *model, tag string) {
 		p.line("return strconv.FormatBool(value), nil")
 	default:
 		p.line("text := string(value)")
-		if m.physical(tag) == "uuid" {
-			p.line(`if !aot.ValidUUID(text) { return "", fmt.Errorf("invalid UUID") }`)
-		} else {
-			p.line(`if !utf8.ValidString(text) || len(text) > 65535 || strings.ContainsRune(text, 0) {
-				return "", fmt.Errorf("invalid text value")
-			}`)
-			if strings.HasPrefix(tag, "identity:") {
-				p.line(`if text == "" { return "", fmt.Errorf("empty identity") }`)
-			}
+		p.line(`if !utf8.ValidString(text) || len(text) > 65535 || strings.ContainsRune(text, 0) {
+			return "", fmt.Errorf("invalid text value")
+		}`)
+		if strings.HasPrefix(tag, "identity:") {
+			p.line(`if text == "" { return "", fmt.Errorf("empty identity") }`)
 		}
 		p.line("return text, nil")
 	}
@@ -464,10 +468,14 @@ func emitCodec(p *printer, m *model, tag string) {
 	p.line("}")
 }
 
-func emitTables(p *printer, m *model) {
+func emitTables(p *printer, m *model, sqlFiles []sqlFile) {
+	for i, file := range sqlFiles {
+		p.line("//go:embed sql/%s%s", file.stem, sqlSuffix)
+		p.line("var templateSQL%d string", i)
+	}
 	p.line("var templates = []aot.Template{")
-	for _, t := range m.Templates {
-		p.line("{SQL: %q, ParameterOrigins: %s, ComparisonValidation: %t},", t.SQL, stringSlice(t.ParameterOrigins), t.ComparisonValidation)
+	for i, t := range m.Templates {
+		p.line("{SQL: aot.CleanSQL(templateSQL%d), ParameterOrigins: %s, ComparisonValidation: %t},", i, stringSlice(t.ParameterOrigins), t.ComparisonValidation)
 	}
 	p.line("}")
 	p.line("var tables = []aot.Table{")

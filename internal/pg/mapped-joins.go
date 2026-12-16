@@ -72,7 +72,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		seenHead[head.Name] = true
 		switch arg := arg.(type) {
 		case values.GroundTerm:
-			bindings[head.Name] = draft.joinParameter(arg, fmt.Sprintf("query:%d", i))
+			bindings[head.Name] = mappedJoinValue{tag: arg.Tag(), sql: draft.queryGround(i, arg).value}
 		case values.Variable:
 			if request.Mode != Bindings || arg.Type != "" || seenQuery[arg.Name] {
 				return "", false
@@ -99,7 +99,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		alias := fmt.Sprintf("g%d", i)
 		var input mappedJoinInput
 		switch {
-		case len(target.Rules) != 0 && !goal.Negated && len(target.Sources)+len(target.Context) == 0:
+		case len(target.Rules) != 0 && request.Mode != Check && !goal.Negated && len(target.Sources)+len(target.Context) == 0:
 			input = draft.scanJoinAlternatives(target, byRelation, alias, skipDistinct)
 			usesMapping = true
 		case len(target.Rules) == 0 && len(target.Sources) == 1 && len(target.Context) == 0:
