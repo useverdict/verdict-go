@@ -29,9 +29,10 @@ type contextOption struct {
 }
 
 type call struct {
-	Index          int
-	Args           []string
-	UUIDParameters []int
+	Index            int
+	Args             []string
+	UUIDParameters   []int
+	NativeProjection bool
 }
 
 type variant struct {
@@ -345,6 +346,10 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	case "filter":
 		req.Query.Terms[2] = values.Variable{Name: "candidate", Type: entity(tag)}
 		req.Candidates = []values.GroundTerm{b.sample(tag)}
+		if physical == "uuid" && b.Config.storageVariantLimit() > 0 {
+			req.NativeArrayBinds = true
+			req.Projection = &column
+		}
 	case "sql.exists":
 		req.Fragment = true
 		req.Distinct = false
@@ -621,7 +626,7 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 		b.interned[string(key)] = index
 		b.Templates = append(b.Templates, aot.Template{SQL: stmt.SQL, ParameterOrigins: origins, ComparisonValidation: stmt.ComparisonValidation})
 	}
-	return call{Index: index, Args: args, UUIDParameters: stmt.UUIDParameters}, nil
+	return call{Index: index, Args: args, UUIDParameters: stmt.UUIDParameters, NativeProjection: stmt.NativeProjection}, nil
 }
 
 func (m *model) physical(tag string) string {

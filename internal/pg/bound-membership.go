@@ -56,7 +56,7 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, value ter
 	probes := make([]string, 0, len(arms))
 	for _, arm := range arms {
 		probe := arm.sql
-		if !r.hasContext || filter != "" {
+		if filter != "" || !r.hasContext && !r.correlatedRootUnit(root) {
 			source := r.derivedInput(root, r.alias("root"), arm.sql)
 			probe = "SELECT 1 FROM " + source + filter
 		}
@@ -150,7 +150,7 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 			other, ok := term.(values.Variable)
 			return ok && other.Name == variable.Name
 		}
-		if matches(clause.Head.Terms[r.gateResourcePosition()]) {
+		if matches(clause.Head.Terms[r.gateInput.Position]) {
 			return nil, false
 		}
 		position := slices.IndexFunc(clause.Head.Terms, matches)
@@ -175,7 +175,7 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 // recordLiteralScans tracks restrictions that every row inherited from a
 // mapped scan. A projection can forward the restriction through a helper.
 func (r *renderer) recordLiteralScans(def *engine.Definition) {
-	if len(def.Facts) != 0 || len(def.Sources)+len(def.Clauses)+len(def.Context) == 0 {
+	if len(def.Sources)+len(def.Facts)+len(def.Clauses)+len(def.Context) == 0 {
 		return
 	}
 	positions := make([][]values.GroundTerm, def.Arity)
@@ -190,7 +190,12 @@ func (r *renderer) recordLiteralScans(def *engine.Definition) {
 		}) {
 			continue
 		}
-		if slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
+		if slices.ContainsFunc(def.Facts, func(fact values.Fact) bool {
+			return !slices.Contains(demand.Literals, fact.Terms[i])
+		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
+			if ground, ok := clause.Head.Terms[i].(values.GroundTerm); ok {
+				return !slices.Contains(demand.Literals, ground)
+			}
 			return !r.joinEnforcesLiterals(clause, clause.Head.Terms[i], demand.Literals)
 		}) {
 			continue
@@ -250,8 +255,15 @@ func (r *renderer) recordQueryScans(def *engine.Definition) {
 		if !correlated && !candidate {
 			continue
 		}
+		if correlated && len(def.Context) != 0 {
+			column := r.contextStorage(def)[i]
+			if column.tag != outer.Tag || column.physical != outer.Physical {
+				continue
+			}
+		}
 		if slices.ContainsFunc(def.Sources, func(source language.Source) bool {
-			return correlated && source.Columns[i].Tag != outer.Tag
+			column := source.Columns[i]
+			return correlated && (column.Tag != outer.Tag || language.PhysicalType(column.Physical) != outer.Physical)
 		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
 			return !r.joinEnforcesQuery(clause, clause.Head.Terms[i], demand.Query)
 		}) {
@@ -273,9 +285,10 @@ func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, que
 		return false
 	}
 	for _, join := range clause.Joins {
-		for i, scanned := range r.queryScans[join.Relation] {
-			if v, ok := join.Terms[i].(values.Variable); ok && v.Name == variable.Name && scanned == query {
-				return true
+		for i, term := range join.Terms {
+			if v, ok := term.(values.Variable); ok && v.Name == variable.Name {
+				scanned := r.queryScans[join.Relation]
+				return len(scanned) != 0 && scanned[i] == query
 			}
 		}
 	}
@@ -387,7 +400,7 @@ func (r *renderer) headInputEnforces(clause engine.Clause, position int, demand 
 	return false
 }
 
-func (r *renderer) omitted(relation engine.Relation, position int) bool {
+func (r *renderer) fixedColumn(relation engine.Relation, position int) bool {
 	return len(r.fixed[relation]) != 0 && r.fixed[relation][position].Tag != ""
 }
 

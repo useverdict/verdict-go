@@ -149,7 +149,7 @@ func (r *renderer) storage(relation engine.Relation, index int) storage {
 
 // relationTerm reads either a known native column or the tagged text fallback.
 func (r *renderer) relationTerm(relation engine.Relation, alias string, index int) termSQL {
-	if r.omitted(relation, index) {
+	if r.fixedColumn(relation, index) {
 		fixed := r.fixed[relation][index]
 		var term termSQL
 		switch {
