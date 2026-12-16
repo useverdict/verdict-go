@@ -98,7 +98,7 @@ func (r *renderer) extractGates(def *engine.Definition, cteFree map[engine.Relat
 	rest := *def
 	rest.Clauses = nil
 	for _, clause := range def.Clauses {
-		if independentDeny(clause, r.request.Outer) && inlineInputs(clause, cteFree) {
+		if r.independentDeny(clause) && inlineInputs(clause, cteFree) {
 			arm := r.ruleArm(def.Relation, clause, true, nil)
 			r.gates = append(r.gates, "NOT EXISTS ("+arm.render("Actor gate · ")+")")
 		} else {
@@ -108,20 +108,36 @@ func (r *renderer) extractGates(def *engine.Definition, cteFree map[engine.Relat
 	return &rest
 }
 
-func independentDeny(clause engine.Clause, outer *OuterColumn) bool {
-	if !slices.Contains(clause.Unbound, outer.Position) {
+func (r *renderer) gateResourcePosition() int {
+	if r.request.Outer != nil {
+		return r.request.Outer.Position
+	}
+	return 2
+}
+
+func (r *renderer) independentDeny(clause engine.Clause) bool {
+	position := r.gateResourcePosition()
+	if !slices.Contains(clause.Unbound, position) {
 		return false
 	}
-	v := clause.Head.Terms[outer.Position].(values.Variable)
-	if v.Type != "" && language.Tag(v.Type) != outer.Tag {
-		return false
+	v := clause.Head.Terms[position].(values.Variable)
+	if v.Type != "" {
+		var tag string
+		if outer := r.request.Outer; outer != nil {
+			tag = outer.Tag
+		} else {
+			tag = r.request.Query.Terms[position].(values.GroundTerm).Tag()
+		}
+		if language.Tag(v.Type) != tag {
+			return false
+		}
 	}
 	uses := func(term values.Term) bool {
 		other, ok := term.(values.Variable)
 		return ok && other.Name == v.Name
 	}
 	for i, term := range clause.Head.Terms {
-		if i != outer.Position && uses(term) {
+		if i != position && uses(term) {
 			return false
 		}
 	}

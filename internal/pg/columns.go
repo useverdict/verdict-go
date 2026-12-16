@@ -35,7 +35,7 @@ func (r *renderer) planStorage(definitions []*engine.Definition) {
 			mergeStorage(&layout, factStorage(fact))
 		}
 		if len(definition.Context) != 0 {
-			mergeStorage(&layout, contextStorage(definition))
+			mergeStorage(&layout, r.contextStorage(definition))
 		}
 		for _, clause := range definition.Clauses {
 			if !clause.Recursive {
@@ -154,7 +154,11 @@ func (r *renderer) relationTerm(relation engine.Relation, alias string, index in
 		var term termSQL
 		switch {
 		case fixed.Query != 0:
-			term = r.queryGround(fixed.Query-1, r.request.Query.Terms[fixed.Query-1].(values.GroundTerm))
+			if input, ok := r.request.Query.Terms[fixed.Query-1].(values.GroundTerm); ok {
+				term = r.queryGround(fixed.Query-1, input)
+			} else {
+				return r.outerTerm()
+			}
 		case fixed.Runtime != "":
 			term = r.expression(values.Runtime(fixed.Runtime), nil, "")
 		default:
@@ -250,6 +254,9 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 // scalarEquality preserves canonical UUID identity when comparing UUID storage
 // to text.
 func (r *renderer) scalarEquality(a, b termSQL) string {
+	if a.uuidInput && b.uuidInput && a.parameter != "" && b.parameter != "" && a.tag == b.tag {
+		return a.parameter + "::uuid = " + b.parameter + "::uuid"
+	}
 	if a.physical == b.physical && a.physical != "" && a.physical != "text" ||
 		numeric(a.physical) && numeric(b.physical) {
 		return a.native + " = " + b.native

@@ -54,7 +54,7 @@ func (r *renderer) splitStorage(definitions []*engine.Definition, root engine.Re
 			group.Facts = append(group.Facts, fact)
 		}
 		if len(original.Context) != 0 {
-			get(contextStorage(original)).Context = original.Context
+			get(r.contextStorage(original)).Context = original.Context
 		}
 		tooMany := func() error {
 			return engine.Invalid("storage-variant-limit", "predicate %s/%d exceeds go.max_variants (%d) while specializing SQL storage, increase the limit or use sql_variants: shared", id.Name, id.Arity, limit)

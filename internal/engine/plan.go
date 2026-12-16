@@ -3,6 +3,8 @@ package engine
 
 import (
 	"fmt"
+	"iter"
+	"maps"
 	"slices"
 	"strconv"
 
@@ -72,6 +74,9 @@ func (p *Plan) Sources() []language.Source {
 	}
 	return sources
 }
+
+// Literals iterates the fixed values used by the policy.
+func (p *Plan) Literals() iter.Seq[values.GroundTerm] { return maps.Keys(p.programLiterals) }
 
 // Build validates a parsed program and composes the authorization profile.
 func Build(program language.Program, authorization bool, cacheEntries int) (*Plan, error) {

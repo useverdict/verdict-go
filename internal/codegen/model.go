@@ -325,6 +325,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
 		}},
 		Mode: pg.Bindings, Distinct: true, Runtime: b.runtime, Parameterized: []int{0},
+		ContextIDs: b.contextIDMode(), NativeArrayBinds: b.Config.sqlOuter != "",
 	}
 	queryTags := make(map[int]string)
 	if b.Config.SQLVariants == "shared" {
@@ -344,7 +345,6 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	case "filter":
 		req.Query.Terms[2] = values.Variable{Name: "candidate", Type: entity(tag)}
 		req.Candidates = []values.GroundTerm{b.sample(tag)}
-		req.NativeArrayBinds = b.Config.sqlOuter != ""
 	case "sql.exists":
 		req.Fragment = true
 		req.Distinct = false
@@ -486,7 +486,8 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 		req := pg.Request{
 			Query: values.Atom{Name: atom.Name, Terms: slices.Clone(atom.Terms)}, Mode: mode,
 			Distinct: true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
-			MaxStorageVariants: limit,
+			MaxStorageVariants: limit, ContextIDs: b.contextIDMode(),
+			NativeArrayBinds: b.Config.sqlOuter != "",
 		}
 		positions, queryTags := make(map[int]string), make(map[int]string)
 		for i, term := range atom.Terms {
@@ -557,6 +558,13 @@ func parameterNames(params []parameter) []string {
 	return names
 }
 
+func (b *builder) contextIDMode() pg.ContextIDMode {
+	if b.Config.UUIDType == "string" {
+		return pg.TextContextIDs
+	}
+	return pg.TypedContextIDs
+}
+
 func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags map[int]string, runtimeInputs map[string]string) (call, error) {
 	origins := stmt.Origins
 	args := make([]string, len(origins))
@@ -591,12 +599,16 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 		case "context-array":
 			name, rest, _ := strings.Cut(key, ":")
 			arity, rest, _ := strings.Cut(rest, ":")
-			position, _, _ := strings.Cut(rest, ":")
+			position, encoding, _ := strings.Cut(rest, ":")
 			option := b.Context[name+"/"+arity]
 			if option.Name == "" {
 				return call{}, fmt.Errorf("unrecognized context parameter %s", origin)
 			}
-			args[i] = "aot.EncodeArray(call." + option.Name + "[" + position + "])"
+			encoder := "aot.EncodeArray"
+			if encoding == "uuid" {
+				encoder = "aot.EncodeUUIDArray"
+			}
+			args[i] = encoder + "(call." + option.Name + "[" + position + "])"
 			continue
 		}
 		return call{}, fmt.Errorf("unsupported compiled parameter %s", origin)

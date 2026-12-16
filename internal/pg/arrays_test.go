@@ -127,3 +127,61 @@ func TestUUIDCandidateArrayKeepsOnlyCanonicalIdentities(t *testing.T) {
 		})
 	}
 }
+
+func TestContextUUIDArraysFollowRequestShape(t *testing.T) {
+	compiler := specializationCompiler(t, `
+		declare $org_id: Organization;
+		@context declare session_role(User, string, Organization);
+		@table("users", id: "uuid") declare suspended(User);
+		@table("reports", id: "uuid", organization_id: "uuid") declare report(Report, Organization);
+		session_action("org:admin");
+		session_action("org:member");
+		allow(u, "access", org) if session_role(u, role, $org_id) and session_action(role) and org == $org_id;
+		allow(u, "view", r) if report(r, org) and session_role(u, role, org) and session_action(role);
+		deny(u: User, _, _) if suspended(u);
+	`)
+	const id = "a1234567-1234-1234-1234-123456789abc"
+	for _, canonical := range []bool{true, false, true} {
+		user, org := id, id
+		if !canonical {
+			user, org = "admin", "acme"
+		}
+		request := authorizationRequest("access", "Organization", org)
+		request.Query.Terms[0] = values.Identity("User", user)
+		request.Runtime = map[string]values.GroundTerm{"org_id": values.Identity("Organization", org)}
+		request.Context = []values.Fact{{Name: "session_role", Terms: []values.GroundTerm{
+			values.Identity("User", user), values.String("org:admin"), values.Identity("Organization", org),
+		}}}
+		stmt, err := compiler.Prepare(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stmt.SQL, "::uuid[]") != canonical ||
+			!strings.Contains(stmt.SQL, ".v1 IN") ||
+			strings.Contains(stmt.SQL, "t0_value") || strings.Contains(stmt.SQL, "t2_value") ||
+			canonical && strings.Contains(stmt.SQL, "0-9a-f") {
+			t.Errorf("canonical=%t, unexpected SQL:\n%s", canonical, stmt.SQL)
+		}
+	}
+
+	request := authorizationRequest("view", "Report", id)
+	request.Context = []values.Fact{
+		{Name: "session_role", Terms: []values.GroundTerm{values.Identity("User", "alice"), values.String("org:owner"), values.Identity("Organization", "acme")}},
+		{Name: "session_role", Terms: []values.GroundTerm{values.Identity("User", "alice"), values.String("org:member"), values.Identity("Organization", id)}},
+	}
+	for range 2 {
+		stmt, err := compiler.Prepare(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(stmt.SQL, "::uuid[]") != 1 {
+			t.Fatalf("expected UUID storage only for the organization constrained by a table: %s", stmt.SQL)
+		}
+		for i, origin := range stmt.Origins {
+			if strings.HasPrefix(origin, "context-array:session_role:3:1:") &&
+				!reflect.DeepEqual(stmt.Parameters[i], []string{"org:member"}) {
+				t.Fatalf("context arrays lost row alignment: %v", stmt.Parameters)
+			}
+		}
+	}
+}
