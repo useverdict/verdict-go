@@ -16,6 +16,7 @@ const sqlSuffix = ".gen.sql"
 type sqlFile struct {
 	stem, caller string
 	exists       bool
+	parameters   []string
 }
 
 type templateEntry struct {
@@ -27,7 +28,7 @@ type templateEntry struct {
 func templateEntries(m *model) []templateEntry {
 	var entries []templateEntry
 	record := func(c call, stem, caller string, exists, resource bool) {
-		entries = append(entries, templateEntry{c.Index, sqlFile{stem, caller, exists}, resource})
+		entries = append(entries, templateEntry{c.Index, sqlFile{stem, caller, exists, c.ParameterLabels}, resource})
 	}
 	for _, resource := range m.Resources {
 		for _, variant := range resource.Variants {
@@ -118,18 +119,22 @@ func sqlSlug(name string) string {
 	return slug[:min(len(slug), 100)]
 }
 
-func renderSQL(template aot.Template, file sqlFile, digest [32]byte) []byte {
+func typedLabel(name, tag string) string {
+	return name + " (" + entity(tag) + ")"
+}
+
+func renderSQL(template aot.Template, file sqlFile) []byte {
 	var out strings.Builder
 	out.WriteString(sqlHeader)
-	fmt.Fprintf(&out, "-- Policy SHA-256: %x\n-- Parameters: ", digest)
-	if len(template.ParameterOrigins) == 0 {
+	out.WriteString("-- Parameters: ")
+	if len(file.parameters) == 0 {
 		out.WriteString("none")
 	}
-	for i, origin := range template.ParameterOrigins {
+	for i, label := range file.parameters {
 		if i != 0 {
 			out.WriteString(", ")
 		}
-		fmt.Fprintf(&out, "$%d = %s", i+1, origin)
+		fmt.Fprintf(&out, "$%d = %s", i+1, label)
 	}
 	out.WriteByte('\n')
 	if file.exists {
@@ -161,7 +166,9 @@ func formatSQL(sql string) string {
 				if prev == "(" {
 					subquery[depth] = true
 				}
-			case "FROM", "WHERE", "AND", "OR", "UNION", "HAVING", "LIMIT", "OFFSET":
+			case "JOIN":
+				line = line || gap != "" && prev != "CROSS" && prev != "LEFT" && prev != "INNER"
+			case "CROSS", "LEFT", "INNER", "FROM", "WHERE", "AND", "OR", "UNION", "HAVING", "LIMIT", "OFFSET":
 				line = line || gap != ""
 			}
 		}

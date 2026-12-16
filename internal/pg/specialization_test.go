@@ -49,7 +49,7 @@ func TestSpecializeRuntimeAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `g0."org" = $3::uuid`, `g0."distance" < g0."depth"`} {
+	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `documents_row."org" = $3::uuid`, `documents_row."distance" < documents_row."depth"`} {
 		if !strings.Contains(stmt.SQL, want) {
 			t.Errorf("missing %s in %s", want, stmt.SQL)
 		}
@@ -112,10 +112,10 @@ func TestSpecializeForwardedAction(t *testing.T) {
 				t.Errorf("redundant %s tag in %s", tag, stmt.SQL)
 			}
 		}
-		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || strings.Contains(stmt.SQL, literal("viewer")) || strings.Count(stmt.SQL, literal("editor")) != 1 || strings.Contains(stmt.SQL, "root.t1_value") || strings.Contains(stmt.SQL, `"role" IS NOT NULL`)) {
+		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || strings.Contains(stmt.SQL, stringLiteral("viewer")) || strings.Count(stmt.SQL, stringLiteral("editor")) != 1 || strings.Contains(stmt.SQL, "FROM (SELECT") || strings.Contains(stmt.SQL, `"role" IS NOT NULL`)) {
 			t.Errorf("edit: %+v", stmt)
 		}
-		if action == "staff" && (!strings.Contains(stmt.SQL, literal("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
+		if action == "staff" && (!strings.Contains(stmt.SQL, stringLiteral("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
 			t.Errorf("staff: %+v", stmt)
 		}
 	}
@@ -135,8 +135,8 @@ func TestSpecializeDeclaredScalarTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, `g0."rank" < `) ||
-		!strings.Contains(stmt.SQL, `g0."name" COLLATE "C" >= `) || !strings.Contains(stmt.SQL, `g0."active" > `) {
+	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, `members_row."rank" < `) ||
+		!strings.Contains(stmt.SQL, `members_row."name"::text COLLATE "C" >= `) || !strings.Contains(stmt.SQL, `members_row."active" > `) {
 		t.Fatal(stmt.SQL)
 	}
 }

@@ -50,7 +50,7 @@ func Generate(configPath string, check bool) error {
 		}
 	}
 	if cfg.SQL != nil {
-		if err := generateSQL(configPath, *cfg.SQL, source, digest, files); err != nil {
+		if err := generateSQL(configPath, *cfg.SQL, source, files); err != nil {
 			return fmt.Errorf("%s: %w", configPath, err)
 		}
 	}
@@ -79,7 +79,7 @@ func generateGo(dir string, cfg goConfig, source []byte, digest [32]byte, files 
 	sqlFiles := templateFiles(m)
 	sqlDir := filepath.Join(out, "sql")
 	for i, file := range sqlFiles {
-		files[filepath.Join(sqlDir, file.stem+sqlSuffix)] = renderSQL(m.Templates[i], file, digest)
+		files[filepath.Join(sqlDir, file.stem+sqlSuffix)] = renderSQL(m.Templates[i], file)
 	}
 	if err := render(filepath.Join(out, fileName), "", emitClient(m, sqlFiles)); err != nil {
 		return err

@@ -36,8 +36,8 @@ func TestFiniteLiteralProjection(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if unit := strings.Contains(stmt.SQL, "AS g0(unit)"); unit != tc.dead {
-				t.Fatalf("unit projection = %t, want %t:\n%s", unit, tc.dead, stmt.SQL)
+			if onlyFilter := strings.Count(stmt.SQL, `"role"`) == 1; onlyFilter != tc.dead {
+				t.Fatalf("role used only by its scan filter = %t, want %t:\n%s", onlyFilter, tc.dead, stmt.SQL)
 			}
 			if !strings.Contains(stmt.SQL, `"role" IN (`) || strings.Contains(stmt.SQL, ".t0_value IN (") {
 				t.Fatalf("expected finite filter at the role scan:\n%s", stmt.SQL)
@@ -68,7 +68,7 @@ func TestCorrelatedProjectionNeedsEveryArm(t *testing.T) {
 				strings.Contains(stmt.SQL, "verdict_outer.value = verdict_outer.value") {
 				t.Fatalf("expected a single outer non-null guard and no self-equality:\n%s", stmt.SQL)
 			}
-			if kept := strings.Contains(stmt.SQL, "root.t2_value"); kept != (tc.extra != "") {
+			if kept := strings.Contains(stmt.SQL, `allow_row."doc"`); kept != (tc.extra != "") {
 				t.Fatalf("outer resource projection = %t:\n%s", kept, stmt.SQL)
 			}
 		})

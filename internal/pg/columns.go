@@ -175,7 +175,7 @@ func (r *renderer) relationTerm(relation engine.Relation, alias string, index in
 	if column.tag != "" {
 		tag = literal(column.tag)
 	}
-	value := fmt.Sprintf("%s.t%d_value", alias, index)
+	value := alias + "." + r.valueColumn(relation, index)
 	return physicalTerm(tag, value, column.physical)
 }
 
@@ -190,6 +190,13 @@ func physicalTerm(tag, sql, physical string) termSQL {
 	}
 }
 
+func (r *renderer) valueColumn(relation engine.Relation, index int) string {
+	if names := r.columnNames[relation]; names != nil {
+		return names[index]
+	}
+	return fmt.Sprintf("t%d_value", index)
+}
+
 func (r *renderer) relationColumns(relation engine.Relation) []string {
 	if relation.Arity == 0 || r.layouts[relation] == nil {
 		return columns(relation.Arity)
@@ -202,7 +209,7 @@ func (r *renderer) relationColumns(relation engine.Relation) []string {
 		if column.tag == "" {
 			names = append(names, fmt.Sprintf("t%d_tag", i))
 		}
-		names = append(names, fmt.Sprintf("t%d_value", i))
+		names = append(names, r.valueColumn(relation, i))
 	}
 	if len(names) == 0 {
 		return []string{"unit"}
@@ -225,30 +232,35 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 		if dst.tag == "" {
 			list = append(list, term.tag)
 		}
-		expression := term.value
-		switch dst.physical {
-		case "":
-		case "text":
-			if term.rawText || term.physical == "" {
-				if term.rawText {
-					// Mappings accept both text and varchar. Recursive CTEs
-					// require the seed and recursive step to agree exactly.
-					expression += "::text"
-				}
-				expression = collateC(expression)
-			}
-		default:
-			expression = term.native
-			if dst.physical != term.physical {
-				expression = "(" + expression + ")::" + dst.physical
-			}
-		}
+		expression := projectValue(term, dst.physical)
 		list = append(list, expression)
 	}
 	if len(list) == 0 {
 		return "1"
 	}
 	return strings.Join(list, ", ")
+}
+
+func projectValue(term termSQL, physical string) string {
+	expression := term.value
+	switch physical {
+	case "":
+	case "text":
+		if term.rawText || term.physical == "" {
+			if term.rawText {
+				// Mappings accept both text and varchar. Recursive CTEs
+				// require the seed and recursive step to agree exactly.
+				expression += "::text"
+			}
+			expression = collateC(expression)
+		}
+	default:
+		expression = term.native
+		if physical != term.physical {
+			expression = "(" + expression + ")::" + physical
+		}
+	}
+	return expression
 }
 
 // scalarEquality preserves canonical UUID identity when comparing UUID storage
@@ -267,11 +279,27 @@ func (r *renderer) scalarEquality(a, b termSQL) string {
 	if b.physical == "uuid" && (a.physical == "text" || a.parameter != "") {
 		return b.native + " = " + a.nativeBound("uuid")
 	}
-	left, right := strings.TrimSuffix(a.value, cCollation), strings.TrimSuffix(b.value, cCollation)
-	if r.request.DefensiveCollation || (a.rawText || b.rawText) && !a.bindOrConstant() && !b.bindOrConstant() {
+	left, right := comparableText(a, b)
+	if r.request.DefensiveCollation || a.collated || b.collated ||
+		(a.rawText || b.rawText) && !a.bindOrConstant() && !b.bindOrConstant() {
 		left = collateC(left)
 	}
 	return left + " = " + right
+}
+
+func comparableText(a, b termSQL) (string, string) {
+	left, right := strings.TrimSuffix(a.value, cCollation), strings.TrimSuffix(b.value, cCollation)
+	if a.anchorsText() && b.constant {
+		right = strings.TrimSuffix(right, "::text")
+	}
+	if b.anchorsText() && a.constant {
+		left = strings.TrimSuffix(left, "::text")
+	}
+	return left, right
+}
+
+func (term termSQL) anchorsText() bool {
+	return term.rawText || term.physical == "text" && term.input != ""
 }
 
 func (r *renderer) literalTerm(term values.GroundTerm, sql string) termSQL {
@@ -288,7 +316,7 @@ func (r *renderer) comparisonEquality(left, right termSQL, negated bool) string 
 	if negated {
 		left.parameter, right.parameter = "", ""
 		// A failed canonical UUID conversion compares unequal to a valid UUID.
-		return "(" + r.equal(left, right) + " IS NOT TRUE)"
+		return "(" + r.equal(left, right) + ") IS NOT TRUE"
 	}
 	return r.equal(left, right)
 }
@@ -319,12 +347,22 @@ func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) str
 		items := make([]string, len(literals))
 		for i, v := range literals {
 			items[i] = r.ground(v, "program").native
+			if term.physical == "text" {
+				items[i] = strings.TrimSuffix(items[i], "::text")
+			}
 		}
-		return "(" + left + " IN (" + strings.Join(items, ", ") + "))"
+		return left + " IN (" + strings.Join(items, ", ") + ")"
 	}
 	tests := make([]string, len(literals))
 	for i, value := range literals {
 		tests[i] = r.equal(term, r.ground(value, "program"))
+	}
+	if len(tests) == 1 {
+		test := tests[0]
+		if strings.HasPrefix(test, "(") {
+			return test[1 : len(test)-1]
+		}
+		return test
 	}
 	return "(" + strings.Join(tests, " OR ") + ")"
 }
