@@ -31,25 +31,53 @@ func TestPolicyLiteralRejectsBareNewline(t *testing.T) {
 	}
 }
 
-func TestProfileHeader(t *testing.T) {
-	for _, source := range []string{
-		`@profile("general") @database("postgres")`,
-		`@database("postgres") @profile("general")`,
+func TestRootDirectivePlacement(t *testing.T) {
+	const table = `@table("rows", id: "id") declare row(id: int); `
+	const statements = table + `
+		p(1);
+		q(x) if p(x);
+		declare $minimum: int;
+		const $maximum = 10;
+		test "local" { query { p(1); } }
+	`
+	for _, tc := range []struct{ name, source, profile string }{
+		{"profile first", `@profile("general") @database("postgres")`, "general"},
+		{"database first", `@database("postgres") @profile("general")`, "general"},
+		{"database between declarations", table + `@database("postgres"); declare p(value: int); p(1); @profile("authorization");`, "authorization"},
+		{"database last", statements + `@profile("general") @database("postgres")`, "general"},
+		{"profile last", statements + `@database("postgres") @profile("authorization")`, "authorization"},
 	} {
-		program, err := Parse(source)
-		if err != nil || program.Profile != "general" {
-			t.Errorf("Parse(%q) profile = %q, err = %v", source, program.Profile, err)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			program, err := Parse(tc.source)
+			if err != nil || program.Profile != tc.profile {
+				t.Errorf("profile = %q, err = %v; want %q", program.Profile, err, tc.profile)
+			}
+		})
 	}
-	for _, source := range []string{
-		`@database("postgres") @profile("other")`,
-		`@database("postgres") @profile("general") @profile("authorization")`,
-		`@database("postgres") p(1); @profile("authorization")`,
-		`@database("postgres") test "local" { query { @profile("general") } }`,
+}
+
+func TestRootDirectiveErrors(t *testing.T) {
+	const database = `@database("postgres") `
+	const profile = `@profile("general") `
+	const table = `@table("rows", id: "id") `
+	const declaration = `declare row(id: int); `
+	for _, tc := range []struct{ name, source, message string }{
+		{"missing database", profile + table + declaration, "expected @database"},
+		{"duplicate database", database + table + declaration + database, "@database must appear only once"},
+		{"duplicate profile", database + profile + table + declaration + `@profile("authorization")`, "@profile must appear only once"},
+		{"unknown profile", database + `@profile("other")`, "unknown validation profile"},
+		{"database in test", `test "local" { @database("postgres") }`, "@database is only allowed at root scope"},
+		{"profile in test", database + `test "local" { query { @profile("general") } }`, "@profile is only allowed at root scope"},
+		{"database after table", table + database + declaration, `expected "declare", got "@database"`},
+		{"profile after where", database + table + `@where(id != null) ` + profile + declaration, `expected "declare", got "@profile"`},
+		{"profile after context", database + `@context ` + profile + declaration, `expected "declare", got "@profile"`},
 	} {
-		if _, err := Parse(source); err == nil {
-			t.Errorf("Parse(%q) accepted an invalid profile directive", source)
-		}
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := Parse(tc.source)
+			if err == nil || !strings.Contains(err.Error(), tc.message) {
+				t.Fatalf("expected %q, got %v", tc.message, err)
+			}
+		})
 	}
 }
 
