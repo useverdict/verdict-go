@@ -151,6 +151,9 @@ func formatSQL(sql string) string {
 		text := sql[token.Start:token.End]
 		gap := sql[end:token.Start]
 		line := strings.ContainsAny(gap, "\r\n")
+		if token.Kind == sqllex.Comment && strings.HasPrefix(text, "/*") {
+			line = true
+		}
 		if token.Kind == sqllex.Word {
 			switch text {
 			case "SELECT", "WITH":
@@ -179,7 +182,10 @@ func formatSQL(sql string) string {
 		if text == "(" {
 			depth++
 		}
-		end, prev = token.End, text
+		end = token.End
+		if token.Kind != sqllex.Comment {
+			prev = text
+		}
 	}
 	out.WriteByte('\n')
 	return out.String()

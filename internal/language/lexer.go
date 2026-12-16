@@ -10,10 +10,13 @@ import (
 type token struct {
 	text string
 	at   int
+	doc  string
 }
 
-func lex(source string) ([]token, error) {
+func lex(source string, captureDocs bool) ([]token, error) {
 	var tokens []token
+	var documentation []string
+	previousEnd := 0
 	for i := 0; i < len(source); {
 		start := i
 		ch, width := utf8.DecodeRuneInString(source[i:])
@@ -30,6 +33,20 @@ func lex(source string) ([]token, error) {
 				return tokens, nil
 			}
 			i += end
+			if captureDocs {
+				lines := strings.Count(source[previousEnd:start], "\n")
+				if lines != 1 {
+					documentation = documentation[:0]
+				}
+				if lines > 0 || previousEnd == 0 {
+					markerEnd := start + 1
+					if ch == '/' {
+						markerEnd++
+					}
+					documentation = append(documentation, strings.TrimSpace(source[markerEnd:i]))
+				}
+				previousEnd = i
+			}
 			continue
 		case strings.HasPrefix(source[start:], "/*"):
 			end := strings.Index(source[start+2:], "*/")
@@ -37,6 +54,8 @@ func lex(source string) ([]token, error) {
 				return nil, fmt.Errorf("unterminated comment at byte %d", start)
 			}
 			i = start + 2 + end + 2
+			documentation = documentation[:0]
+			previousEnd = i
 			continue
 		case ch == '"':
 			for i < len(source) && source[i] != '"' {
@@ -66,7 +85,13 @@ func lex(source string) ([]token, error) {
 		default:
 			return nil, fmt.Errorf("unexpected character %q at byte %d", ch, start)
 		}
-		tokens = append(tokens, token{source[start:i], start})
+		t := token{text: source[start:i], at: start}
+		if len(documentation) > 0 && strings.Count(source[previousEnd:start], "\n") == 1 {
+			t.doc = strings.TrimSpace(strings.Join(documentation, " "))
+		}
+		tokens = append(tokens, t)
+		documentation = documentation[:0]
+		previousEnd = i
 	}
 	return tokens, nil
 }

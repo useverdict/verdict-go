@@ -58,12 +58,50 @@ func Fragment(template Template, args []any, start int, physical, columnMarker, 
 
 var columnIdentifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{M}\p{N}_$]*$`)
 
-// CleanSQL removes the metadata header and outer whitespace from embedded SQL.
+// CleanSQL removes the metadata header, block comments, and outer whitespace from embedded SQL.
 func CleanSQL(sql string) string {
 	for strings.HasPrefix(sql, "--") {
 		_, sql, _ = strings.Cut(sql, "\n")
 	}
-	return strings.TrimSpace(sql)
+	if !strings.Contains(sql, "/*") {
+		return strings.TrimSpace(sql)
+	}
+	var out strings.Builder
+	end := 0
+	for token := range sqllex.Tokens(sql) {
+		if token.Kind != sqllex.Comment || !strings.HasPrefix(sql[token.Start:token.End], "/*") {
+			continue
+		}
+		before := sql[end:token.Start]
+		after := sql[token.End:]
+		lineStart := strings.LastIndexAny(before, "\r\n") + 1
+		startsLine := lineStart > 0 || end == 0 || sql[end-1] == '\n' || sql[end-1] == '\r'
+		if startsLine && strings.Trim(before[lineStart:], " \t\f\v") == "" {
+			lineEnd := strings.IndexAny(after, "\r\n")
+			if lineEnd < 0 {
+				lineEnd = len(after)
+			}
+			if strings.Trim(after[:lineEnd], " \t\f\v") == "" {
+				out.WriteString(before[:lineStart])
+				end = token.End + lineEnd
+				if strings.HasPrefix(sql[end:], "\r\n") {
+					end += 2
+				} else if end < len(sql) {
+					end++
+				}
+				continue
+			}
+		}
+		out.WriteString(before)
+		if token.Start > 0 && len(after) > 0 &&
+			!strings.ContainsRune(" \t\r\n\f\v", rune(sql[token.Start-1])) &&
+			!strings.ContainsRune(" \t\r\n\f\v", rune(after[0])) {
+			out.WriteByte(' ')
+		}
+		end = token.End
+	}
+	out.WriteString(sql[end:])
+	return strings.TrimSpace(out.String())
 }
 
 func composeFragment(sql string, count, start int, marker, column string) (string, error) {

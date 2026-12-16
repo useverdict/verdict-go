@@ -12,18 +12,26 @@ import (
 // distributeRule pushes the surrounding conjunction into each combination of
 // positive producer arms. Negated producers retain their whole union so a
 // matching row in any arm still denies the result.
-func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause) []string {
-	var branches []string
+func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause) []sqlArm {
+	var branches []sqlArm
 	chosen := make(map[int]string)
+	selected := make([]sqlArm, len(clause.Joins))
 	var expand func(int)
 	expand = func(position int) {
 		if position == len(clause.Joins) {
-			branches = append(branches, r.rule(relation, clause, false, chosen))
+			arm := r.ruleArm(relation, clause, false, chosen)
+			for _, input := range selected {
+				for _, description := range input.provenance {
+					arm.provenance = appendDescription(arm.provenance, description)
+				}
+			}
+			branches = append(branches, arm)
 			return
 		}
 		join := clause.Joins[position]
 		for _, arm := range r.boundArms[join.Relation] {
-			chosen[join.Index] = arm
+			chosen[join.Index] = arm.sql
+			selected[position] = arm
 			expand(position + 1)
 		}
 	}
@@ -34,15 +42,16 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 // boundPredicate uses a separate probe for each arm. Scoping the caller's
 // column before introducing mapped tables also keeps unqualified references
 // from binding to an identically named column inside a probe.
-func (r *renderer) boundPredicate(root engine.Relation, arms []string, value termSQL, tests []string) string {
+func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, value termSQL, tests []string) string {
 	outer := r.request.Outer
 	if outer != nil {
 		tests = append(tests, r.equal(value, r.outerTerm()))
 	}
 	probes := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		source := r.derivedInput(root, r.alias("root"), arm)
-		probes = append(probes, "EXISTS (SELECT 1 FROM "+source+where(tests)+")")
+		source := r.derivedInput(root, r.alias("root"), arm.sql)
+		probe := annotateSQL("SELECT 1 FROM "+source+where(tests), "", arm.provenance)
+		probes = append(probes, "EXISTS ("+probe+")")
 	}
 	predicate := strings.Join(probes, " OR ")
 	if outer == nil {
@@ -100,7 +109,12 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 			}
 		}
 		tests := r.conditions(join.Relation, join.Terms, alias, bound, "program")
-		r.gates = append(r.gates, "EXISTS (SELECT 1 FROM "+r.input(join.Relation, alias)+where(tests)+")")
+		var notes []string
+		for _, clause := range def.Clauses {
+			notes = appendDescription(notes, clauseDescription(clause))
+		}
+		probe := annotateSQL("SELECT 1 FROM "+r.input(join.Relation, alias)+where(tests), "Actor gate · ", notes)
+		r.gates = append(r.gates, "EXISTS ("+probe+")")
 		return &rest
 	}
 	return def

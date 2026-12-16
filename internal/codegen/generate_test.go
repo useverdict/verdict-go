@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"useverdict.dev/go/verdict/aot"
 )
 
 func TestGenerateDetectsPolicyDriftAndRemovesStaleFake(t *testing.T) {
@@ -357,5 +358,90 @@ sql:
 	}
 	if _, err := os.Stat(filepath.Join(dir, "fragments", "document_read_filter.gen.sql")); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("stale filter remains: %v", err)
+	}
+}
+
+func TestGenerateRuleProvenance(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(name string) string {
+		t.Helper()
+		body, err := os.ReadFile(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(body)
+	}
+	write("policy.vd", `@database("postgres")
+@table("grants", actor: "uuid", document: "uuid") declare granted(User, Document);
+@table("owners", actor: "uuid", document: "uuid") declare owns(User, Document);
+@table("suspended", actor: "uuid") declare suspended(User);
+// Owners may read. */ /*/ "$99"
+allow(u, "read", d) if owns(u, d);
+# Direct document share.
+allow(u, "read", d) if granted(u, d);
+// Suspended users cannot read.
+deny(u: User, _, _) if suspended(u);
+`)
+	write("list.sql.tmpl", "-- name: List :many\nSELECT m.id FROM documents AS m WHERE /* verdict: document_read_exists_correlated */;\n")
+	const yaml = `version: 1
+policy: policy.vd
+go:
+  out: sdk
+  authorize:
+    Document:
+      actions: [read]
+      operations: [can, sql.exists]
+sql:
+  out: fragments
+  placeholder_style: sqlc
+  outer_column: m.id
+  authorize:
+    Document:
+      actions: [read]
+      operations: [sql.exists_correlated]
+  templates:
+    - src: list.sql.tmpl
+`
+	generate := func(yaml string) {
+		t.Helper()
+		path := filepath.Join(dir, "verdict.gen.yaml")
+		write("verdict.gen.yaml", yaml)
+		if err := Generate(path, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const can = "sdk/sql/document_read_can.gen.sql"
+	const exists = "sdk/sql/document_read_exists.gen.sql"
+	generate(yaml)
+	plainCan, plainExists := read(can), read(exists)
+	generate(strings.Replace(yaml, "go:\n", "go:\n  sql_comments: true\n", 1))
+	for path, plain := range map[string]string{can: plainCan, exists: plainExists} {
+		annotated := read(path)
+		if !strings.Contains(annotated, "Direct document share. · allow(u, \"read\", d) <- granted */") ||
+			!strings.Contains(annotated, "Owners may read. * / / * / \"$99\"") {
+			t.Errorf("missing sanitized provenance in %s:\n%s", path, annotated)
+		}
+		if aot.CleanSQL(annotated) != aot.CleanSQL(plain) {
+			t.Errorf("provenance changed the wire SQL for %s:\n%s\n%s", path, aot.CleanSQL(annotated), aot.CleanSQL(plain))
+		}
+	}
+	if strings.Contains(read("list.gen.sql"), "Direct document share.") {
+		t.Fatal("go.sql_comments also annotated the SQL target")
+	}
+	generate(strings.Replace(yaml, "sql:\n", "sql:\n  sql_comments: true\n", 1))
+	if read(can) != plainCan {
+		t.Fatal("sql.sql_comments also annotated the Go target")
+	}
+	for _, path := range []string{"list.gen.sql", "fragments/document_read_exists_correlated.gen.sql"} {
+		body := read(path)
+		if !strings.Contains(body, "Suspended users cannot read.") || !strings.Contains(body, "sqlc.arg(actor_id)") {
+			t.Errorf("missing gate provenance or sqlc parameter in %s:\n%s", path, body)
+		}
 	}
 }

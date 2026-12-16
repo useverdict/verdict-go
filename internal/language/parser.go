@@ -18,6 +18,7 @@ type parser struct {
 	lookups        []Goal
 	attributeIndex int
 	inBody         bool
+	captureDocs    bool
 	facts          []values.Atom
 	err            error
 }
@@ -26,11 +27,20 @@ var literalUnescaper = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
 
 // Parse captures program rules and inline relation declarations.
 func Parse(text string) (Program, error) {
-	tokens, err := lex(text)
+	return parse(text, false)
+}
+
+// ParseWithRuleDocs captures source descriptions for generated SQL.
+func ParseWithRuleDocs(text string) (Program, error) {
+	return parse(text, true)
+}
+
+func parse(text string, captureDocs bool) (Program, error) {
+	tokens, err := lex(text, captureDocs)
 	if err != nil {
 		return Program{}, err
 	}
-	p := parser{tokens: tokens}
+	p := parser{tokens: tokens, captureDocs: captureDocs}
 	var program Program
 	hasDatabase := false
 	for p.peek() != "" && p.err == nil {
@@ -86,7 +96,7 @@ func Parse(text string) (Program, error) {
 
 // ParseAtom reads one query or grounded fixture literal in program syntax.
 func ParseAtom(text string) (values.Atom, error) {
-	tokens, err := lex(text)
+	tokens, err := lex(text, false)
 	if err != nil {
 		return values.Atom{}, err
 	}
@@ -192,6 +202,7 @@ func (p *parser) declarationTerm() SignatureTerm {
 
 func (p *parser) rule(program *Program) {
 	index := p.rules
+	doc := p.tokens[p.index].doc
 	p.rules++
 	if p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == ":" {
 		p.name()
@@ -205,7 +216,11 @@ func (p *parser) rule(program *Program) {
 	}
 	p.inBody = true
 	for _, body := range p.disjunction() {
-		program.Rules = append(program.Rules, Rule{Index: index, Head: head, Body: body})
+		rule := Rule{Index: index, Head: head, Body: body}
+		if p.captureDocs {
+			rule.Provenance = ruleProvenance(doc, head.Name, body)
+		}
+		program.Rules = append(program.Rules, rule)
 	}
 	p.inBody = false
 	p.take(";")

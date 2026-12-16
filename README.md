@@ -193,6 +193,8 @@ The generator defaults to `go.sql_variants: specialized`. It selects SQL by acto
 
 In a custom query, leave an entity variable unqualified to infer its supported types from the policy. For a variable with multiple entity types, the generated method accepts an `EntityRef`. Construct it with a generated function such as `User(userID)` or `ServiceAccount(serviceID)`. A polymorphic result also returns an `EntityRef`, whose `Identity()` method gives the entity type and ID.
 
+Set `sql_comments: true` under `go:` or `sql:` to include rule summaries and preceding `//` or `#` doc comments at branch boundaries in generated SQL files. Each target defaults to `false`. Generated Go clients strip block comments when loading embedded SQL.
+
 Text equality assumes deterministic PostgreSQL collations, as checked by `VerifyTables`. If you manage schema verification separately and use nondeterministic collations, set `go.defensive_collation: true` to require byte equality. Set `DefensiveCollation: true` on `SQLCompilerConfig` or the client `Config` for the same behavior when compiling SQL at runtime.
 
 ### Generate SQL for sqlc

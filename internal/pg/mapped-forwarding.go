@@ -18,8 +18,8 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 		r.request.Outer != nil || r.request.Projection != nil {
 		return "", false
 	}
-	sources, positions := forwardingSources(definitions, root)
-	if len(sources) == 0 {
+	target, positions, notes := followForwarding(definitions, root)
+	if target == nil || target.Recursive || len(target.Rules) != 0 || len(target.Sources) == 0 {
 		return "", false
 	}
 
@@ -43,7 +43,7 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 
 	draft := *r
 	var branches []string
-	for _, source := range sources {
+	for _, source := range target.Sources {
 		if source.Where != nil || slices.ContainsFunc(source.Columns, func(col language.Column) bool {
 			return language.PhysicalType(col.Physical) != "text" || col.Literal != nil
 		}) {
@@ -84,6 +84,11 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 	if len(branches) == 0 {
 		return "", false
 	}
+	if len(branches) > 1 {
+		for i, branch := range branches {
+			branches[i] = annotateSQL(branch, "", notes)
+		}
+	}
 	*r = draft
 	for _, pos := range outputs {
 		r.output.Bindings = append(r.output.Bindings, r.request.Query.Terms[pos].(values.Variable).Name)
@@ -97,44 +102,37 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 	return strings.Join(branches, " UNION "), true
 }
 
-// forwardingSources follows a single positive call per derived relation and
-// tracks each query position to its mapped column. A permutation retains the
-// entire tuple so that set deduplication can move to the leaf.
-func forwardingSources(definitions []*engine.Definition, root engine.Relation) ([]language.Source, []int) {
-	target, positions := followForwarding(definitions, root)
-	if target == nil || target.Recursive || len(target.Rules) != 0 {
-		return nil, nil
-	}
-	return target.Sources, positions
-}
-
-// followForwarding retains the first relation that needs its own evaluation.
-func followForwarding(definitions []*engine.Definition, root engine.Relation) (*engine.Definition, []int) {
+// followForwarding tracks each query position through a chain of rules that
+// forward the whole tuple. It stops at the first relation that needs evaluation.
+func followForwarding(definitions []*engine.Definition, root engine.Relation) (*engine.Definition, []int, []string) {
 	positions := make([]int, root.Arity)
 	for pos := range positions {
 		positions[pos] = pos
 	}
 	seen := make(map[engine.Relation]bool)
+	var notes []string
 	for {
 		i := slices.IndexFunc(definitions, func(def *engine.Definition) bool { return def.Relation == root })
 		if i < 0 || seen[root] {
-			return nil, nil
+			return nil, nil, nil
 		}
 		seen[root] = true
 		def := definitions[i]
 		if len(def.Context) != 0 || len(def.Facts) != 0 {
-			return nil, nil
+			return nil, nil, nil
 		}
 		if def.Recursive || len(def.Sources) != 0 || len(def.Rules) != 1 {
-			return def, positions
+			return def, positions, notes
 		}
-		target, permutation, ok := forwardingStep(def.Rules[0])
+		rule := def.Rules[0]
+		target, permutation, ok := forwardingStep(rule)
 		if !ok {
-			return def, positions
+			return def, positions, notes
 		}
 		for pos := range positions {
 			positions[pos] = permutation[positions[pos]]
 		}
+		notes = appendDescription(notes, ruleDescription(rule.Provenance, rule.Head.Terms, nil))
 		root = target
 	}
 }

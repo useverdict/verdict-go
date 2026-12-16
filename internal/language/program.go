@@ -46,9 +46,10 @@ type SignatureTerm struct {
 
 // Rule defines its head for each successful execution of the conjunctive body.
 type Rule struct {
-	Index int
-	Head  values.Atom
-	Body  []Goal
+	Index      int
+	Head       values.Atom
+	Body       []Goal
+	Provenance *RuleProvenance
 }
 
 // Goal is either a predicate invocation or a comparison.

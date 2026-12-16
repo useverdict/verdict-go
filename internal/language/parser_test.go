@@ -194,3 +194,34 @@ func TestWhereParsing(t *testing.T) {
 		}
 	}
 }
+
+func TestRuleDocumentation(t *testing.T) {
+	program, err := ParseWithRuleDocs(`@database("postgres")
+// Intervening declaration.
+declare source(string); // Trailing text.
+//
+# First line.
+  // Second line.
+label: one(x) if source(x) or not source(x);
+
+// Detached by a blank line.
+
+two(x) if source(x); // Detached trailing comment.
+/*
+// Part of a block comment. */
+three(x) if source(x);
+// Attached to a fact.
+source("fact");
+four(x) if source(x);
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"First line. Second line.", "First line. Second line.", "", "", ""}
+	for i, rule := range program.Rules {
+		doc := rule.Provenance.Doc
+		if doc != want[i] {
+			t.Errorf("rule %d documentation = %q, want %q", i, doc, want[i])
+		}
+	}
+}

@@ -10,6 +10,7 @@ import (
 type Clause struct {
 	Head           values.Atom
 	Index          int
+	Provenance     *language.RuleProvenance
 	Recursive      bool
 	Joins          []Join
 	Equalities     []Assignment
@@ -48,7 +49,7 @@ type Test struct {
 // LowerClause prepares bindings and checks comparison and recursion constraints
 // before any backend renders this clause.
 func LowerClause(rule language.Rule) (Clause, error) {
-	clause := Clause{Head: rule.Head, Index: rule.Index}
+	clause := Clause{Head: rule.Head, Index: rule.Index, Provenance: rule.Provenance}
 	bound := make(map[string]bool)
 	recursive := 0
 	id := Of(rule.Head)

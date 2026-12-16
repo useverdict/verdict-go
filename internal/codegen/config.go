@@ -22,6 +22,7 @@ type config struct {
 const defaultMaxVariants = 64
 
 type goConfig struct {
+	SQLComments        bool                      `yaml:"sql_comments"`
 	SQLVariants        string                    `yaml:"sql_variants"`
 	MaxVariants        int                       `yaml:"max_variants"`
 	Package            string                    `yaml:"package"`
