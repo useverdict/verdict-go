@@ -105,7 +105,7 @@ type renderer struct {
 	output             Statement
 	names              map[engine.Relation]string
 	inline             map[engine.Relation]string
-	boundArms          map[engine.Relation][]string
+	boundArms          map[engine.Relation][]sqlArm
 	literalScans       map[engine.Relation][][]values.GroundTerm
 	fixed              map[engine.Relation][]engine.Demand
 	flat               map[engine.Relation]language.Source
@@ -235,7 +235,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	bounded := request.Mode == Check || request.Outer != nil && request.Correlated
 	inline := optimize && inlineMembership && inlineForMembership(definitions, root, bounded)
 	if bounded && inline {
-		r.boundArms = make(map[engine.Relation][]string, len(definitions))
+		r.boundArms = make(map[engine.Relation][]sqlArm, len(definitions))
 	}
 	r.output.Predicate = r.actorWalk || request.Outer != nil && inline && (!request.Outer.Direct || r.boundArms != nil)
 	if request.Outer != nil && !request.Outer.Direct && !r.output.Predicate {
@@ -361,40 +361,57 @@ func (r *renderer) finish(query string, maxParameters, maxSQLBytes int) (Stateme
 // definition renders the producer separately from its CTE or derived-table declaration.
 func (r *renderer) definition(definition *engine.Definition) (string, []string) {
 	name := r.names[definition.Relation]
-	var seeds, steps []string
+	var seeds []sqlArm
+	var steps []string
 	walk, linear := r.walks[definition.Relation]
 	reverse := linear && r.canReverse(definition.Relation, walk.LinearStep)
 	for _, source := range definition.Sources {
-		seeds = append(seeds, r.source(definition.Relation, source))
+		seeds = append(seeds, sqlArm{sql: r.source(definition.Relation, source)})
 	}
 	for _, fact := range definition.Facts {
-		seeds = append(seeds, r.fact(definition.Relation, fact, "program"))
+		seeds = append(seeds, sqlArm{sql: r.fact(definition.Relation, fact, "program")})
 	}
 	if len(definition.Context) != 0 {
 		input, terms := r.contextScan(definition, contextStorage(definition))
-		seeds = append(seeds, selectPrefix(r.deduplicateSeeds[definition.Relation])+r.selectTerms(definition.Relation, terms, nil, "", nil, -1)+" FROM "+input)
+		seeds = append(seeds, sqlArm{sql: selectPrefix(r.deduplicateSeeds[definition.Relation]) + r.selectTerms(definition.Relation, terms, nil, "", nil, -1) + " FROM " + input})
 	}
 	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
-		seeds = []string{"(" + strings.Join(seeds, "\nUNION\n") + ")"}
+		parts := make([]string, len(seeds))
+		for i, seed := range seeds {
+			parts[i] = seed.sql
+		}
+		seeds = []sqlArm{{sql: "(" + strings.Join(parts, "\nUNION\n") + ")"}}
 	}
 	for _, clause := range definition.Clauses {
 		if clause.Recursive {
 			if !reverse {
-				steps = append(steps, r.rule(definition.Relation, clause, false, nil))
+				step := r.ruleArm(definition.Relation, clause, false, nil)
+				steps = append(steps, step.render("Recursive step · "))
 			}
 		} else if r.boundArms != nil {
 			seeds = append(seeds, r.distributeRule(definition.Relation, clause)...)
 		} else {
-			seeds = append(seeds, r.rule(definition.Relation, clause, false, nil))
+			seeds = append(seeds, r.ruleArm(definition.Relation, clause, false, nil))
 		}
 	}
 	if len(seeds) == 0 {
-		seeds = append(seeds, r.empty(definition.Arity))
+		seeds = append(seeds, sqlArm{sql: r.empty(definition.Arity)})
 	}
 	if r.boundArms != nil {
 		r.boundArms[definition.Relation] = seeds
 	}
-	body := strings.Join(seeds, "\nUNION ALL\n")
+	branches := make([]string, len(seeds))
+	for i, seed := range seeds {
+		switch {
+		case definition.Recursive:
+			branches[i] = seed.render("Recursive seed · ")
+		case len(seeds) > 1:
+			branches[i] = seed.render("")
+		default:
+			branches[i] = seed.sql
+		}
+	}
+	body := strings.Join(branches, "\nUNION ALL\n")
 	if reverse {
 		body = r.reverseWalk(definition, walk.LinearStep, body)
 	} else if linear {

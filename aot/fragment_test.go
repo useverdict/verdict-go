@@ -36,3 +36,13 @@ func TestFragmentLeavesCommentsAndDollarQuotesVerbatim(t *testing.T) {
 		t.Fatalf("SQL = %q, want %q", fragment.SQL, want)
 	}
 }
+
+func TestCleanSQLRemovesOnlyBlockComments(t *testing.T) {
+	const quoted = `'/* literal */', E'quote\'/* escape */', $tag$/* dollar quote */$tag$, "/* identifier */"`
+	sql := "-- generated\n\nSELECT " + quoted + ", a/* outer /* nested */ */b, -/* separate */-1, x/* first */ /* second */\nAS y\n" +
+		"FROM (\n  /* provenance */\n  SELECT 1\n) AS q -- retained /* text */\n"
+	want := "SELECT " + quoted + ", a b, - -1, x \nAS y\nFROM (\n  SELECT 1\n) AS q -- retained /* text */"
+	if got := CleanSQL(sql); got != want {
+		t.Fatalf("CleanSQL = %q, want %q", got, want)
+	}
+}

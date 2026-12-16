@@ -81,7 +81,11 @@ type builder struct {
 }
 
 func buildModel(cfg goConfig, source string) (*model, error) {
-	program, err := language.Parse(source)
+	parse := language.Parse
+	if cfg.SQLComments {
+		parse = language.ParseWithRuleDocs
+	}
+	program, err := parse(source)
 	if err != nil {
 		return nil, err
 	}

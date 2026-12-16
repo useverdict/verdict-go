@@ -227,7 +227,11 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 		if layout == nil {
 			layout = output
 		}
-		branches = append(branches, "SELECT "+strings.Join(projection, ", ")+" FROM "+input.sql+where(withoutNonNullGuards(conditions, nonnull)))
+		branch := "SELECT " + strings.Join(projection, ", ") + " FROM " + input.sql + where(withoutNonNullGuards(conditions, nonnull))
+		if len(definition.Rules) > 1 {
+			branch = annotateSQL(branch, "", appendDescription(nil, ruleDescription(rule.Provenance, rule.Head.Terms, nil)))
+		}
+		branches = append(branches, branch)
 	}
 	if len(layout) == 0 {
 		return mappedJoinInput{}

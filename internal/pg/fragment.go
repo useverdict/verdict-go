@@ -99,7 +99,8 @@ func (r *renderer) extractGates(def *engine.Definition, cteFree map[engine.Relat
 	rest.Clauses = nil
 	for _, clause := range def.Clauses {
 		if independentDeny(clause, r.request.Outer) && inlineInputs(clause, cteFree) {
-			r.gates = append(r.gates, "NOT EXISTS ("+r.rule(def.Relation, clause, true, nil)+")")
+			arm := r.ruleArm(def.Relation, clause, true, nil)
+			r.gates = append(r.gates, "NOT EXISTS ("+arm.render("Actor gate · ")+")")
 		} else {
 			rest.Clauses = append(rest.Clauses, clause)
 		}

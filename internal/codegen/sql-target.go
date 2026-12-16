@@ -16,6 +16,7 @@ import (
 )
 
 type sqlConfig struct {
+	SQLComments        bool                      `yaml:"sql_comments"`
 	EmitFragments      bool                      `yaml:"emit_fragments"`
 	Out                string                    `yaml:"out"`
 	PlaceholderStyle   string                    `yaml:"placeholder_style"`
@@ -94,7 +95,7 @@ func generateSQL(configPath string, cfg sqlConfig, source []byte, digest [32]byt
 		resources[name] = resource
 	}
 	m, err := buildModel(goConfig{
-		SQLVariants: cfg.SQLVariants, MaxVariants: cfg.MaxVariants,
+		SQLVariants: cfg.SQLVariants, MaxVariants: cfg.MaxVariants, SQLComments: cfg.SQLComments,
 		UseSearchPath: cfg.UseSearchPath, DefensiveCollation: cfg.DefensiveCollation,
 		Authorize: resources, Queries: cfg.Queries, sqlOuter: outer,
 	}, string(source))

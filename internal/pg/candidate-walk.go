@@ -91,6 +91,11 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 	result := "SELECT DISTINCT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") ON " + match
 	if def.StrictClosure(step) {
 		seed = "SELECT w.node, hop.node FROM " + input + hop
+		for _, clause := range def.Clauses {
+			if !clause.Recursive {
+				seed = annotateSQL(seed, "Recursive seed · ", appendDescription(nil, clauseDescription(clause)))
+			}
+		}
 		terms[1-m] = node
 		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w"
 	} else if reflexiveBase(def) {
@@ -102,8 +107,10 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 			"SELECT 1 FROM (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") WHERE " +
 			r.equal(physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
 	}
+	recursive := annotateSQL("SELECT w.candidate, hop.node FROM "+walk+" AS w"+hop,
+		"Recursive step · ", appendDescription(nil, clauseDescription(step.Rule)))
 	return "WITH RECURSIVE " + walk + "(candidate, node) AS (\n" + seed +
-		"\nUNION\nSELECT w.candidate, hop.node FROM " + walk + " AS w" + hop + "\n) " + result
+		"\nUNION\n" + recursive + "\n) " + result
 }
 
 func reflexiveBase(def *engine.Definition) bool {
