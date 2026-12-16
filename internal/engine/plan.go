@@ -52,17 +52,10 @@ type Plan struct {
 	runtimeTypes    map[string]string
 	programLiterals map[values.GroundTerm]bool
 	authorization   bool
-	constants       map[values.GroundTerm]struct{}
 	definitions     map[Relation]*Definition
 	order           []*Definition
 	types           map[Relation][]tagSet
 	reachable       *Cache[[]*Definition]
-}
-
-// IsPolicyConstant reports whether a ground value belongs to the policy's declared constants.
-func (p *Plan) IsPolicyConstant(value values.GroundTerm) bool {
-	_, exists := p.constants[value]
-	return exists
 }
 
 // Sources returns the table mappings captured by the plan.
@@ -82,12 +75,6 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		programLiterals: programLiterals(program),
 		definitions:     make(map[Relation]*Definition),
 		reachable:       NewCache[[]*Definition](cacheEntries, 0),
-	}
-	if len(program.Constants) != 0 {
-		plan.constants = make(map[values.GroundTerm]struct{}, len(program.Constants))
-		for _, value := range program.Constants {
-			plan.constants[value] = struct{}{}
-		}
 	}
 	var declared []*Definition
 	declare := func(id Relation) *Definition {

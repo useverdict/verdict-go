@@ -17,6 +17,7 @@ type planNode struct {
 	Cond   string `json:"Index Cond"`
 	Index  string `json:"Index Name"`
 	Join   string `json:"Join Type"`
+	Unique bool   `json:"Inner Unique"`
 	Parent string `json:"Parent Relationship"`
 	Plans  []planNode
 }
@@ -134,7 +135,9 @@ func TestExistsPullsUpFolderGrants(t *testing.T) {
 		CREATE TABLE suspended(actor text);
 		INSERT INTO candidates SELECT lpad(i::text,32,'0')::uuid FROM generate_series(1,2000) i;
 		INSERT INTO folder_lineage SELECT id,id FROM candidates;
-		INSERT INTO folder_lineage VALUES(lpad('2',32,'0')::uuid,lpad('1',32,'0')::uuid);
+		INSERT INTO folder_lineage VALUES
+			(lpad('2',32,'0')::uuid,lpad('1',32,'0')::uuid),
+			(lpad('2',32,'0')::uuid,lpad('1',32,'0')::uuid);
 		INSERT INTO candidates VALUES(NULL);
 		INSERT INTO shares VALUES
 			(lpad('1',32,'0')::uuid,'team','org',NULL),
@@ -205,19 +208,19 @@ func TestExistsPullsUpFolderGrants(t *testing.T) {
 				}
 			}
 			if correlated {
-				if !strings.HasPrefix(fragment.SQL, "EXISTS (WITH ") {
-					t.Fatal(fragment.SQL)
+				if strings.Contains(fragment.SQL, "WITH ") || !strings.Contains(fragment.SQL, `"descendant_id" = verdict_outer.value`) {
+					t.Fatalf("expected a correlated lineage scan: %s", fragment.SQL)
 				}
 				continue
 			}
-			if strings.Contains(fragment.SQL, "WITH ") {
-				t.Fatalf("unexpected CTE: %s", fragment.SQL)
+			if strings.Contains(fragment.SQL, "WITH ") || strings.Count(fragment.SQL, "SELECT DISTINCT") != 1 {
+				t.Fatalf("expected one DISTINCT in the membership query: %s", fragment.SQL)
 			}
 			nodes := explain(t, pool, sql, fragment.Parameters...)
-			if !slices.ContainsFunc(nodes, func(n planNode) bool { return n.Join == "Semi" }) ||
+			if !slices.ContainsFunc(nodes, func(n planNode) bool { return n.Join == "Semi" || n.Join == "Inner" && n.Unique }) ||
 				!slices.ContainsFunc(nodes, func(n planNode) bool { return n.Parent == "InitPlan" }) ||
 				slices.ContainsFunc(nodes, func(n planNode) bool { return n.Parent == "SubPlan" }) {
-				t.Fatalf("expected semi join without subplans: %+v\n%s", nodes, sql)
+				t.Fatalf("expected set-oriented membership without subplans: %+v\n%s", nodes, sql)
 			}
 		}
 	}

@@ -20,14 +20,14 @@ func TestExistsSelectsNativeUUIDOrCorrelatesOnRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT root.t2_value`) || strings.Contains(fragment.SQL, "WITH ") {
+	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT DISTINCT root.t2_value`) || strings.Contains(fragment.SQL, "WITH ") {
 		t.Fatalf("expected native membership predicate: %s", fragment.SQL)
 	}
 	fragment, err = client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{Correlated: true})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(fragment.SQL, "EXISTS (WITH ") || !strings.Contains(fragment.SQL, `"resource" = `) {
+	if strings.Contains(fragment.SQL, "WITH ") || !strings.Contains(fragment.SQL, `"resource" = verdict_outer.value`) {
 		t.Fatalf("expected native UUID correlation in the mapped scan:\n%s", fragment.SQL)
 	}
 }
@@ -249,7 +249,7 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 			for _, expected := range []string{
 				`"participants"`, `"calendar_attendees"`, `"meeting_events"`, `"external_participants"`,
 				`"household_contacts"`, `"household_members"`, `"sync_exclusions"`,
-				`NOT EXISTS`, `"user_id" = CASE WHEN`, "t2_value = ", "::boolean", test.meetingFilter,
+				`NOT EXISTS`, `"user_id" = CASE WHEN`, `"excluded" = `, "::boolean", test.meetingFilter,
 			} {
 				if !strings.Contains(test.sql, expected) {
 					t.Errorf("expected %q in SQL:\n%s", expected, test.sql)

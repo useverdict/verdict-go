@@ -43,16 +43,25 @@ func Generate(configPath string, check bool) error {
 		return fmt.Errorf("%s: %w", path, err)
 	}
 	out := resolve(dir, cfg.Go.Out)
+	digest := sha256.Sum256(source)
 	files := map[string][]byte{}
 	render := func(path, marker, text string) error {
-		generated, err := format.Source([]byte(fmt.Sprintf("%s%s// Policy SHA-256: %x\n\n%s", header, marker, sha256.Sum256(source), text)))
+		generated, err := format.Source([]byte(fmt.Sprintf("%s%s// Policy SHA-256: %x\n\n%s", header, marker, digest, text)))
 		if err != nil {
 			return fmt.Errorf("%s: format generated Go: %w", path, err)
 		}
 		files[path] = generated
 		return nil
 	}
-	if err := render(filepath.Join(out, fileName), "", emitClient(m)); err != nil {
+	sqlFiles := templateFiles(m)
+	sqlDir := filepath.Join(out, "sql")
+	for i, file := range sqlFiles {
+		files[filepath.Join(sqlDir, file.stem+sqlSuffix)] = renderSQL(m.Templates[i], file, digest)
+	}
+	if err := collectStaleSQL(sqlDir, files); err != nil {
+		return err
+	}
+	if err := render(filepath.Join(out, fileName), "", emitClient(m, sqlFiles)); err != nil {
 		return err
 	}
 	if cfg.Go.EmitTestFake {
@@ -85,6 +94,30 @@ func Generate(configPath string, check bool) error {
 		}
 	}
 	return updateFiles(files, check)
+}
+
+func collectStaleSQL(dir string, files map[string][]byte) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() || !strings.HasSuffix(entry.Name(), sqlSuffix) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		if _, active := files[path]; active {
+			continue
+		}
+		content, err := existing(path)
+		if err != nil {
+			return err
+		}
+		if bytes.HasPrefix(content, []byte(sqlHeader)) {
+			files[path] = nil
+		}
+	}
+	return nil
 }
 
 func resolve(base, path string) string {
@@ -177,11 +210,16 @@ func updateFiles(files map[string][]byte, check bool) (err error) {
 		if bytes.Equal(before, after) && (before == nil) == (after == nil) {
 			continue
 		}
+		sql := strings.HasSuffix(path, sqlSuffix)
 		if check {
-			drift = append(drift, fmt.Errorf("%s: generated Go source differs or is missing", path))
+			kind := "Go source"
+			if sql {
+				kind = "SQL"
+			}
+			drift = append(drift, fmt.Errorf("%s: generated %s differs or is missing", path, kind))
 			continue
 		}
-		if before != nil && !owned(before) {
+		if before != nil && (sql && !bytes.HasPrefix(before, []byte(sqlHeader)) || !sql && !owned(before)) {
 			return fmt.Errorf("%s: refusing to overwrite a file without the Verdict generated header", path)
 		}
 		pending = append(pending, output{path: path})

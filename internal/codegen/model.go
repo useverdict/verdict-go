@@ -33,8 +33,9 @@ type call struct {
 }
 
 type variant struct {
-	Actor, Action string
-	Calls         map[string]call
+	Actor, Action    string
+	Calls            map[string]call
+	CorrelatedExists call
 }
 
 type resource struct {
@@ -274,11 +275,17 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 				if _, exists := v.Calls[op]; exists {
 					continue
 				}
-				c, err := b.resourceCall(r, v, op)
+				c, err := b.resourceCall(r, v, op, false)
 				if err != nil {
 					return r, fmt.Errorf("%s %s %s: %w", name, action, op, err)
 				}
 				v.Calls[op] = c
+				if op == "sql.exists" {
+					v.CorrelatedExists, err = b.resourceCall(r, v, op, true)
+					if err != nil {
+						return r, fmt.Errorf("%s %s correlated %s: %w", name, action, op, err)
+					}
+				}
 			}
 			r.Variants = append(r.Variants, v)
 		}
@@ -286,7 +293,7 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 	return r, nil
 }
 
-func (b *builder) resourceCall(r resource, v variant, op string) (call, error) {
+func (b *builder) resourceCall(r resource, v variant, op string, correlated bool) (call, error) {
 	tag := r.Tag
 	physical := b.physical(tag)
 	inputs := map[int]string{0: "actorID", 1: "string(action)"}
@@ -310,6 +317,7 @@ func (b *builder) resourceCall(r resource, v variant, op string) (call, error) {
 		req.Fragment = true
 		req.Distinct = false
 		req.Outer = &pg.OuterColumn{Reference: outerColumn, TypedColumn: column}
+		req.Correlated = correlated
 	case "sql.enumerate":
 		req.Fragment = true
 		req.Projection = &column
@@ -398,6 +406,8 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 			} else if q.Check {
 				return q, fmt.Errorf("check requires input %q", v.Name)
 			}
+		} else if _, ground := term.(values.GroundTerm); ground {
+			req.PolicyLiterals = append(req.PolicyLiterals, i)
 		}
 	}
 	stmt, err := b.compiler.Prepare(req)
@@ -426,7 +436,7 @@ func parameterNames(params []parameter) []string {
 }
 
 func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]string, runtimeInputs map[string]string) (call, error) {
-	origins := slices.Clone(stmt.Origins)
+	origins := stmt.Origins
 	args := make([]string, len(origins))
 	for i, origin := range origins {
 		kind, key, _ := strings.Cut(origin, ":")
@@ -459,12 +469,7 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]strin
 			args[i] = "aot.EncodeArray(call." + option.Name + "[" + position + "])"
 			continue
 		}
-		value, ok := stmt.Parameters[i].(string)
-		if !ok {
-			return call{}, fmt.Errorf("unsupported compiled parameter %s", origin)
-		}
-		args[i] = strconv.Quote(value)
-		origins[i] = "literal:" + value
+		return call{}, fmt.Errorf("unsupported compiled parameter %s", origin)
 	}
 	// JSON preserves the boundaries between SQL, origins, and result modes.
 	key, _ := json.Marshal([]any{stmt.SQL, origins, mode})

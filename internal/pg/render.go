@@ -26,19 +26,21 @@ const (
 type Request struct {
 	// Parameterized positions carry a type and bind slot without a known value.
 	Parameterized []int
-	Query         values.Atom
-	Context       []values.Fact
-	Runtime       map[string]values.GroundTerm
-	Mode          Mode
-	Distinct      bool
-	Limit         int
-	Candidates    []values.GroundTerm
-	Start         int
-	Fragment      bool
-	Outer         *OuterColumn
-	Correlated    bool
-	Traversal     string
-	Projection    *TypedColumn
+	// PolicyLiterals identifies fixed arguments from a generated query definition.
+	PolicyLiterals []int
+	Query          values.Atom
+	Context        []values.Fact
+	Runtime        map[string]values.GroundTerm
+	Mode           Mode
+	Distinct       bool
+	Limit          int
+	Candidates     []values.GroundTerm
+	Start          int
+	Fragment       bool
+	Outer          *OuterColumn
+	Correlated     bool
+	Traversal      string
+	Projection     *TypedColumn
 }
 
 // Statement contains SQL, positional parameters, and their sources.
@@ -57,6 +59,7 @@ type Statement struct {
 type termSQL struct {
 	tag, value       string
 	native, physical string
+	constant         bool
 }
 
 // TypedColumn describes a native position in the logical query.
@@ -81,12 +84,14 @@ type renderer struct {
 	deduplicateSeeds map[engine.Relation]bool
 	outerSources     map[engine.Relation]int
 	demands          map[engine.Relation][]engine.Demand
-	groundBinds      map[int]termSQL
+	bindSlots        map[string]int
 	nativePositions  map[engine.Relation]int
 	request          Request
 	output           Statement
 	names            map[engine.Relation]string
 	inline           map[engine.Relation]string
+	boundArms        map[engine.Relation][]string
+	literalScans     map[engine.Relation][][]values.GroundTerm
 	emptyRelations   map[engine.Relation]bool
 	layouts          map[engine.Relation][]storage
 	walks            map[engine.Relation]engine.Walk
@@ -99,10 +104,10 @@ type renderer struct {
 }
 
 func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) (Statement, error) {
-	return renderRequest(plan, request, maxParameters, maxSQLBytes, true)
+	return renderRequest(plan, request, maxParameters, maxSQLBytes, true, true)
 }
 
-func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, scopeProof bool) (Statement, error) {
+func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, scopeProof, inlineMembership bool) (Statement, error) {
 	r := renderer{plan: plan, request: request, names: make(map[engine.Relation]string), proof: request.Mode == Proof}
 	reserved := plan.MappedNames()
 	r.candidateName = allocateName(reserved, "filter_candidates")
@@ -140,9 +145,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			input[2].Query = 0
 		}
 		definitions, r.demands, r.walks = plan.SpecializeDemands(definitions, root, input)
-		r.groundBinds = make(map[int]termSQL)
 		r.planStorage(definitions)
 		r.inline = make(map[engine.Relation]string)
+		r.literalScans = make(map[engine.Relation][][]values.GroundTerm)
 		r.emptyRelations = make(map[engine.Relation]bool)
 	} else {
 		if request.Outer != nil {
@@ -174,7 +179,12 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if scopeProof {
 		ctes = r.prepareProofDomain(definitions, root, reserved)
 	}
-	r.output.Predicate = r.actorWalk || request.Outer != nil && !request.Correlated && optimize && inlineForMembership(definitions, root)
+	bounded := request.Mode == Check || request.Outer != nil && request.Correlated
+	inline := optimize && inlineMembership && inlineForMembership(definitions, root, bounded)
+	if bounded && inline {
+		r.boundArms = make(map[engine.Relation][]string, len(definitions))
+	}
+	r.output.Predicate = r.actorWalk || request.Outer != nil && inline
 	if request.Outer != nil && !r.output.Predicate {
 		ctes = append(ctes, r.outerName+"(value) AS (SELECT "+request.Outer.Reference+")")
 	}
@@ -195,17 +205,27 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	recursive := slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
 	hoist := r.output.Predicate || recursive && request.Outer != nil && optimize && !request.Correlated
 	cteFree := make(map[engine.Relation]bool)
+	syntheticAuthorize := root == (engine.Relation{Name: "authorize", Arity: 3}) &&
+		slices.ContainsFunc(definitions, func(d *engine.Definition) bool {
+			return d.Relation == root && len(d.Clauses) == 1 && d.Clauses[0].Index == -1
+		})
 	for _, definition := range definitions {
 		id := definition.Relation
 		if hoist && id == (engine.Relation{Name: "deny", Arity: 3}) && uses[id] == 1 {
 			definition = r.extractGates(definition, cteFree)
 		}
+		if hoist && syntheticAuthorize && id == (engine.Relation{Name: "allow", Arity: 3}) && uses[id] == 1 {
+			definition = r.extractPositiveGate(definition, cteFree)
+		}
+		if optimize && !definition.Recursive {
+			r.recordLiteralScans(definition)
+		}
 		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
 			r.emptyRelations[id] = true
 		}
-		if optimize && !definition.Recursive && (r.output.Predicate && !r.actorWalk || uses[id] <= 1 || r.emptyRelations[id]) {
-			r.inline[id] = "(" + body + ")"
+		if optimize && !definition.Recursive && (inline && r.membership() || uses[id] <= 1 || r.emptyRelations[id]) {
+			r.inline[id] = body
 			if hoist {
 				cteFree[id] = !slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool {
 					return !inlineInputs(clause, cteFree)
@@ -254,12 +274,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		query = "(" + strings.Join(r.gates, " AND ") + " AND " + query + ")"
 	}
 	statement, err := r.finish(query, maxParameters, maxSQLBytes)
-	if err != nil && r.output.Predicate && !request.Correlated && !r.actorWalk {
-		request.Correlated = true
-		return renderRequest(plan, request, maxParameters, maxSQLBytes, scopeProof)
+	if err != nil && inline && r.membership() {
+		return renderRequest(plan, request, maxParameters, maxSQLBytes, scopeProof, false)
 	}
 	if err != nil && r.proofDomain != nil {
-		return renderRequest(plan, request, maxParameters, maxSQLBytes, false)
+		return renderRequest(plan, request, maxParameters, maxSQLBytes, false, inlineMembership)
 	}
 	return statement, err
 }
@@ -298,14 +317,19 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 	for _, clause := range definition.Clauses {
 		if clause.Recursive {
 			if !reverse {
-				steps = append(steps, r.rule(definition.Relation, clause, false))
+				steps = append(steps, r.rule(definition.Relation, clause, false, nil))
 			}
+		} else if r.boundArms != nil {
+			seeds = append(seeds, r.distributeRule(definition.Relation, clause)...)
 		} else {
-			seeds = append(seeds, r.rule(definition.Relation, clause, false))
+			seeds = append(seeds, r.rule(definition.Relation, clause, false, nil))
 		}
 	}
 	if len(seeds) == 0 {
 		seeds = append(seeds, r.empty(definition.Arity))
+	}
+	if r.boundArms != nil {
+		r.boundArms[definition.Relation] = seeds
 	}
 	body := strings.Join(seeds, "\nUNION ALL\n")
 	if reverse {
@@ -362,8 +386,11 @@ func (r *renderer) source(relation engine.Relation, source language.Source) stri
 				} else {
 					tests = append(tests, identifier+" = "+nativeBound(query.value, physical))
 				}
-			} else if outer := r.request.Outer; outer != nil && !r.output.Predicate && position == outer.Position && outer.Tag == column.Tag {
-				ref := physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
+			} else if outer := r.request.Outer; outer != nil && position == outer.Position && outer.Tag == column.Tag && (!r.output.Predicate || r.boundArms != nil) {
+				ref := r.outerTerm()
+				if r.boundArms == nil {
+					ref = physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
+				}
 				tests = append(tests, scalarEquality(terms[i], ref))
 			} else if variable, free := r.request.Query.Terms[position].(values.Variable); free &&
 				variable.Name == "candidate" && len(r.request.Candidates) != 0 {
@@ -421,7 +448,7 @@ func (r *renderer) fact(relation engine.Relation, fact values.Fact, origin strin
 
 const allowedRow = "allowed_row"
 
-func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool) string {
+func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]string) string {
 	bound := make(map[string]termSQL)
 	var from, tests, witness []string
 	ancestry := ""
@@ -435,6 +462,8 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			if r.proof {
 				ancestry = alias + ".ancestry"
 			}
+		} else if body, ok := arms[join.Index]; ok {
+			from = append(from, r.derivedInput(join.Relation, alias, body))
 		} else {
 			from = append(from, r.input(join.Relation, alias))
 		}
@@ -450,6 +479,9 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 		from = append(from, demand)
 	}
 	for _, filter := range clause.LiteralFilters {
+		if r.mappedLiteralFilter(clause, filter) {
+			continue
+		}
 		term := r.expression(filter.Term, bound, "program")
 		alternatives := make([]string, 0, len(filter.Values))
 		for _, value := range filter.Values {
@@ -548,8 +580,10 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 		}
 		input := r.request.Query.Terms[i]
 		switch input := input.(type) {
-		case values.GroundTerm, values.Runtime:
-			bound[variable.Name] = r.expression(input, nil, fmt.Sprintf("query:%d", i))
+		case values.GroundTerm:
+			bound[variable.Name] = r.queryGround(i, input)
+		case values.Runtime:
+			bound[variable.Name] = r.expression(input, nil, "")
 		case values.Variable:
 			if input.Name == "candidate" && len(r.request.Candidates) > 0 {
 				bound[variable.Name] = termSQL{tag: r.candidateName + ".tag", value: r.candidateName + ".value"}
@@ -578,9 +612,7 @@ func (r *renderer) candidateRelation() string {
 }
 
 func (r *renderer) arrayParameter(value any, origin, physical string) string {
-	r.output.Parameters = append(r.output.Parameters, value)
-	r.output.Origins = append(r.output.Origins, origin)
-	return "$" + strconv.Itoa(max(1, r.request.Start)+len(r.output.Parameters)-1) + "::" + physical + "[]"
+	return r.bindParameter(value, origin) + "::" + physical + "[]"
 }
 
 // candidateTag returns a constant tag only when all candidates share it.
@@ -643,6 +675,9 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 		}
 		from += " AS root(" + strings.Join(names, ", ") + ")"
 	}
+	if arms := r.boundArms[root]; len(arms) != 0 {
+		return r.boundPredicate(root, arms, bound["value"], tests)
+	}
 	if r.output.Predicate {
 		return r.membershipPredicate(bound["value"], from, tests, prefix)
 	}
@@ -701,8 +736,14 @@ func (r *renderer) conditions(relation engine.Relation, terms []values.Term, ali
 				continue
 			}
 		}
+		ground, isGround := term.(values.GroundTerm)
+		if isGround && origin == "program" {
+			if filters := r.literalScans[relation]; len(filters) > i && len(filters[i]) == 1 && filters[i][0] == ground {
+				continue
+			}
+		}
 		var expression termSQL
-		if ground, ok := term.(values.GroundTerm); origin == "query" && ok {
+		if origin == "query" && isGround {
 			expression = r.queryGround(i, ground)
 		} else {
 			expression = r.expression(term, bound, fmt.Sprintf("%s:%d", origin, i))
@@ -712,16 +753,15 @@ func (r *renderer) conditions(relation engine.Relation, terms []values.Term, ali
 	return tests
 }
 
-// queryGround reuses a slot first emitted by a mapped scan.
 func (r *renderer) queryGround(position int, term values.GroundTerm) termSQL {
-	if existing, ok := r.groundBinds[position]; ok {
-		return existing
+	if slices.Contains(r.request.PolicyLiterals, position) {
+		return r.ground(term, "program")
 	}
-	value := r.ground(term, fmt.Sprintf("query:%d", position))
-	if r.groundBinds != nil {
-		r.groundBinds[position] = value
+	if action, ok := r.plan.BoundAction(r.request.Query); !r.proof && ok && position == 1 && action == term &&
+		!slices.Contains(r.request.Parameterized, position) && r.plan.HasLiteral(term) {
+		return r.ground(term, "program")
 	}
-	return value
+	return r.ground(term, fmt.Sprintf("query:%d", position))
 }
 
 // nativeBound preserves exact tagged equality for text-encoded request values.
@@ -811,10 +851,12 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 		r.err = engine.Invalid("invalid-term", "%v", err)
 	}
 	sql := r.groundValue(value, origin)
+	term := termSQL{tag: literal(value.Tag()), value: sql}
 	if r.layouts != nil {
-		return r.literalTerm(value, sql)
+		term = r.literalTerm(value, sql)
 	}
-	return termSQL{tag: literal(value.Tag()), value: sql}
+	term.constant = isProgramOrigin(origin)
+	return term
 }
 
 // candidateMatch keeps mixed candidate types safe to compare even if PostgreSQL
@@ -842,16 +884,33 @@ func (r *renderer) candidateMatch(value termSQL) string {
 
 // groundValue embeds policy constants while preserving bind slots for caller values.
 func (r *renderer) groundValue(value values.GroundTerm, origin string) string {
-	if (origin == "program" || strings.HasPrefix(origin, "program:")) && r.plan.IsPolicyConstant(value) {
+	if isProgramOrigin(origin) {
 		return literal(value.Text())
 	}
 	return r.parameter(value.Text(), origin)
 }
 
+func isProgramOrigin(origin string) bool {
+	return origin == "program" || strings.HasPrefix(origin, "program:")
+}
+
 func (r *renderer) parameter(value, origin string) string {
-	r.output.Parameters = append(r.output.Parameters, value)
-	r.output.Origins = append(r.output.Origins, origin)
-	return "$" + strconv.Itoa(max(1, r.request.Start)+len(r.output.Parameters)-1) + "::text"
+	return r.bindParameter(value, origin) + "::text"
+}
+
+// bindParameter assigns one slot to each request input in the statement.
+func (r *renderer) bindParameter(value any, origin string) string {
+	if r.bindSlots == nil {
+		r.bindSlots = make(map[string]int)
+	}
+	index, exists := r.bindSlots[origin]
+	if !exists {
+		index = max(1, r.request.Start) + len(r.output.Parameters)
+		r.output.Parameters = append(r.output.Parameters, value)
+		r.output.Origins = append(r.output.Origins, origin)
+		r.bindSlots[origin] = index
+	}
+	return "$" + strconv.Itoa(index)
 }
 
 func (r *renderer) empty(arity int) string {
@@ -918,6 +977,12 @@ func checkTag(tests []string, term termSQL, typ string) []string {
 }
 
 func equal(a, b termSQL) string {
+	if a.constant && b.constant {
+		if a.tag == b.tag && a.value == b.value {
+			return "TRUE"
+		}
+		return "FALSE"
+	}
 	if a.tag == b.tag {
 		return "(" + scalarEquality(a, b) + ")"
 	}
@@ -925,10 +990,17 @@ func equal(a, b termSQL) string {
 }
 
 func where(tests []string) string {
-	if len(tests) == 0 {
-		return ""
+	var sql strings.Builder
+	separator := " WHERE "
+	for _, test := range tests {
+		if test == "TRUE" {
+			continue
+		}
+		sql.WriteString(separator)
+		sql.WriteString(test)
+		separator = " AND "
 	}
-	return " WHERE " + strings.Join(tests, " AND ")
+	return sql.String()
 }
 
 func negate(test string, negated bool) string {
@@ -959,9 +1031,13 @@ func literal(value string) string {
 // input references a CTE or inserts the definition at the call site.
 func (r *renderer) input(relation engine.Relation, alias string) string {
 	if body := r.inline[relation]; body != "" {
-		return body + " AS " + alias + "(" + strings.Join(r.relationColumns(relation), ", ") + ")"
+		return r.derivedInput(relation, alias, body)
 	}
 	return r.names[relation] + " AS " + alias
+}
+
+func (r *renderer) derivedInput(relation engine.Relation, alias, body string) string {
+	return "(" + body + ") AS " + alias + "(" + strings.Join(r.relationColumns(relation), ", ") + ")"
 }
 
 func (r *renderer) membership() bool {

@@ -139,6 +139,9 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 				return result, err
 			})`, m.goType(r.Tag, ""), m.goType(r.Tag, ""), codec(r.Tag), template, args, r.Name)
 		case "sql.exists":
+			correlatedTemplate, correlatedArgs := callArgs(v.CorrelatedExists)
+			p.line("if call.correlated { return aot.Fragment(%s, %s, startParam, %q, %q, col) }",
+				correlatedTemplate, correlatedArgs, m.physical(r.Tag), outerColumn)
 			p.line("return aot.Fragment(%s, %s, startParam, %q, %q, col)", template, args, m.physical(r.Tag), outerColumn)
 		case "sql.enumerate":
 			p.line(`fragment, err := aot.Fragment(%s, %s, startParam, %q, "", "")

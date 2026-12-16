@@ -41,6 +41,7 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 		}
 	}
 
+	draft := *r
 	var branches []string
 	for _, source := range sources {
 		if source.Where != nil || slices.ContainsFunc(source.Columns, func(col language.Column) bool {
@@ -57,9 +58,10 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 		for _, col := range source.Columns {
 			predicates = append(predicates, "s."+Quote(col.Name)+" IS NOT NULL")
 		}
-		for i, pos := range bounds {
+		for _, pos := range bounds {
 			col := source.Columns[positions[pos]]
-			predicates = append(predicates, fmt.Sprintf("s.%s COLLATE \"C\" = $%d::text", Quote(col.Name), max(1, r.request.Start)+i))
+			bound := draft.queryGround(pos, r.request.Query.Terms[pos].(values.GroundTerm))
+			predicates = append(predicates, "s."+Quote(col.Name)+` COLLATE "C" = `+bound.value)
 		}
 		for i, pos := range outputs {
 			col := source.Columns[positions[pos]]
@@ -78,9 +80,7 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 	if len(branches) == 0 {
 		return "", false
 	}
-	for _, pos := range bounds {
-		r.queryGround(pos, r.request.Query.Terms[pos].(values.GroundTerm))
-	}
+	*r = draft
 	for _, pos := range outputs {
 		r.output.Bindings = append(r.output.Bindings, r.request.Query.Terms[pos].(values.Variable).Name)
 	}
