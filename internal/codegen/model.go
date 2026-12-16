@@ -31,6 +31,7 @@ type contextOption struct {
 type call struct {
 	Index            int
 	Args             []string
+	ParameterLabels  []string
 	UUIDParameters   []int
 	NativeProjection bool
 }
@@ -381,7 +382,12 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 			stmt.SQL = pg.Projection(stmt, physical, `"value"`)
 		}
 	}
-	return b.intern(stmt, op, inputs, queryTags, nil)
+	labels := map[int]string{0: typedLabel("actor", v.Actor), 1: "action (string)", 2: typedLabel("resource", tag)}
+	if len(req.PolymorphicInputs) != 0 {
+		labels[0] = "actor (" + strings.Join(r.Actors, " or ") + ")"
+		labels[0] = strings.ReplaceAll(labels[0], "identity:", "")
+	}
+	return b.intern(stmt, op, inputs, queryTags, nil, labels)
 }
 
 func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]bool) (customQuery, error) {
@@ -495,6 +501,7 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 			NativeArrayBinds: b.Config.sqlOuter != "",
 		}
 		positions, queryTags := make(map[int]string), make(map[int]string)
+		labels := make(map[int]string)
 		for i, term := range atom.Terms {
 			switch term := term.(type) {
 			case values.Variable:
@@ -515,6 +522,10 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 				req.Query.Terms[i] = b.sample(tag)
 				req.Parameterized = append(req.Parameterized, i)
 				positions[i] = "value" + field.Name
+				labels[i] = typedLabel(term.Name, tag)
+				if field.Tag == entityUnion && limit == 0 {
+					labels[i] = strings.ReplaceAll(typedLabel(term.Name, strings.Join(field.Entities, " or ")), "identity:", "")
+				}
 			case values.GroundTerm:
 				req.PolicyLiterals = append(req.PolicyLiterals, i)
 			}
@@ -538,7 +549,7 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 			q.Variants = append(q.Variants, queryVariant{Tags: combination, Call: call{Index: -1}})
 			continue
 		}
-		call, err := b.intern(stmt, cfg.Mode, positions, queryTags, runtimeInputs)
+		call, err := b.intern(stmt, cfg.Mode, positions, queryTags, runtimeInputs, labels)
 		if err != nil {
 			return q, err
 		}
@@ -570,23 +581,27 @@ func (b *builder) contextIDMode() pg.ContextIDMode {
 	return pg.TypedContextIDs
 }
 
-func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags map[int]string, runtimeInputs map[string]string) (call, error) {
+func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags map[int]string, runtimeInputs map[string]string, queryLabels map[int]string) (call, error) {
 	origins := stmt.Origins
 	args := make([]string, len(origins))
+	labels := make([]string, len(origins))
 	for i, origin := range origins {
 		kind, key, _ := strings.Cut(origin, ":")
 		switch kind {
 		case "query-tag":
 			position, _ := strconv.Atoi(key)
+			labels[i] = queryLabels[position] + " type"
 			if args[i] = queryTags[position]; args[i] != "" {
 				continue
 			}
 		case "query":
 			position, _ := strconv.Atoi(key)
+			labels[i] = queryLabels[position]
 			if args[i] = queryArgs[position]; args[i] != "" {
 				continue
 			}
 		case "runtime":
+			labels[i] = typedLabel("$"+key, b.program.RuntimeTypes[key])
 			args[i] = runtimeInputs[key]
 			if args[i] == "" {
 				args[i] = "value" + goName(key)
@@ -596,8 +611,10 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 			if key != "value" {
 				return call{}, fmt.Errorf("unsupported candidate parameter %s", origin)
 			}
+			labels[i] = "candidate IDs (text[])"
 			args[i] = "aot.EncodeArray(candidates)"
 			if stmt.UUIDCandidates {
+				labels[i] = "candidate IDs (uuid[])"
 				args[i] = "aot.EncodeUUIDArray(candidates)"
 			}
 			continue
@@ -608,6 +625,13 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 			option := b.Context[name+"/"+arity]
 			if option.Name == "" {
 				return call{}, fmt.Errorf("unrecognized context parameter %s", origin)
+			}
+			index, _ := strconv.Atoi(position)
+			if encoding == "unit" {
+				labels[i] = name + " presence"
+			} else {
+				label := fmt.Sprintf("%s argument %d", name, index+1)
+				labels[i] = typedLabel(label, option.Terms[index].Tag) + " [" + encoding + "[]]"
 			}
 			encoder := "aot.EncodeArray"
 			if encoding == "uuid" {
@@ -626,7 +650,7 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 		b.interned[string(key)] = index
 		b.Templates = append(b.Templates, aot.Template{SQL: stmt.SQL, ParameterOrigins: origins, ComparisonValidation: stmt.ComparisonValidation})
 	}
-	return call{Index: index, Args: args, UUIDParameters: stmt.UUIDParameters, NativeProjection: stmt.NativeProjection}, nil
+	return call{Index: index, Args: args, ParameterLabels: labels, UUIDParameters: stmt.UUIDParameters, NativeProjection: stmt.NativeProjection}, nil
 }
 
 func (m *model) physical(tag string) string {

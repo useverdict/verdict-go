@@ -20,7 +20,7 @@ func TestExistsSelectsNativeUUIDOrCorrelatesOnRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT DISTINCT root.t2_value`) || strings.Contains(fragment.SQL, "WITH ") {
+	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT DISTINCT grants_row."resource"`) || strings.Contains(fragment.SQL, "WITH ") {
 		t.Fatalf("expected native membership predicate: %s", fragment.SQL)
 	}
 	fragment, err = client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{Correlated: true})
@@ -526,7 +526,7 @@ func TestWhereSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `(("deleted_at" IS NULL AND ("role" != 'org:client'::text OR "role" IS NULL)) OR ("active" = TRUE AND "rank" != -1))`
+	want := `(grants_row."deleted_at" IS NULL AND (grants_row."role" != 'org:client' OR grants_row."role" IS NULL) OR grants_row."active" = TRUE AND grants_row."rank" != -1)`
 	if !strings.Contains(stmt.SQL, want) {
 		t.Fatalf("expected grouped filter %s in SQL:\n%s", want, stmt.SQL)
 	}
@@ -700,7 +700,7 @@ func TestDirectCorrelatedOuterColumn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, alias := range []string{"g0", "root", "allowed_row"} {
+	for _, alias := range []string{"grants_row", "root", "allow_row"} {
 		col, err := verdict.Column(alias+".id", "Document")
 		if err != nil {
 			t.Fatal(err)
@@ -712,7 +712,8 @@ func TestDirectCorrelatedOuterColumn(t *testing.T) {
 		}
 		if !strings.Contains(fragment.SQL, `"`+alias+`"."id"`) ||
 			strings.Contains(fragment.SQL, " AS verdict_outer") ||
-			!strings.Contains(fragment.SQL, " AS verdict_local_"+alias) {
+			strings.Contains(fragment.SQL, " AS "+alias+" ") ||
+			alias == "grants_row" && !strings.Contains(fragment.SQL, " AS verdict_local_grants_row ") {
 			t.Errorf("outer alias %s was not isolated: %s", alias, fragment.SQL)
 		}
 	}

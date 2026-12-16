@@ -19,7 +19,7 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 		return r.boundArms[clause.Joins[0].Relation]
 	}
 	var branches []sqlArm
-	chosen := make(map[int]string)
+	chosen := make(map[int]sqlArm)
 	selected := make([]sqlArm, len(clause.Joins))
 	var expand func(int)
 	expand = func(position int) {
@@ -35,7 +35,7 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 		}
 		join := clause.Joins[position]
 		for _, arm := range r.boundArms[join.Relation] {
-			chosen[join.Index] = arm.sql
+			chosen[join.Index] = arm
 			selected[position] = arm
 			expand(position + 1)
 		}
@@ -47,20 +47,30 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 // boundPredicate uses a separate probe for each arm. Scoping the caller's
 // column before introducing mapped tables also keeps unqualified references
 // from binding to an identically named column inside a probe.
-func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, value termSQL, tests []string) string {
+func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias string) string {
 	outer := r.request.Outer
-	if outer != nil && !r.omitted(root, outer.Position) {
-		tests = append(tests, r.equal(value, r.outerTerm()))
-	}
-	filter := where(tests)
 	probes := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		probe := arm.sql
-		if filter != "" || !r.hasContext && !r.correlatedRootUnit(root) {
-			source := r.derivedInput(root, r.alias("root"), arm.sql)
-			probe = "SELECT 1 FROM " + source + filter
+		source := r.derivedInput(root, alias, arm.sql)
+		var columns []termSQL
+		var tests []string
+		if arm.scope != nil {
+			source, columns = arm.scope.from, arm.scope.columns
+			tests = append(tests, arm.scope.tests...)
 		}
-		probes = append(probes, "EXISTS ("+annotateSQL(probe, "", arm.provenance)+")")
+		bound := make(map[string]termSQL)
+		conditions, _ := r.matchTerms(root, r.request.Query.Terms, alias, columns, bound, "query", nil, nil)
+		tests = append(tests, conditions...)
+		if outer != nil && !r.omitted(root, outer.Position) {
+			tests = r.correlate(tests, bound["value"])
+		}
+		filter := where(tests)
+		probe := "SELECT 1 FROM " + source + filter
+		if arm.scope == nil && filter == "" && (r.hasContext || r.correlatedRootUnit(root)) {
+			probe = arm.sql
+		}
+		probe = annotateSQL(probe, "", arm.provenance)
+		probes = append(probes, "EXISTS ("+probe+")")
 	}
 	predicate := strings.Join(probes, " OR ")
 	if outer == nil {
@@ -74,6 +84,15 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, value ter
 	}
 	return "(SELECT " + r.outerName + ".value IS NOT NULL AND (" + predicate +
 		") FROM (SELECT " + outer.Reference + " AS value) AS " + r.outerName + ")"
+}
+
+// A successful correlation equality already rejects a NULL mapped value.
+func (r *renderer) correlate(tests []string, value termSQL) []string {
+	test := r.equal(value, r.outerTerm())
+	if test != "TRUE" && value.column != "" {
+		tests = withoutNonNullGuards(tests, map[string]bool{value.column: true})
+	}
+	return append(tests, test)
 }
 
 func (r *renderer) checkResult(predicate string) string {
@@ -127,12 +146,20 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 				bound[variable.Name] = r.queryGround(i, ground)
 			}
 		}
-		tests := r.conditions(join.Relation, join.Terms, alias, bound, "program")
+		source := r.input(join.Relation, alias)
+		var columns []termSQL
+		var tests []string
+		if scope := r.inlineScopes[join.Relation]; scope != nil {
+			source, columns = scope.from, scope.columns
+			tests = append(tests, scope.tests...)
+		}
+		conditions, _ := r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nil, nil)
+		tests = append(tests, conditions...)
 		var notes []string
 		for _, clause := range def.Clauses {
 			notes = appendDescription(notes, clauseDescription(clause))
 		}
-		probe := annotateSQL("SELECT 1 FROM "+r.input(join.Relation, alias)+where(tests), "Actor gate · ", notes)
+		probe := annotateSQL("SELECT 1 FROM "+source+where(tests), "Actor gate · ", notes)
 		r.gates = append(r.gates, "EXISTS ("+probe+")")
 		return &rest
 	}

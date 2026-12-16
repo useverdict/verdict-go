@@ -84,8 +84,10 @@ type termSQL struct {
 	constant         bool
 	parameter        string
 	rawText          bool
+	collated         bool
 	uuidInput        bool
 	column           string
+	input            string
 }
 
 // TypedColumn describes a native position in the logical query.
@@ -120,7 +122,10 @@ type renderer struct {
 	request            Request
 	output             Statement
 	names              map[engine.Relation]string
+	columnNames        map[engine.Relation][]string
+	scanAliases        map[string]bool
 	inline             map[engine.Relation]string
+	inlineScopes       map[engine.Relation]*selectScope
 	boundArms          map[engine.Relation][]sqlArm
 	literalScans       map[engine.Relation][][]values.GroundTerm
 	queryScans         map[engine.Relation][]int
@@ -147,7 +152,7 @@ func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) 
 
 func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, scopeProof, inlineMembership, nativeCandidates bool) (Statement, error) {
 	r := renderer{plan: plan, request: request, names: make(map[engine.Relation]string), proof: request.Mode == Proof}
-	reserved := plan.MappedNames()
+	reserved := make(map[string]bool)
 	if outer := request.Outer; outer != nil && outer.Direct {
 		parts := strings.Split(outer.Reference, ".")
 		if len(parts) < 2 {
@@ -157,8 +162,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		reserved[r.outerQualifier] = true
 	}
 	r.candidateTag = candidateTag(request.Candidates)
-	r.candidateName = allocateName(reserved, "filter_candidates")
-	r.outerName = allocateName(reserved, "verdict_outer")
+	r.scanAliases = map[string]bool{r.alias("recursive_row"): true, r.alias(allowedRow): true}
+	if r.outerQualifier != "" {
+		r.scanAliases[r.outerQualifier] = true
+	}
 	root := engine.Of(request.Query)
 	definitions := plan.Reachable(root)
 	if scopeProof && r.proof {
@@ -224,6 +231,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			}
 		}
 		r.inline = make(map[engine.Relation]string)
+		r.inlineScopes = make(map[engine.Relation]*selectScope)
 		r.literalScans = make(map[engine.Relation][][]values.GroundTerm)
 		r.fixed = make(map[engine.Relation][]engine.Demand)
 		r.dead = make(map[engine.Relation][]bool)
@@ -244,6 +252,16 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			r.output.NativeProjection = r.nativePositions != nil
 		}
 	}
+	for _, definition := range definitions {
+		for _, source := range definition.Sources {
+			if source.Schema == "" {
+				reserved[source.Table] = true
+			}
+		}
+	}
+	r.candidateName = allocateName(reserved, "filter_candidates")
+	r.outerName = allocateName(reserved, "verdict_outer")
+
 	// Only positive paths to a non-distinct result can expose duplicate derivations.
 	if !r.membership() && !request.distinctBindings() {
 		r.deduplicateSeeds = map[engine.Relation]bool{root: true}
@@ -258,8 +276,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			}
 		}
 	}
-	for i, definition := range definitions {
-		r.names[definition.Relation] = allocateName(reserved, fmt.Sprintf("r%d", i))
+	r.columnNames = make(map[engine.Relation][]string)
+	for _, definition := range definitions {
+		if r.layouts[definition.Relation] != nil {
+			r.columnNames[definition.Relation] = headColumns(definition)
+		}
 	}
 	var ctes []string
 	if scopeProof {
@@ -335,12 +356,17 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 				r.recordDeadLiterals(definition, consumers[id])
 			}
 		}
-		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
 			r.emptyRelations[id] = true
 		}
-		if optimize && !definition.Recursive && (inline && r.membership() || uses[id] <= 1 || r.emptyRelations[id]) {
+		inlined := optimize && !definition.Recursive && (inline && r.membership() || uses[id] <= 1 || r.emptyRelations[id])
+		if !inlined {
+			r.names[id] = Quote(allocateName(reserved, sqlIdentifier(id.Name, "relation")))
+		}
+		body, columns, scope := r.definition(definition)
+		if inlined {
 			r.inline[id] = body
+			r.inlineScopes[id] = scope
 			if !r.deduplicateSeeds[id] && len(definition.Sources) == 1 && len(definition.Facts)+len(definition.Context)+len(definition.Clauses) == 0 {
 				r.flat[id] = definition.Sources[0]
 			}
@@ -427,21 +453,25 @@ func (r *renderer) finish(query string, maxParameters, maxSQLBytes int) (Stateme
 }
 
 // definition renders the producer separately from its CTE or derived-table declaration.
-func (r *renderer) definition(definition *engine.Definition) (string, []string) {
+func (r *renderer) definition(definition *engine.Definition) (string, []string, *selectScope) {
 	name := r.names[definition.Relation]
 	var seeds []sqlArm
 	var steps []string
 	walk, linear := r.walks[definition.Relation]
 	reverse := linear && r.canReverse(definition.Relation, walk.LinearStep)
 	for _, source := range definition.Sources {
-		seeds = append(seeds, sqlArm{sql: r.source(definition.Relation, source)})
+		seeds = append(seeds, r.source(definition.Relation, source))
 	}
 	for _, fact := range definition.Facts {
 		seeds = append(seeds, sqlArm{sql: r.fact(definition.Relation, fact, "program")})
 	}
 	if len(definition.Context) != 0 {
 		input, terms, tests := r.contextScan(definition, r.alias("incoming"))
-		seeds = append(seeds, sqlArm{sql: selectPrefix(r.deduplicateSeeds[definition.Relation]) + r.selectTerms(definition.Relation, terms, nil, "", nil, -1) + " FROM " + input + where(tests)})
+		arm := sqlArm{sql: selectPrefix(r.deduplicateSeeds[definition.Relation]) + r.selectTerms(definition.Relation, terms, nil, "", nil, -1) + " FROM " + input + where(tests)}
+		if !r.deduplicateSeeds[definition.Relation] {
+			arm.scope = r.selectScope(definition.Relation, input, tests, terms)
+		}
+		seeds = append(seeds, arm)
 	}
 	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
 		parts := make([]string, len(seeds))
@@ -496,20 +526,28 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string) 
 	if r.proof {
 		columns = append(columns, "witness", "ancestry")
 	}
-	return body, columns
+	var scope *selectScope
+	if len(seeds) == 1 && !linear && !definition.Recursive {
+		scope = seeds[0].scope
+	}
+	return body, columns, scope
 }
 
-func (r *renderer) source(relation engine.Relation, source language.Source) string {
+func (r *renderer) source(relation engine.Relation, source language.Source) sqlArm {
 	alias := ""
-	if r.outerQualifier != "" {
-		alias = r.alias("mapped_source")
+	if r.layouts != nil || r.outerQualifier != "" {
+		alias = r.scanAlias(source.Table)
 	}
 	table, terms, tests := r.sourceScan(relation, source, alias)
 	projection := r.selectTerms(relation, terms, nil, "", nil, -1)
 	if position, native := r.nativePositions[relation]; native {
 		projection += ", " + whereColumn(alias, source.Columns[position].Name)
 	}
-	return selectPrefix(r.deduplicateSeeds[relation]) + projection + " FROM " + table + where(tests)
+	arm := sqlArm{sql: selectPrefix(r.deduplicateSeeds[relation]) + projection + " FROM " + table + where(tests)}
+	if !r.deduplicateSeeds[relation] {
+		arm.scope = r.selectScope(relation, table, tests, terms)
+	}
+	return arm
 }
 
 func (r *renderer) sourceScan(relation engine.Relation, source language.Source, alias string) (string, []termSQL, []string) {
@@ -544,6 +582,7 @@ func (r *renderer) sourceScan(relation engine.Relation, source language.Source, 
 		if r.layouts != nil {
 			term = physicalTerm(term.tag, identifier, physical)
 			term.rawText = physical == "text"
+			term.input = alias
 		}
 		term.column = identifier
 		terms = append(terms, term)
@@ -611,7 +650,7 @@ func (r *renderer) sourceScan(relation engine.Relation, source language.Source, 
 	if alias != "" {
 		table += " AS " + alias
 	}
-	if filter := RenderWhere(source.Where, alias, r.request.DefensiveCollation); filter != "" {
+	if filter := renderWhere(source.Where, alias, r.request.DefensiveCollation, true); filter != "" {
 		tests = append(tests, filter)
 	}
 	if r.proofDomain != nil {
@@ -628,22 +667,37 @@ func (r *renderer) fact(relation engine.Relation, fact values.Fact, origin strin
 	return "SELECT " + r.selectTerms(relation, terms, nil, "", nil, -1)
 }
 
-const allowedRow = "allowed_row"
+const allowedRow = "allow_row"
 
-func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]string) string {
+func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]sqlArm) sqlArm {
 	bound := make(map[string]termSQL)
 	var from, tests, witness, scanTests []string
 	var mapped []mappedCall
+	joinAliases := make(map[int]string)
 	nonnull := make(map[string]bool)
 	ancestry := ""
 	for _, join := range clause.Joins {
-		alias := fmt.Sprintf("g%d", join.Index)
+		alias := r.alias("recursive_row")
 		if clause.Index == -1 {
-			alias = allowedRow
+			alias = r.alias(allowedRow)
+		} else if !join.Self {
+			alias = r.scanAlias(join.Relation.Name)
 		}
+		joinAliases[join.Index] = alias
+		var input string
 		var columns []termSQL
-		if join.Self {
-			alias = r.alias("recursive_row")
+		arm, chosen := arms[join.Index]
+		scope := r.inlineScopes[join.Relation]
+		if chosen {
+			scope = arm.scope
+		}
+		// A live synthetic antijoin can refer to allowed_row from inside
+		// its deny arm, so that scope must keep the allow row alias.
+		if scope != nil && len(clause.Joins) == 1 && !join.Self && !clause.Recursive &&
+			(clause.Index != -1 || r.emptyRelations[engine.Relation{Name: "deny", Arity: 3}]) {
+			input, columns = scope.from, scope.columns
+			scanTests = append(scanTests, scope.tests...)
+		} else if join.Self {
 			if r.proof {
 				ancestry = alias + ".ancestry"
 			}
@@ -655,25 +709,27 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 				}
 				mapped = append(mapped, call)
 			}
-			alias = r.alias(alias)
-			fromSQL, terms, filters := r.sourceScan(join.Relation, source, alias)
-			from = append(from, fromSQL)
-			columns = terms
+			var filters []string
+			input, columns, filters = r.sourceScan(join.Relation, source, alias)
 			scanTests = append(scanTests, filters...)
 		} else if definition := r.flatContext[join.Relation]; definition != nil {
-			alias = r.alias(alias)
-			fromSQL, terms, filters := r.contextScan(definition, alias)
-			from = append(from, fromSQL)
-			columns = terms
+			var filters []string
+			input, columns, filters = r.contextScan(definition, alias)
 			scanTests = append(scanTests, filters...)
-		} else if body, ok := arms[join.Index]; ok {
-			alias = r.alias(alias)
-			from = append(from, r.derivedInput(join.Relation, alias, body))
+		} else if chosen {
+			input = r.derivedInput(join.Relation, alias, arm.sql)
 		} else {
-			alias = r.alias(alias)
-			from = append(from, r.input(join.Relation, alias))
+			input = r.input(join.Relation, alias)
 		}
-		tests = append(tests, r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nonnull)...)
+		var on []string
+		if len(from) != 0 && !join.Self {
+			on = []string{}
+		}
+		conditions, predicates := r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nonnull, on)
+		tests = append(tests, conditions...)
+		if input != "" {
+			from = appendJoin(from, input, predicates)
+		}
 		if r.proof {
 			witness = append(witness, alias+".witness")
 		}
@@ -683,7 +739,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 		bound[equality.Name] = r.expression(equality.Term, bound, "program")
 	}
 	if demand := r.bindHeadDemand(clause, bound, gate); demand != "" {
-		from = append(from, demand)
+		from = appendJoin(from, demand, nil)
 	}
 	for _, filter := range clause.LiteralFilters {
 		if r.mappedLiteralFilter(clause, filter) {
@@ -703,7 +759,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			}
 			tests = append(tests, test)
 		} else if goal.Negated {
-			alias := r.alias(fmt.Sprintf("neg%d", check.Index))
+			alias := r.scanAlias(check.Relation.Name)
 			input := check.Relation
 			if r.emptyRelations[input] {
 				continue
@@ -732,11 +788,11 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 	if len(ordered) != 0 {
 		guardFrom := slices.Clone(from)
 		if clause.Recursive {
-			guardFrom = append(guardFrom, r.names[relation]+" AS "+r.alias("recursive_row"))
+			guardFrom = appendJoin(guardFrom, r.names[relation]+" AS "+r.alias("recursive_row"), nil)
 		}
 		input := ""
 		if len(guardFrom) != 0 {
-			input = " FROM " + strings.Join(guardFrom, " CROSS JOIN ")
+			input = " FROM " + strings.Join(guardFrom, "")
 		}
 		r.comparisonGuards = append(r.comparisonGuards, "EXISTS (SELECT 1"+input+where(append(positiveTests, "("+strings.Join(ordered, " OR ")+")"))+")")
 	}
@@ -754,16 +810,42 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			if projected {
 				input, ok := join.Terms[index].(values.Variable)
 				if ok && input.Name == variable.Name {
-					sql += ", " + r.alias(fmt.Sprintf("g%d", join.Index)) + ".verdict_native"
+					sql += ", " + joinAliases[join.Index] + ".verdict_native"
 					break
 				}
 			}
 		}
 	}
+	arm := sqlArm{sql: sql + where(tests)}
 	if len(from) != 0 {
-		sql += " FROM " + strings.Join(from, " CROSS JOIN ")
+		input := strings.Join(from, "")
+		arm.sql = sql + " FROM " + input + where(tests)
+		if !gate && !clause.Recursive {
+			arm.scope = r.selectScope(relation, input, tests, head)
+		}
 	}
-	return sql + where(tests)
+	return arm
+}
+
+// selectScope lets a containing SELECT reference the producer's projected
+// values directly. Keep the same casts and collations as the derived columns.
+func (r *renderer) selectScope(relation engine.Relation, from string, tests []string, head []termSQL) *selectScope {
+	if r.layouts[relation] == nil || r.proof {
+		return nil
+	}
+	columns := make([]termSQL, len(head))
+	for i, term := range head {
+		if !r.omitted(relation, i) {
+			dst := r.storage(relation, i)
+			value := projectValue(term, dst.physical)
+			columns[i] = physicalTerm(term.tag, value, dst.physical)
+			columns[i].collated = dst.physical == "text" && strings.HasSuffix(value, cCollation)
+			if value == term.column {
+				columns[i].column = term.column
+			}
+		}
+	}
+	return &selectScope{from: from, tests: tests, columns: columns}
 }
 
 func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL, gate bool) string {
@@ -869,7 +951,22 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 	bound := make(map[string]termSQL)
 	seen := make(map[string]bool)
 	rootAlias := r.alias("root")
-	tests = append(tests, r.conditions(root, r.request.Query.Terms, rootAlias, bound, "query")...)
+	if arms := r.boundArms[root]; len(arms) != 0 {
+		for _, term := range r.request.Query.Terms {
+			if variable, ok := term.(values.Variable); ok && !slices.Contains(r.output.Bindings, variable.Name) {
+				r.output.Bindings = append(r.output.Bindings, variable.Name)
+			}
+		}
+		return r.boundPredicate(root, arms, rootAlias)
+	}
+	from := r.input(root, rootAlias)
+	var projected []termSQL
+	if scope := r.inlineScopes[root]; scope != nil {
+		from, projected = scope.from, scope.columns
+		tests = append(tests, scope.tests...)
+	}
+	conditions, _ := r.matchTerms(root, r.request.Query.Terms, rootAlias, projected, bound, "query", nil, nil)
+	tests = append(tests, conditions...)
 	for _, term := range r.request.Query.Terms {
 		variable, ok := term.(values.Variable)
 		if !ok {
@@ -890,8 +987,7 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 	if len(r.request.Candidates) != 0 && !r.scansCandidates(root) {
 		tests = append(tests, r.candidateMatch(bound["candidate"]))
 	}
-	from := r.input(root, rootAlias)
-	if r.names[root] == "" {
+	if r.names[root] == "" && r.inline[root] == "" {
 		from = "(" + r.empty(root.Arity) + ")"
 		names := columns(root.Arity)
 		if r.proof {
@@ -899,18 +995,15 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 		}
 		from += " AS " + rootAlias + "(" + strings.Join(names, ", ") + ")"
 	}
-	if arms := r.boundArms[root]; len(arms) != 0 {
-		return r.boundPredicate(root, arms, bound["value"], tests)
-	}
 	if r.output.Predicate {
 		return r.membershipPredicate(bound["value"], from, tests, prefix)
 	}
 	if r.request.Outer != nil {
 		if r.request.Outer.Direct {
-			tests = append(tests, r.equal(bound["value"], r.outerTerm()))
+			tests = r.correlate(tests, bound["value"])
 			return "SELECT 1 FROM " + from + where(tests)
 		}
-		tests = append(tests, r.outerName+".value IS NOT NULL", r.equal(bound["value"], r.outerTerm()))
+		tests = r.correlate(append(tests, r.outerName+".value IS NOT NULL"), bound["value"])
 		return "SELECT 1 FROM " + from + " CROSS JOIN " + r.outerName + where(tests)
 	}
 	if r.request.Mode == Bindings && len(r.gates) != 0 {
@@ -921,7 +1014,11 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 		column := r.storage(root, projection.Position)
 		if column.tag == projection.Tag && column.physical == projection.Physical {
 			r.output.NativeProjection = true
-			return "SELECT DISTINCT " + r.relationTerm(root, "root", projection.Position).native + " AS value" + source
+			value := r.relationTerm(root, rootAlias, projection.Position)
+			if projected != nil && !r.omitted(root, projection.Position) {
+				value = projected[projection.Position]
+			}
+			return "SELECT DISTINCT " + value.native + " AS value" + source
 		}
 		if r.output.NativeProjection {
 			return "SELECT DISTINCT root.verdict_native AS value" + source
@@ -959,10 +1056,11 @@ func (r *renderer) outerTerm() termSQL {
 }
 
 func (r *renderer) conditions(relation engine.Relation, terms []values.Term, alias string, bound map[string]termSQL, origin string) []string {
-	return r.matchTerms(relation, terms, alias, nil, bound, origin, nil)
+	tests, _ := r.matchTerms(relation, terms, alias, nil, bound, origin, nil, nil)
+	return tests
 }
 
-func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, alias string, columns []termSQL, bound map[string]termSQL, origin string, nonnull map[string]bool) []string {
+func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, alias string, columns []termSQL, bound map[string]termSQL, origin string, nonnull map[string]bool, on []string) ([]string, []string) {
 	var tests []string
 	for i, term := range terms {
 		if r.deadColumn(relation, i) {
@@ -971,6 +1069,9 @@ func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, ali
 		column := r.relationTerm(relation, alias, i)
 		if columns != nil && !r.omitted(relation, i) {
 			column = columns[i]
+		}
+		if !r.omitted(relation, i) {
+			column.input = alias
 		}
 		variable, isVariable := term.(values.Variable)
 		if isVariable {
@@ -1000,9 +1101,13 @@ func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, ali
 		if nonnull != nil && test != "TRUE" {
 			nonnull[column.column], nonnull[expression.column] = true, true
 		}
-		tests = append(tests, test)
+		if on != nil && isVariable && expression.input != "" && expression.input != alias && expression.input != r.alias("recursive_row") && column.input != "" && test != "TRUE" {
+			on = append(on, test)
+		} else {
+			tests = append(tests, test)
+		}
 	}
-	return tests
+	return tests, on
 }
 
 func (r *renderer) queryGround(position int, term values.GroundTerm) termSQL {
@@ -1054,7 +1159,8 @@ func (r *renderer) comparison(goal language.Goal, bound map[string]termSQL) (str
 			left.tag == literal("boolean") && left.physical == "boolean" && right.physical == "boolean":
 			return negate(left.native+" "+goal.Comparison+" "+right.native, goal.Negated), ""
 		case left.tag == literal("string") && left.physical == "text" && right.physical == "text":
-			return negate(collateC(left.value)+" "+goal.Comparison+" "+collateC(right.value), goal.Negated), ""
+			leftSQL, rightSQL := comparableText(left, right)
+			return negate(collateC(leftSQL)+" "+goal.Comparison+" "+rightSQL, goal.Negated), ""
 		}
 	}
 	// CASE protects the numeric conversion when either operand belongs to a
@@ -1272,7 +1378,7 @@ func (r *renderer) equal(a, b termSQL) string {
 		return "FALSE"
 	}
 	if a.tag == b.tag {
-		return "(" + r.scalarEquality(a, b) + ")"
+		return r.scalarEquality(a, b)
 	}
 	return "(" + a.tag + " = " + b.tag + " AND " + r.scalarEquality(a, b) + ")"
 }
@@ -1284,13 +1390,25 @@ func withoutNonNullGuards(tests []string, nonnull map[string]bool) []string {
 	})
 }
 
+func appendJoin(from []string, input string, on []string) []string {
+	if len(from) == 0 {
+		return append(from, input)
+	}
+	if len(on) == 0 {
+		return append(from, " CROSS JOIN "+input)
+	}
+	return append(from, " JOIN "+input+" ON "+strings.Join(on, " AND "))
+}
+
 func where(tests []string) string {
 	var sql strings.Builder
 	separator := " WHERE "
+	seen := make(map[string]bool, len(tests))
 	for _, test := range tests {
-		if test == "TRUE" {
+		if test == "TRUE" || seen[test] {
 			continue
 		}
+		seen[test] = true
 		sql.WriteString(separator)
 		sql.WriteString(test)
 		separator = " AND "
@@ -1318,12 +1436,14 @@ func RelationName(schema, table string) string {
 	return Quote(schema) + "." + Quote(table)
 }
 
-func literal(value string) string {
+func literal(value string) string { return stringLiteral(value) + "::text" }
+
+func stringLiteral(value string) string {
 	quoted := strings.ReplaceAll(value, "'", "''")
 	if strings.Contains(quoted, `\`) {
-		return "E'" + strings.ReplaceAll(quoted, `\`, `\\`) + "'::text"
+		return "E'" + strings.ReplaceAll(quoted, `\`, `\\`) + "'"
 	}
-	return "'" + quoted + "'::text"
+	return "'" + quoted + "'"
 }
 
 // input references a CTE or inserts the definition at the call site.

@@ -13,17 +13,23 @@ import (
 type sqlArm struct {
 	sql        string
 	provenance []string
+	scope      *selectScope
 }
 
 func (arm sqlArm) render(label string) string {
 	return annotateSQL(arm.sql, label, arm.provenance)
 }
 
-func (r *renderer) ruleArm(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]string) sqlArm {
-	return sqlArm{
-		sql:        r.rule(relation, clause, gate, arms),
-		provenance: appendDescription(nil, clauseDescription(clause)),
-	}
+type selectScope struct {
+	from    string
+	tests   []string
+	columns []termSQL
+}
+
+func (r *renderer) ruleArm(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]sqlArm) sqlArm {
+	arm := r.rule(relation, clause, gate, arms)
+	arm.provenance = appendDescription(nil, clauseDescription(clause))
+	return arm
 }
 
 func clauseDescription(clause engine.Clause) string {

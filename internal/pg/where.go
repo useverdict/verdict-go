@@ -36,6 +36,10 @@ func appendWhereColumns(columns []aot.WhereColumn, expr *language.WhereExpr) []a
 
 // RenderWhere lowers a validated row filter using the mapped table's alias.
 func RenderWhere(expr *language.WhereExpr, alias string, defensive bool) string {
+	return renderWhere(expr, alias, defensive, false)
+}
+
+func renderWhere(expr *language.WhereExpr, alias string, defensive, inAnd bool) string {
 	if expr == nil {
 		return ""
 	}
@@ -46,11 +50,16 @@ func RenderWhere(expr *language.WhereExpr, alias string, defensive bool) string 
 			if defensive && first.Literal.Kind() == "string" {
 				left = collateC(left)
 			}
-			return "(" + left + " IN (" + strings.Join(values, ", ") + "))"
+			return left + " IN (" + strings.Join(values, ", ") + ")"
 		}
 	}
 	if expr.Kind != "cmp" {
-		return "(" + RenderWhere(expr.Left, alias, defensive) + " " + strings.ToUpper(expr.Kind) + " " + RenderWhere(expr.Right, alias, defensive) + ")"
+		and := expr.Kind == "and"
+		sql := renderWhere(expr.Left, alias, defensive, and) + " " + strings.ToUpper(expr.Kind) + " " + renderWhere(expr.Right, alias, defensive, and)
+		if inAnd && !and {
+			return "(" + sql + ")"
+		}
+		return sql
 	}
 	column := whereColumn(alias, expr.Column)
 	if expr.Null {
@@ -65,7 +74,7 @@ func RenderWhere(expr *language.WhereExpr, alias string, defensive bool) string 
 		if defensive {
 			left = collateC(left)
 		}
-		right = literal(right)
+		right = stringLiteral(right)
 	case "boolean":
 		right = strings.ToUpper(right)
 	}
@@ -109,7 +118,7 @@ func equalityList(expr *language.WhereExpr, list *[]string) (*language.WhereExpr
 	value := expr.Literal.Text()
 	switch expr.Literal.Kind() {
 	case "string":
-		value = literal(value)
+		value = stringLiteral(value)
 	case "boolean":
 		value = strings.ToUpper(value)
 	}

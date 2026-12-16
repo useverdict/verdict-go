@@ -61,15 +61,14 @@ func (c sqlConfig) validate() error {
 
 type sqlTarget struct {
 	configPath string
-	digest     [32]byte
 	files      map[string][]byte
 	fragments  map[string]string
 	dirs       map[string]bool
 }
 
-func generateSQL(configPath string, cfg sqlConfig, source []byte, digest [32]byte, files map[string][]byte) error {
+func generateSQL(configPath string, cfg sqlConfig, source []byte, files map[string][]byte) error {
 	dir := filepath.Dir(configPath)
-	target := sqlTarget{configPath, digest, files, make(map[string]string), map[string]bool{dir: true}}
+	target := sqlTarget{configPath, files, make(map[string]string), map[string]bool{dir: true}}
 	outer := outerColumn
 	if cfg.OuterColumn != "" {
 		var err error
@@ -139,7 +138,7 @@ func generateSQL(configPath string, cfg sqlConfig, source []byte, digest [32]byt
 			if i > 0 {
 				content += ", "
 			}
-			content += token + " = " + template.ParameterOrigins[i]
+			content += token + " = " + file.parameters[i]
 		}
 		if file.exists {
 			content += "\n-- Outer column: " + outer
@@ -238,7 +237,7 @@ func (t sqlTarget) owner(path string) string {
 }
 
 func (t sqlTarget) header(path string) string {
-	return fmt.Sprintf("%s-- Policy SHA-256: %x\n%s%s\n", sqlHeader, t.digest, sqlOwnerPrefix, t.owner(path))
+	return sqlHeader + sqlOwnerPrefix + t.owner(path) + "\n"
 }
 
 func sqlOwner(content []byte) string {
