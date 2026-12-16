@@ -100,7 +100,7 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 		b.runtime[name] = b.sample(tag)
 	}
 	for _, source := range b.Sources {
-		table := aot.Table{Schema: source.Schema, Table: source.Table, WhereSQL: pg.RenderWhere(source.Where, ""), WhereColumns: pg.WhereColumns(source.Where)}
+		table := aot.Table{Schema: source.Schema, Table: source.Table, WhereSQL: pg.RenderWhere(source.Where, "", cfg.DefensiveCollation), WhereColumns: pg.WhereColumns(source.Where)}
 		for _, col := range source.Columns {
 			table.Columns = append(table.Columns, aot.Column{Column: col.Name, PhysicalType: language.PhysicalType(col.Physical)})
 		}
@@ -298,7 +298,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	tag := r.Tag
 	physical := b.physical(tag)
 	inputs := map[int]string{0: "actorID", 1: "string(action)"}
-	req := pg.Request{
+	req := pg.Request{DefensiveCollation: b.Config.DefensiveCollation,
 		Query: values.Atom{Name: "authorize", Terms: []values.Term{
 			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
 		}},
@@ -393,7 +393,7 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 	if err := unique(parameterNames(q.Inputs), "query input"); err != nil {
 		return q, err
 	}
-	req := pg.Request{Query: atom, Mode: pg.Bindings, Distinct: true, Runtime: b.runtime}
+	req := pg.Request{DefensiveCollation: b.Config.DefensiveCollation, Query: atom, Mode: pg.Bindings, Distinct: true, Runtime: b.runtime}
 	if q.Check {
 		req.Mode = pg.Check
 	}

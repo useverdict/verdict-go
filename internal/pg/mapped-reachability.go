@@ -14,7 +14,7 @@ func (r *renderer) forwardSeeds(id engine.Relation, step engine.LinearStep, base
 	var filters []string
 	if q := r.demands[id][fixed].Query; q != 0 {
 		if value, ok := r.request.Query.Terms[q-1].(values.GroundTerm); ok {
-			filters = append(filters, equal(key, r.queryGround(q-1, value)))
+			filters = append(filters, r.equal(key, r.queryGround(q-1, value)))
 		}
 	}
 	for _, seed := range r.seedJoins[id] {
@@ -25,7 +25,7 @@ func (r *renderer) forwardSeeds(id engine.Relation, step engine.LinearStep, base
 			from = append(from, r.input(j.Relation, alias))
 			tests = append(tests, r.conditions(j.Relation, j.Terms, alias, bound, "program")...)
 		}
-		tests = append(tests, equal(key, bound[seed.Name]))
+		tests = append(tests, r.equal(key, bound[seed.Name]))
 		filters = append(filters, "EXISTS (SELECT 1 FROM "+strings.Join(from, " CROSS JOIN ")+where(tests)+")")
 	}
 	if len(filters) == 0 {

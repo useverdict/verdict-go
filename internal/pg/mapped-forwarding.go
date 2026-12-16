@@ -56,12 +56,16 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 		}
 		var predicates, selections []string
 		for _, col := range source.Columns {
-			predicates = append(predicates, "s."+Quote(col.Name)+" IS NOT NULL")
+			if !slices.ContainsFunc(bounds, func(position int) bool {
+				return source.Columns[positions[position]].Name == col.Name
+			}) {
+				predicates = append(predicates, "s."+Quote(col.Name)+" IS NOT NULL")
+			}
 		}
 		for _, pos := range bounds {
 			col := source.Columns[positions[pos]]
 			bound := draft.queryGround(pos, r.request.Query.Terms[pos].(values.GroundTerm))
-			predicates = append(predicates, "s."+Quote(col.Name)+` COLLATE "C" = `+bound.value)
+			predicates = append(predicates, draft.scalarEquality(termSQL{value: "s." + Quote(col.Name), rawText: true}, bound))
 		}
 		for i, pos := range outputs {
 			col := source.Columns[positions[pos]]

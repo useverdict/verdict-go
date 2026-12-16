@@ -49,7 +49,7 @@ func TestSpecializeRuntimeAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `g0.t2_value = $3::uuid`, `g0.t3_value < g0.t4_value`} {
+	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `g0."org" = $3::uuid`, `g0."distance" < g0."depth"`} {
 		if !strings.Contains(stmt.SQL, want) {
 			t.Errorf("missing %s in %s", want, stmt.SQL)
 		}
@@ -101,7 +101,7 @@ func TestSpecializeForwardedAction(t *testing.T) {
 			}
 			continue
 		}
-		if strings.Contains(stmt.SQL, `"viewers"`) != (action == "view") || !strings.Contains(stmt.SQL, `"role" COLLATE "C" = E'`) {
+		if strings.Contains(stmt.SQL, `"viewers"`) != (action == "view") || !strings.Contains(stmt.SQL, `"role" = '`) && !strings.Contains(stmt.SQL, `"role" IN ('`) {
 			t.Errorf("%s: %s", action, stmt.SQL)
 		}
 		if !slices.Equal(stmt.Origins, []string{"query:0", "query:2"}) {
@@ -112,7 +112,7 @@ func TestSpecializeForwardedAction(t *testing.T) {
 				t.Errorf("redundant %s tag in %s", tag, stmt.SQL)
 			}
 		}
-		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || strings.Contains(stmt.SQL, literal("viewer")) || strings.Count(stmt.SQL, literal("editor")) != 1) {
+		if action == "edit" && (strings.Contains(stmt.SQL, "UNION ALL") || strings.Contains(stmt.SQL, literal("viewer")) || strings.Count(stmt.SQL, literal("editor")) != 1 || strings.Contains(stmt.SQL, "root.t1_value") || strings.Contains(stmt.SQL, `"role" IS NOT NULL`)) {
 			t.Errorf("edit: %+v", stmt)
 		}
 		if action == "staff" && (!strings.Contains(stmt.SQL, literal("member")) || strings.Contains(stmt.SQL, "\nUNION ALL\nSELECT ($")) {
@@ -135,8 +135,8 @@ func TestSpecializeDeclaredScalarTypes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, "g0.t1_value < ") ||
-		!strings.Contains(stmt.SQL, `g0.t2_value COLLATE "C" >= `) || !strings.Contains(stmt.SQL, "g0.t3_value > ") {
+	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, `g0."rank" < `) ||
+		!strings.Contains(stmt.SQL, `g0."name" COLLATE "C" >= `) || !strings.Contains(stmt.SQL, `g0."active" > `) {
 		t.Fatal(stmt.SQL)
 	}
 }

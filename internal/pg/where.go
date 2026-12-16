@@ -35,17 +35,24 @@ func appendWhereColumns(columns []aot.WhereColumn, expr *language.WhereExpr) []a
 }
 
 // RenderWhere lowers a validated row filter using the mapped table's alias.
-func RenderWhere(expr *language.WhereExpr, alias string) string {
+func RenderWhere(expr *language.WhereExpr, alias string, defensive bool) string {
 	if expr == nil {
 		return ""
 	}
+	if expr.Kind == "or" {
+		var values []string
+		if first, ok := equalityList(expr, &values); ok {
+			left := whereColumn(alias, first.Column)
+			if defensive && first.Literal.Kind() == "string" {
+				left = collateC(left)
+			}
+			return "(" + left + " IN (" + strings.Join(values, ", ") + "))"
+		}
+	}
 	if expr.Kind != "cmp" {
-		return "(" + RenderWhere(expr.Left, alias) + " " + strings.ToUpper(expr.Kind) + " " + RenderWhere(expr.Right, alias) + ")"
+		return "(" + RenderWhere(expr.Left, alias, defensive) + " " + strings.ToUpper(expr.Kind) + " " + RenderWhere(expr.Right, alias, defensive) + ")"
 	}
-	column := Quote(expr.Column)
-	if alias != "" {
-		column = alias + "." + column
-	}
+	column := whereColumn(alias, expr.Column)
 	if expr.Null {
 		if expr.Op == "==" {
 			return column + " IS NULL"
@@ -55,13 +62,57 @@ func RenderWhere(expr *language.WhereExpr, alias string) string {
 	left, right := column, expr.Literal.Text()
 	switch expr.Literal.Kind() {
 	case "string":
-		left += ` COLLATE "C"`
-		right = literal(right) + ` COLLATE "C"`
+		if defensive {
+			left = collateC(left)
+		}
+		right = literal(right)
 	case "boolean":
 		right = strings.ToUpper(right)
 	}
 	if expr.Op == "==" {
 		return left + " = " + right
 	}
-	return "(" + column + " IS NOT NULL AND " + left + " != " + right + ")"
+	return left + " != " + right
+}
+
+func whereColumn(alias, name string) string {
+	if alias == "" {
+		return Quote(name)
+	}
+	return alias + "." + Quote(name)
+}
+
+// rejectsNull holds when no row with a NULL in column can satisfy expr.
+func rejectsNull(expr *language.WhereExpr, column string) bool {
+	if expr == nil {
+		return false
+	}
+	switch expr.Kind {
+	case "and":
+		return rejectsNull(expr.Left, column) || rejectsNull(expr.Right, column)
+	case "or":
+		return rejectsNull(expr.Left, column) && rejectsNull(expr.Right, column)
+	default:
+		return expr.Column == column && (!expr.Null || expr.Op == "!=")
+	}
+}
+
+func equalityList(expr *language.WhereExpr, list *[]string) (*language.WhereExpr, bool) {
+	if expr.Kind == "or" {
+		left, leftOK := equalityList(expr.Left, list)
+		right, rightOK := equalityList(expr.Right, list)
+		return left, leftOK && rightOK && left.Column == right.Column && left.Literal.Kind() == right.Literal.Kind()
+	}
+	if expr.Kind != "cmp" || expr.Null || expr.Op != "==" {
+		return nil, false
+	}
+	value := expr.Literal.Text()
+	switch expr.Literal.Kind() {
+	case "string":
+		value = literal(value)
+	case "boolean":
+		value = strings.ToUpper(value)
+	}
+	*list = append(*list, value)
+	return expr, true
 }

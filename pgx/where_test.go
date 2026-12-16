@@ -283,3 +283,50 @@ func TestVerifyTablesChecksWhereColumns(t *testing.T) {
 		t.Fatalf("verification returned %v, want %v", mismatch.Issues, want)
 	}
 }
+
+func TestDefensiveCollationPreservesByteEquality(t *testing.T) {
+	pool := testPool(t, `
+		CREATE COLLATION case_insensitive (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+		CREATE TABLE grants (document text COLLATE case_insensitive, role text COLLATE case_insensitive);
+		INSERT INTO grants VALUES ('exact', 'member'), ('wrong-role', 'MEMBER');
+	`)
+	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	const program = `
+		@database("postgres")
+		@table("grants", document: "text") @where(role == "member" or role == "owner")
+		declare grant(Document);
+		allow(User:alice, "read", document) if grant(document);
+	`
+	client, err := verdict.NewAuthorizationClient(verdict.Config{
+		Backend: backend, Program: program, DefensiveCollation: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := verdict.Identity("User", "alice")
+	for _, id := range []string{"exact", "EXACT", "wrong-role"} {
+		got, err := client.Authorize(t.Context(), actor, "read", doc(id))
+		if err != nil || got != (id == "exact") {
+			t.Fatalf("Authorize(%s) = %v, %v", id, got, err)
+		}
+	}
+	column, err := verdict.Column("g.document", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	predicate, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := pool.Query(t.Context(), "SELECT g.document FROM grants AS g WHERE "+predicate.SQL, predicate.Parameters...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{"exact"}) {
+		t.Fatalf("defensive SQL returned %v, %v", ids, err)
+	}
+}

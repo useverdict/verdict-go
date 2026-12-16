@@ -38,7 +38,7 @@ func Projection(statement Statement, physical, alias string) string {
 	var where string
 	switch physical {
 	case "uuid":
-		conversion = "CASE WHEN " + input + " ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN " + input + "::uuid END"
+		conversion = "CASE WHEN " + collateC(input) + " ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN " + input + "::uuid END"
 		where = " WHERE converted.value IS NOT NULL"
 	case "integer":
 		conversion = "CASE WHEN " + input + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + input + "::integer END"

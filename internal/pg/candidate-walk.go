@@ -53,7 +53,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 	} else if outer := r.request.Outer; outer != nil && outer.Position == pos {
 		from = " FROM " + r.outerName
 		value = r.outerTerm().native
-		if key.physical != outer.Physical {
+		if key.physical == "text" || key.physical != outer.Physical {
 			value = nativeBound(r.outerTerm().value, key.physical)
 		}
 	} else {
@@ -65,7 +65,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		}
 	}
 	if key.physical == "text" {
-		value = "(" + value + `)::text COLLATE "C"`
+		value = collateC(value)
 	}
 	walk := allocateName(r.plan.MappedNames(), "verdict_walk")
 	node := physicalTerm(literal(key.tag), "w.node", key.physical)
@@ -81,11 +81,11 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		}
 	}
 	terms := []termSQL{r.relationTerm(id, "b", 0), r.relationTerm(id, "b", 1)}
-	match := equal(node, terms[m])
+	match := r.equal(node, terms[m])
 	terms[m] = physicalTerm(literal(key.tag), "w.candidate", key.physical)
 	// Keep index probes parameterized even when PostgreSQL overestimates
 	// the size of the recursive work table for a batch of candidates.
-	hop := " CROSS JOIN LATERAL (SELECT " + nextValue + " AS node FROM " + r.input(step.Edge, "e") + " WHERE " + equal(edge, node) + " OFFSET 0) AS hop"
+	hop := " CROSS JOIN LATERAL (SELECT " + nextValue + " AS node FROM " + r.input(step.Edge, "e") + " WHERE " + r.equal(edge, node) + " OFFSET 0) AS hop"
 	input := "(SELECT " + value + " AS node" + from + ") AS w"
 	seed := "SELECT w.node, w.node FROM " + input + " WHERE w.node IS NOT NULL"
 	result := "SELECT DISTINCT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") ON " + match
@@ -100,7 +100,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" +
 			"SELECT n.node FROM (SELECT DISTINCT node FROM " + walk + ") AS n WHERE EXISTS (" +
 			"SELECT 1 FROM (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") WHERE " +
-			equal(physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
+			r.equal(physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
 	}
 	return "WITH RECURSIVE " + walk + "(candidate, node) AS (\n" + seed +
 		"\nUNION\nSELECT w.candidate, hop.node FROM " + walk + " AS w" + hop + "\n) " + result

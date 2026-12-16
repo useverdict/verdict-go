@@ -37,16 +37,19 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 func (r *renderer) boundPredicate(root engine.Relation, arms []string, value termSQL, tests []string) string {
 	outer := r.request.Outer
 	if outer != nil {
-		tests = append(tests, equal(value, r.outerTerm()))
+		tests = append(tests, r.equal(value, r.outerTerm()))
 	}
 	probes := make([]string, 0, len(arms))
 	for _, arm := range arms {
-		source := r.derivedInput(root, "root", arm)
+		source := r.derivedInput(root, r.alias("root"), arm)
 		probes = append(probes, "EXISTS (SELECT 1 FROM "+source+where(tests)+")")
 	}
 	predicate := strings.Join(probes, " OR ")
 	if outer == nil {
 		return "SELECT (" + predicate + ") AS result"
+	}
+	if outer.Direct {
+		return "(" + outer.Reference + " IS NOT NULL AND (" + predicate + "))"
 	}
 	return "(SELECT " + r.outerName + ".value IS NOT NULL AND (" + predicate +
 		") FROM (SELECT " + outer.Reference + " AS value) AS " + r.outerName + ")"
@@ -87,7 +90,7 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 			clause := &rest.Clauses[i]
 			clause.Joins = slices.Delete(slices.Clone(clause.Joins), index, index+1)
 		}
-		const alias = "actor_gate"
+		alias := r.alias("actor_gate")
 		bound := make(map[string]termSQL)
 		for i, term := range representative.Head.Terms {
 			variable, variableHead := term.(values.Variable)
@@ -192,49 +195,79 @@ func (r *renderer) joinEnforcesLiterals(clause engine.Clause, term values.Term, 
 	return false
 }
 
-func (r *renderer) findUUIDDemands(definitions []*engine.Definition) {
-	r.uuidDemands = make([]bool, len(r.request.Query.Terms)+1)
-	for _, def := range definitions {
-		for i, demand := range r.demands[def.Relation] {
-			if demand.Query == 0 || r.uuidDemands[demand.Query] {
-				continue
-			}
-			term, ok := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
-			if ok && slices.ContainsFunc(def.Sources, func(source language.Source) bool {
-				column := source.Columns[i]
-				return column.Tag == term.Tag() && language.PhysicalType(column.Physical) == "uuid"
-			}) {
-				r.uuidDemands[demand.Query] = true
-			}
-		}
-	}
-}
-
-// recordQueryScans tracks request identity filters enforced by every producer.
-func (r *renderer) recordQueryScans(def *engine.Definition) {
-	demands := r.demands[def.Relation]
-	if len(demands) == 0 || len(def.Facts)+len(def.Context) != 0 || len(def.Sources)+len(def.Clauses) == 0 {
+// recordFixed keeps a bound column virtual when every producer guarantees
+// exactly the same value. Recursive definitions never use virtual columns.
+func (r *renderer) recordFixed(def *engine.Definition) {
+	if r.layouts[def.Relation] == nil || len(def.Context) != 0 {
 		return
 	}
-	scans := make([]int, def.Arity)
-	for i, demand := range demands {
-		if !r.uuidDemands[demand.Query] {
+	for i, demand := range r.demands[def.Relation] {
+		if demand.Query != 0 {
+			ground, ok := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
+			if !ok {
+				continue
+			}
+			if r.queryIsLiteral(demand.Query-1, ground) {
+				demand = engine.Demand{Tag: ground.Tag(), Literals: []values.GroundTerm{ground}}
+			} else {
+				demand.Literals = nil
+			}
+		}
+		if demand.Runtime != "" {
+			if _, exists := r.request.Runtime[demand.Runtime]; !exists {
+				continue
+			}
+		} else if demand.Query == 0 && len(demand.Literals) != 1 {
 			continue
 		}
-		term := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
 		if slices.ContainsFunc(def.Sources, func(source language.Source) bool {
-			return source.Columns[i].Tag != term.Tag()
+			column := source.Columns[i]
+			return column.Tag != demand.Tag
+		}) || slices.ContainsFunc(def.Facts, func(fact values.Fact) bool {
+			return len(demand.Literals) != 1 || demand.Literals[0] != fact.Terms[i]
 		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
-			return !r.joinEnforcesQuery(clause, clause.Head.Terms[i], demand.Query)
+			return !r.clauseEnforces(clause, clause.Head.Terms[i], demand) && !r.headInputEnforces(clause, i, demand)
 		}) {
 			continue
 		}
-		scans[i] = demand.Query
+		if r.fixed[def.Relation] == nil {
+			r.fixed[def.Relation] = make([]engine.Demand, def.Arity)
+		}
+		r.fixed[def.Relation][i] = demand
 	}
-	r.queryScans[def.Relation] = scans
 }
 
-func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, position int) bool {
+// Head demand supplies unbound variables in checks, including wildcard deny
+// arguments. The first occurrence supplies the value for a repeated variable.
+func (r *renderer) headInputEnforces(clause engine.Clause, position int, demand engine.Demand) bool {
+	variable, ok := clause.Head.Terms[position].(values.Variable)
+	if !ok {
+		return false
+	}
+	for _, i := range clause.DemandPositions(engine.Of(r.request.Query)) {
+		if clause.Head.Terms[i].(values.Variable).Name == variable.Name {
+			input, ok := r.request.Query.Terms[i].(values.GroundTerm)
+			if !ok {
+				return false
+			}
+			return i == position && (demand.Query == i+1 ||
+				len(demand.Literals) == 1 && demand.Literals[0] == input && r.queryIsLiteral(i, input))
+		}
+	}
+	return false
+}
+
+func (r *renderer) omitted(relation engine.Relation, position int) bool {
+	return len(r.fixed[relation]) != 0 && r.fixed[relation][position].Tag != ""
+}
+
+func (r *renderer) clauseEnforces(clause engine.Clause, term values.Term, demand engine.Demand) bool {
+	if ground, ok := term.(values.GroundTerm); ok {
+		return len(demand.Literals) == 1 && demand.Literals[0] == ground
+	}
+	if runtime, ok := term.(values.Runtime); ok {
+		return demand.Runtime == string(runtime)
+	}
 	variable, ok := term.(values.Variable)
 	if !ok || slices.ContainsFunc(clause.Equalities, func(assignment engine.Assignment) bool {
 		return assignment.Name == variable.Name
@@ -242,8 +275,10 @@ func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, pos
 		return false
 	}
 	for _, join := range clause.Joins {
-		for i, query := range r.queryScans[join.Relation] {
-			if v, ok := join.Terms[i].(values.Variable); ok && v.Name == variable.Name && query == position {
+		for i, fixed := range r.fixed[join.Relation] {
+			v, ok := join.Terms[i].(values.Variable)
+			if ok && v.Name == variable.Name && fixed.Tag != "" &&
+				fixed.Query == demand.Query && fixed.Runtime == demand.Runtime && slices.Equal(fixed.Literals, demand.Literals) {
 				return true
 			}
 		}

@@ -44,6 +44,8 @@ type SQLOptions struct {
 	// Correlated forces Exists to use a correlated subquery. Use it when
 	// PostgreSQL chooses a slower plan for the default membership predicate.
 	Correlated bool
+	// DirectOuterColumn keeps a qualified reference in the EXISTS scope when Correlated is set.
+	DirectOuterColumn bool
 	// Traversal selects a direction for recursive resource checks. Use
 	// TraversalFromActor when scanning many rows for an actor with few grants.
 	// For these checks, TraversalFromActor takes precedence over Correlated.
@@ -55,12 +57,14 @@ type SQLFragment = aot.SQLFragment
 
 // SQLCompilerConfig supplies a program and mappings for connection-free compilation.
 type SQLCompilerConfig struct {
-	Program        string
-	Sources        []Source
-	SourcesJSON    []byte
-	Authorization  bool
-	UseSearchPath  bool
-	RuntimeOptions *RuntimeOptions
+	Program       string
+	Sources       []Source
+	SourcesJSON   []byte
+	Authorization bool
+	UseSearchPath bool
+	// DefensiveCollation applies binary equality to text from nondeterministic collations.
+	DefensiveCollation bool
+	RuntimeOptions     *RuntimeOptions
 }
 
 // SQLCompiler prepares parameterized PostgreSQL statements for one program.
@@ -76,7 +80,7 @@ func NewSQLCompiler(cfg SQLCompilerConfig) (*SQLCompiler, error) {
 	if err != nil {
 		return nil, err
 	}
-	program, err := prepareProgram(cfg.Program, sources, schema, cfg.RuntimeOptions, "", cfg.Authorization)
+	program, err := prepareProgram(cfg.Program, sources, schema, cfg.RuntimeOptions, "", cfg.Authorization, cfg.DefensiveCollation)
 	if err != nil {
 		return nil, err
 	}
@@ -94,7 +98,7 @@ func (c *SQLCompiler) Tables() []aot.Table {
 		}
 		tables = append(tables, aot.Table{
 			Schema: source.Schema, Table: source.Table, Columns: columns,
-			WhereColumns: pg.WhereColumns(source.Where), WhereSQL: pg.RenderWhere(source.Where, ""),
+			WhereColumns: pg.WhereColumns(source.Where), WhereSQL: pg.RenderWhere(source.Where, "", c.program.defensiveCollation),
 		})
 	}
 	return tables
@@ -237,12 +241,13 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	if actionBound && !c.program.plan.AllowsAction(action.StringValue()) {
 		return c.empty(result, column, exists)
 	}
+	request.DefensiveCollation = c.program.defensiveCollation
 	request.Distinct, request.Fragment, request.Start = !exists, true, start
 	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
 	if exists {
 		request.Correlated = opts.Correlated
 		request.Traversal = string(opts.Traversal)
-		request.Outer = &pg.OuterColumn{Reference: reference.reference, TypedColumn: typed}
+		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: opts.DirectOuterColumn && opts.Correlated, TypedColumn: typed}
 	} else {
 		request.Projection = &typed
 	}
