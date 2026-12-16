@@ -41,7 +41,7 @@ func TestFormatSQLPreservesQuotedContentAndCommentBoundaries(t *testing.T) {
 func TestTemplateFilesChooseStableNamesForSharedAndCollidingTemplates(t *testing.T) {
 	m := &model{
 		Templates: make([]aot.Template, 4),
-		Queries:   []customQuery{{Name: "FindURLTargets", Call: call{Index: 3}}},
+		Queries:   []customQuery{{Name: "FindURLTargets", Variants: []queryVariant{{Call: call{Index: 3}}}}},
 		Resources: []resource{{Name: "Item", Variants: []variant{
 			{Actor: "User", Action: "view", Calls: map[string]call{"can": {Index: 1}}},
 			{Actor: "Service", Action: "view", Calls: map[string]call{"can": {Index: 0}}},

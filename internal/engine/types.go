@@ -32,6 +32,15 @@ func (p *Plan) InferQualifier(relation Relation, position int) string {
 	return ""
 }
 
+// PositionTags returns the inferred tags for one relation position.
+func (p *Plan) PositionTags(relation Relation, position int) []string {
+	tags := p.types[relation]
+	if position < 0 || position >= len(tags) {
+		return nil
+	}
+	return slices.Sorted(maps.Keys(tags[position]))
+}
+
 // ClauseTags returns the inferred term tags for one clause head position.
 func (p *Plan) ClauseTags(clause Clause, position int) []string {
 	return slices.Sorted(maps.Keys(p.termTypes(clause.Head.Terms[position], p.typeBindings(clause))))

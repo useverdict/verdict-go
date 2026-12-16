@@ -210,3 +210,77 @@ go:
 		t.Fatal(err)
 	}
 }
+
+func TestGeneratePolymorphicQueryModes(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.test/documents\n\ngo 1.25.0\n")
+	write("policy.vd", `@database("postgres")
+@table("team_grants", actor: "uuid", team: "uuid") declare team_grant(User, Team);
+@table("slug_grants", actor: "text", workspace: "text") declare slug_grant(ServiceAccount, WorkspaceSlug);
+@table("team_documents", container: "uuid", document: "uuid") declare team_document(Team, Document);
+@table("workspace_documents", container: "text", document: "uuid") declare workspace_document(WorkspaceSlug, Document);
+container(actor, group) if team_grant(actor, group);
+container(actor, group) if slug_grant(actor, group);
+membership(actor, document) if container(actor, group) and team_document(group, document);
+membership(actor, document) if container(actor, group) and workspace_document(group, document);
+`)
+	config := func(mode string, cap int) string {
+		return fmt.Sprintf(`version: 1
+policy: policy.vd
+go:
+  sql_variants: %s
+  max_variants: %d
+  queries:
+    - name: Documents
+      query: membership(actor, document)
+      inputs: [actor]
+      mode: query
+`, mode, cap)
+	}
+	configPath := filepath.Join(dir, "verdict.gen.yaml")
+	write("verdict.gen.yaml", config("specialized", 1))
+	if err := Generate(configPath, false); err == nil || !strings.Contains(err.Error(), "max_variants") {
+		t.Fatalf("expected a variant limit error, got %v", err)
+	}
+	write("verdict.gen.yaml", config("specialized", 64))
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	sqlDir := filepath.Join(dir, "internal", "verdict", "sql")
+	for _, variant := range []struct{ name, bind, absent string }{
+		{"user", "$1::uuid", "slug_grants"},
+		{"service_account", "$1::text", "team_grants"},
+	} {
+		file := filepath.Join(sqlDir, "query_documents_"+variant.name+".gen.sql")
+		body, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(body, []byte(variant.bind)) || bytes.Contains(body, []byte(variant.absent)) {
+			t.Fatalf("%s has unexpected SQL:\n%s", file, body)
+		}
+	}
+	if err := Generate(configPath, true); err != nil {
+		t.Fatal(err)
+	}
+	write("verdict.gen.yaml", config("shared", 1))
+	if err := Generate(configPath, true); err == nil {
+		t.Fatal("check accepted the previous mode's output")
+	}
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	files, err := os.ReadDir(sqlDir)
+	if err != nil || len(files) != 1 || files[0].Name() != "query_documents.gen.sql" {
+		t.Fatalf("shared SQL files: %v, %v", files, err)
+	}
+	if err := Generate(configPath, true); err != nil {
+		t.Fatal(err)
+	}
+}

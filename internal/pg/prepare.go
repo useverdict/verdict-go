@@ -98,6 +98,9 @@ func (t template) bind(request Request) (Statement, error) {
 	for i, slot := range t.slots {
 		var term values.GroundTerm
 		switch slot.origin {
+		case "query-tag":
+			result.Parameters[i] = request.Query.Terms[slot.index].(values.GroundTerm).Tag()
+			continue
 		case "query":
 			term = request.Query.Terms[slot.index].(values.GroundTerm)
 		case "context-array":
@@ -126,7 +129,7 @@ func (t template) bind(request Request) (Statement, error) {
 func parameterSlot(origin string, value any) slot {
 	kind, arg, _ := strings.Cut(origin, ":")
 	switch kind {
-	case "query":
+	case "query", "query-tag":
 		index, _ := strconv.Atoi(arg)
 		return slot{origin: kind, index: index}
 	case "context-array":
@@ -147,6 +150,7 @@ func shape(request Request) string {
 	if request.Outer != nil {
 		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
+	fmt.Fprintf(&key, "/poly:%v/%d", request.PolymorphicInputs, request.MaxStorageVariants)
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
 	}

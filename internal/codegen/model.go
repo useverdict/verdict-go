@@ -18,8 +18,9 @@ import (
 const outerColumn = `"verdict_aot_outer"."verdict_aot_input"`
 
 type parameter struct {
-	Name string
-	Tag  string
+	Name     string
+	Tag      string
+	Entities []string
 }
 
 type contextOption struct {
@@ -45,11 +46,18 @@ type resource struct {
 	Variants                    []variant
 }
 
+const entityUnion = "entity-union"
+
+type queryVariant struct {
+	Tags []string
+	Call call
+}
+
 type customQuery struct {
 	Name            string
 	Inputs, Outputs []parameter
 	Check           bool
-	Call            call
+	Variants        []queryVariant
 }
 
 type model struct {
@@ -152,7 +160,7 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 	}
 	for _, name := range sortedKeys(shared) {
 		if shared[name] {
-			b.Bindings = append(b.Bindings, parameter{goName(name), program.RuntimeTypes[name]})
+			b.Bindings = append(b.Bindings, parameter{Name: goName(name), Tag: program.RuntimeTypes[name]})
 		}
 	}
 	for _, name := range sortedKeys(cfg.Authorize) {
@@ -266,6 +274,10 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 	if err := unique(identifiers, name+" action name"); err != nil {
 		return r, err
 	}
+	limit := b.Config.storageVariantLimit()
+	if limit != 0 && len(r.Actors) > limit/len(r.Actions) {
+		return r, b.variantLimitError(name)
+	}
 	for _, actor := range r.Actors {
 		for _, action := range r.Actions {
 			v := variant{Actor: actor, Action: action, Calls: make(map[string]call)}
@@ -289,6 +301,9 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 				}
 			}
 			r.Variants = append(r.Variants, v)
+			if limit == 0 {
+				return r, nil
+			}
 		}
 	}
 	return r, nil
@@ -299,10 +314,19 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	physical := b.physical(tag)
 	inputs := map[int]string{0: "actorID", 1: "string(action)"}
 	req := pg.Request{DefensiveCollation: b.Config.DefensiveCollation,
+		MaxStorageVariants: b.Config.storageVariantLimit(),
 		Query: values.Atom{Name: "authorize", Terms: []values.Term{
 			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
 		}},
 		Mode: pg.Bindings, Distinct: true, Runtime: b.runtime, Parameterized: []int{0},
+	}
+	queryTags := make(map[int]string)
+	if b.Config.SQLVariants == "shared" {
+		req.Parameterized = append(req.Parameterized, 1)
+		if len(r.Actors) > 1 {
+			req.PolymorphicInputs = []int{0}
+			queryTags[0] = `"identity:" + kind`
+		}
 	}
 	column := pg.TypedColumn{Position: 2, Tag: tag, Physical: physical}
 	switch op {
@@ -341,7 +365,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 			stmt.SQL = pg.Projection(stmt, physical, `"value"`)
 		}
 	}
-	return b.intern(stmt, op, inputs, nil)
+	return b.intern(stmt, op, inputs, queryTags, nil)
 }
 
 func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]bool) (customQuery, error) {
@@ -350,82 +374,164 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 	if !slices.ContainsFunc(b.plan.Reachable(id), func(d *engine.Definition) bool { return d.Relation == id }) {
 		return q, fmt.Errorf("unknown predicate %s/%d", id.Name, id.Arity)
 	}
-	variableTypes := make(map[string]string)
+	variables := make(map[string]parameter)
+	domains := make(map[string][]string)
 	var order []string
 	for i, term := range atom.Terms {
-		if v, ok := term.(values.Variable); ok {
-			typ := v.Type
-			if typ == "" {
-				typ = b.plan.InferQualifier(id, i)
-			}
-			if typ == "" || typ == "any" || typ == "primitive" {
-				return q, fmt.Errorf("variable %s requires a concrete type qualifier", v.Name)
-			}
-			tag := language.Tag(typ)
-			if prior := variableTypes[v.Name]; prior != "" {
-				if prior != tag {
-					return q, fmt.Errorf("incompatible types for variable %s", v.Name)
-				}
-			} else {
-				variableTypes[v.Name] = tag
-				order = append(order, v.Name)
-			}
+		v, ok := term.(values.Variable)
+		if !ok {
+			continue
 		}
+		var tags []string
+		switch v.Type {
+		case "", "any":
+			tags = b.plan.PositionTags(id, i)
+			if v.Type == "any" {
+				v.Type = ""
+				atom.Terms[i] = v
+			}
+		default:
+			tags = []string{language.Tag(v.Type)}
+		}
+		if len(tags) == 0 || slices.Contains(tags, "any") || slices.Contains(tags, "primitive") {
+			return q, fmt.Errorf("variable %s requires a concrete type qualifier", v.Name)
+		}
+		if prior, found := domains[v.Name]; found {
+			tags = slices.DeleteFunc(slices.Clone(tags), func(tag string) bool { return !slices.Contains(prior, tag) })
+			if len(tags) == 0 {
+				return q, fmt.Errorf("incompatible types for variable %s", v.Name)
+			}
+		} else {
+			order = append(order, v.Name)
+		}
+		domains[v.Name] = tags
+	}
+	for _, name := range order {
+		tags := domains[name]
+		field := parameter{Name: goName(name), Tag: tags[0]}
+		if len(tags) > 1 {
+			for _, tag := range tags {
+				if !strings.HasPrefix(tag, "identity:") {
+					return q, fmt.Errorf("variable %s requires a concrete type qualifier or a finite set of entity types", name)
+				}
+			}
+			field.Tag, field.Entities = entityUnion, tags
+		}
+		variables[name] = field
 	}
 	inputs := cfg.Inputs
 	if q.Check && inputs == nil {
 		inputs = order
 	}
+	var polymorphic []string
 	for _, name := range inputs {
-		if variableTypes[name] == "" {
+		field, found := variables[name]
+		if !found {
 			return q, fmt.Errorf("unknown input %q", name)
 		}
-		q.Inputs = append(q.Inputs, parameter{goName(name), variableTypes[name]})
+		q.Inputs = append(q.Inputs, field)
+		if field.Tag == entityUnion {
+			polymorphic = append(polymorphic, name)
+		}
 	}
 	runtimeInputs := make(map[string]string)
 	for _, name := range sortedKeys(b.runtimeDependencies(atom)) {
 		if !shared[name] {
 			field := "Runtime" + goName(name)
 			runtimeInputs[name] = "value" + field
-			q.Inputs = append(q.Inputs, parameter{field, b.program.RuntimeTypes[name]})
+			q.Inputs = append(q.Inputs, parameter{Name: field, Tag: b.program.RuntimeTypes[name]})
 		}
 	}
 	if err := unique(parameterNames(q.Inputs), "query input"); err != nil {
 		return q, err
 	}
-	req := pg.Request{DefensiveCollation: b.Config.DefensiveCollation, Query: atom, Mode: pg.Bindings, Distinct: true, Runtime: b.runtime}
+	mode := pg.Bindings
 	if q.Check {
-		req.Mode = pg.Check
-	}
-	positions := make(map[int]string)
-	for i, term := range atom.Terms {
-		if v, ok := term.(values.Variable); ok {
-			if slices.Contains(inputs, v.Name) {
-				req.Query.Terms[i] = b.sample(variableTypes[v.Name])
-				req.Parameterized = append(req.Parameterized, i)
-				positions[i] = "value" + goName(v.Name)
-			} else if q.Check {
-				return q, fmt.Errorf("check requires input %q", v.Name)
+		mode = pg.Check
+		for _, name := range order {
+			if !slices.Contains(inputs, name) {
+				return q, fmt.Errorf("check requires input %q", name)
 			}
-		} else if _, ground := term.(values.GroundTerm); ground {
-			req.PolicyLiterals = append(req.PolicyLiterals, i)
 		}
 	}
-	stmt, err := b.compiler.Prepare(req)
-	if err != nil {
-		return q, err
+	limit := b.Config.storageVariantLimit()
+	combinations := [][]string{nil}
+	if limit != 0 {
+		for _, name := range polymorphic {
+			tags := domains[name]
+			if len(combinations) > limit/len(tags) {
+				return q, b.variantLimitError(q.Name)
+			}
+			var next [][]string
+			for _, prefix := range combinations {
+				for _, tag := range tags {
+					next = append(next, append(slices.Clone(prefix), tag))
+				}
+			}
+			combinations = next
+		}
 	}
-	for _, name := range stmt.Bindings {
-		q.Outputs = append(q.Outputs, parameter{goName(name), variableTypes[name]})
+	for _, combination := range combinations {
+		req := pg.Request{
+			Query: values.Atom{Name: atom.Name, Terms: slices.Clone(atom.Terms)}, Mode: mode,
+			Distinct: true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
+			MaxStorageVariants: limit,
+		}
+		positions, queryTags := make(map[int]string), make(map[int]string)
+		for i, term := range atom.Terms {
+			switch term := term.(type) {
+			case values.Variable:
+				field := variables[term.Name]
+				if !slices.Contains(inputs, term.Name) {
+					continue
+				}
+				tag := field.Tag
+				if field.Tag == entityUnion {
+					if limit == 0 {
+						req.PolymorphicInputs = append(req.PolymorphicInputs, i)
+						queryTags[i] = "kind" + field.Name
+						tag = field.Entities[0]
+					} else {
+						tag = combination[slices.Index(polymorphic, term.Name)]
+					}
+				}
+				req.Query.Terms[i] = b.sample(tag)
+				req.Parameterized = append(req.Parameterized, i)
+				positions[i] = "value" + field.Name
+			case values.GroundTerm:
+				req.PolicyLiterals = append(req.PolicyLiterals, i)
+			}
+		}
+		stmt, err := b.compiler.Prepare(req)
+		if err != nil {
+			return q, err
+		}
+		if len(q.Variants) == 0 {
+			for _, name := range stmt.Bindings {
+				q.Outputs = append(q.Outputs, variables[name])
+			}
+			if !q.Check && len(q.Outputs) == 0 {
+				return q, fmt.Errorf("query requires an output variable")
+			}
+			if err := unique(parameterNames(q.Outputs), "query output field"); err != nil {
+				return q, err
+			}
+		}
+		if stmt.StaticFalse && len(combination) != 0 {
+			q.Variants = append(q.Variants, queryVariant{Tags: combination, Call: call{Index: -1}})
+			continue
+		}
+		call, err := b.intern(stmt, cfg.Mode, positions, queryTags, runtimeInputs)
+		if err != nil {
+			return q, err
+		}
+		q.Variants = append(q.Variants, queryVariant{Tags: combination, Call: call})
 	}
-	if !q.Check && len(q.Outputs) == 0 {
-		return q, fmt.Errorf("query requires an output variable")
-	}
-	if err := unique(parameterNames(q.Outputs), "query output field"); err != nil {
-		return q, err
-	}
-	q.Call, err = b.intern(stmt, cfg.Mode, positions, runtimeInputs)
-	return q, err
+	return q, nil
+}
+
+func (b *builder) variantLimitError(name string) error {
+	return fmt.Errorf("%s exceeds go.max_variants (%d), increase the limit or use sql_variants: shared", name, b.Config.storageVariantLimit())
 }
 
 func parameterNames(params []parameter) []string {
@@ -436,12 +542,17 @@ func parameterNames(params []parameter) []string {
 	return names
 }
 
-func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]string, runtimeInputs map[string]string) (call, error) {
+func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags map[int]string, runtimeInputs map[string]string) (call, error) {
 	origins := stmt.Origins
 	args := make([]string, len(origins))
 	for i, origin := range origins {
 		kind, key, _ := strings.Cut(origin, ":")
 		switch kind {
+		case "query-tag":
+			position, _ := strconv.Atoi(key)
+			if args[i] = queryTags[position]; args[i] != "" {
+				continue
+			}
 		case "query":
 			position, _ := strconv.Atoi(key)
 			if args[i] = queryArgs[position]; args[i] != "" {

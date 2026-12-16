@@ -95,10 +95,22 @@ func (m *model) tags() []string {
 	}
 	for _, q := range m.Queries {
 		for _, p := range q.Inputs {
-			set[p.Tag] = true
+			if p.Tag == entityUnion {
+				for _, tag := range p.Entities {
+					set[tag] = true
+				}
+			} else {
+				set[p.Tag] = true
+			}
 		}
 		for _, p := range q.Outputs {
-			set[p.Tag] = true
+			if p.Tag == entityUnion {
+				for _, tag := range p.Entities {
+					set[tag] = true
+				}
+			} else {
+				set[p.Tag] = true
+			}
 		}
 	}
 	return sortedKeys(set)
@@ -122,6 +134,9 @@ func (m *model) base(tag string) string {
 }
 
 func (m *model) goType(tag, pkg string) string {
+	if tag == entityUnion {
+		return pkg + "EntityRef"
+	}
 	if m.Config.IDTypes == "newtype" && strings.HasPrefix(tag, "identity:") {
 		return pkg + goName(entity(tag)) + "ID"
 	}
@@ -135,12 +150,19 @@ func codec(tag string) string {
 	return "Scalar" + goName(tag)
 }
 
-func (m *model) polymorphicActors() []string {
+func (m *model) polymorphicEntities() []string {
 	set := make(map[string]bool)
 	for _, r := range m.Resources {
 		if len(r.Actors) > 1 {
 			for _, actor := range r.Actors {
 				set[actor] = true
+			}
+		}
+	}
+	for _, q := range m.Queries {
+		for _, field := range append(slices.Clone(q.Inputs), q.Outputs...) {
+			for _, tag := range field.Entities {
+				set[tag] = true
 			}
 		}
 	}
@@ -165,7 +187,7 @@ func (m *model) validateNames() error {
 			names = append(names, m.goType(tag, ""))
 		}
 	}
-	for _, actor := range m.polymorphicActors() {
+	for _, actor := range m.polymorphicEntities() {
 		names = append(names, goName(entity(actor)))
 	}
 	for _, option := range m.Context {
@@ -185,6 +207,9 @@ func (m *model) validateNames() error {
 		if slices.Contains(r.Operations, "filter") {
 			names = append(names, r.Name+"Filterer", "Filter"+r.Name+"s")
 		}
+	}
+	if m.hasPolymorphicQueries() {
+		names = append(names, "EntityRef")
 	}
 	for _, q := range m.Queries {
 		if len(q.Outputs) > 1 {
@@ -231,7 +256,7 @@ type TableMismatchIssue = aot.TableMismatchIssue`)
 		emitCodec(&p, m, tag)
 	}
 	emitTables(&p, m, sqlFiles)
-	emitActors(&p, m)
+	emitEntityRefs(&p, m)
 	for _, r := range m.Resources {
 		emitResource(&p, m, r)
 	}
@@ -504,14 +529,18 @@ func stringSlice(s []string) string {
 	return "[]string{" + strings.Join(parts, ",") + "}"
 }
 
-func emitActors(p *printer, m *model) {
-	actors := m.polymorphicActors()
+func emitEntityRefs(p *printer, m *model) {
+	actors := m.polymorphicEntities()
 	if len(actors) == 0 {
 		return
 	}
+	if m.hasPolymorphicQueries() {
+		p.line("// EntityRef holds an entity type and its ID for a polymorphic query.")
+		p.line("type EntityRef = actorRef")
+	}
 	p.line(`type actorRef struct { kind, id string; err error }
 	func (a actorRef) Identity() (string, string, error) {
-		if a.kind == "" { return "", "", fmt.Errorf("missing actor type") }
+		if a.kind == "" { return "", "", fmt.Errorf("missing entity type") }
 		return a.kind, a.id, a.err
 	}`)
 	for _, tag := range actors {
@@ -528,8 +557,16 @@ func emitDecoder(p *printer, m *model, name, typ string, output []parameter) {
 		terms, err := aot.DecodeTerms(rows, %d)
 		if err != nil { return zero, err }`, name, typ, typ, len(output))
 	for i, field := range output {
-		p.line(`value%d, err := decode%s(terms[%d])
-			if err != nil { return zero, err }`, i, codec(field.Tag), i)
+		if field.Tag == entityUnion {
+			p.line("var value%d EntityRef; switch terms[%d].Tag() {", i, i)
+			for _, tag := range field.Entities {
+				p.line("case %q: value%d = actorRef{kind: %q, id: terms[%d].Text()}", tag, i, entity(tag), i)
+			}
+			p.line(`default: return zero, fmt.Errorf("unexpected type %%q for %s", terms[%d].Tag()); }`, field.Name, i)
+		} else {
+			p.line(`value%d, err := decode%s(terms[%d])
+				if err != nil { return zero, err }`, i, codec(field.Tag), i)
+		}
 	}
 	if len(output) == 1 {
 		p.line("return value0, nil")
@@ -555,4 +592,14 @@ func callArgs(c call) (string, string) {
 		args[i] = "aot.UUIDParameter(" + args[i] + ")"
 	}
 	return fmt.Sprintf("templates[%d]", c.Index), "[]any{" + strings.Join(args, ",") + "}"
+}
+
+func (m *model) hasPolymorphicQueries() bool {
+	for _, q := range m.Queries {
+		if slices.ContainsFunc(q.Inputs, func(field parameter) bool { return field.Tag == entityUnion }) ||
+			slices.ContainsFunc(q.Outputs, func(field parameter) bool { return field.Tag == entityUnion }) {
+			return true
+		}
+	}
+	return false
 }
