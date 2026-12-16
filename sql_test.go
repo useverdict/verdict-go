@@ -526,7 +526,7 @@ func TestWhereSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `(("deleted_at" IS NULL AND (("role" IS NOT NULL AND "role" COLLATE "C" != E'org:client'::text COLLATE "C") OR "role" IS NULL)) OR ("active" = TRUE AND ("rank" IS NOT NULL AND "rank" != -1)))`
+	want := `(("deleted_at" IS NULL AND ("role" != 'org:client'::text OR "role" IS NULL)) OR ("active" = TRUE AND "rank" != -1))`
 	if !strings.Contains(stmt.SQL, want) {
 		t.Fatalf("expected grouped filter %s in SQL:\n%s", want, stmt.SQL)
 	}
@@ -612,5 +612,32 @@ func TestTraversalDirection(t *testing.T) {
 	var classified *verdict.EngineError
 	if !errors.As(err, &classified) || classified.Code != "invalid-argument" {
 		t.Fatal(err)
+	}
+}
+
+func TestDirectCorrelatedOuterColumn(t *testing.T) {
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, Program: `
+		@database("postgres")
+		@table("grants", actor: "uuid", document: "uuid") declare grant(User, Document);
+		allow(u, "read", d) if grant(u, d);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"g0", "root", "allowed_row"} {
+		col, err := verdict.Column(alias+".id", "Document")
+		if err != nil {
+			t.Fatal(err)
+		}
+		fragment, err := compiler.SQL().Exists(verdict.Identity("User", "11111111-1111-1111-1111-111111111111"), "read", col,
+			verdict.SQLOptions{Correlated: true, DirectOuterColumn: true})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(fragment.SQL, `"`+alias+`"."id"`) ||
+			strings.Contains(fragment.SQL, " AS verdict_outer") ||
+			!strings.Contains(fragment.SQL, " AS verdict_local_"+alias) {
+			t.Errorf("outer alias %s was not isolated: %s", alias, fragment.SQL)
+		}
 	}
 }

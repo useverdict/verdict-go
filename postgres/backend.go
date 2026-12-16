@@ -88,7 +88,7 @@ func (b *backend) VerifyTables(ctx context.Context, adapter verdict.Adapter, sou
 		}
 		tables[i] = aot.Table{
 			Schema: source.Schema, Table: source.Table, Columns: columns,
-			WhereColumns: pg.WhereColumns(filter), WhereSQL: pg.RenderWhere(filter, ""),
+			WhereColumns: pg.WhereColumns(filter), WhereSQL: pg.RenderWhere(filter, "", false),
 		}
 	}
 	return aot.VerifyTables(ctx, adapter, tables)

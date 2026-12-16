@@ -143,9 +143,9 @@ func parameterSlot(origin string, value any) slot {
 
 func shape(request Request) string {
 	var key strings.Builder
-	fmt.Fprintf(&key, "%d/%t/%d/%d/%t/%q", request.Mode, request.Distinct, request.Limit, request.Start, request.Fragment, request.Query.Name)
+	fmt.Fprintf(&key, "%d/%t/%d/%d/%t/%t/%q", request.Mode, request.Distinct, request.Limit, request.Start, request.Fragment, request.DefensiveCollation, request.Query.Name)
 	if request.Outer != nil {
-		fmt.Fprintf(&key, "/outer:%q:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
+		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)

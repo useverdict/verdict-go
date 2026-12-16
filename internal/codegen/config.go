@@ -19,16 +19,17 @@ type config struct {
 }
 
 type goConfig struct {
-	Package       string                    `yaml:"package"`
-	Out           string                    `yaml:"out"`
-	Driver        string                    `yaml:"driver"`
-	UUIDType      string                    `yaml:"uuid_type"`
-	IDTypes       string                    `yaml:"id_types"`
-	UseSearchPath bool                      `yaml:"use_search_path"`
-	EmitTestFake  bool                      `yaml:"emit_test_fake"`
-	TestPackage   string                    `yaml:"test_package"`
-	Authorize     map[string]resourceConfig `yaml:"authorize"`
-	Queries       []queryConfig             `yaml:"queries"`
+	Package            string                    `yaml:"package"`
+	Out                string                    `yaml:"out"`
+	Driver             string                    `yaml:"driver"`
+	UUIDType           string                    `yaml:"uuid_type"`
+	IDTypes            string                    `yaml:"id_types"`
+	DefensiveCollation bool                      `yaml:"defensive_collation"`
+	UseSearchPath      bool                      `yaml:"use_search_path"`
+	EmitTestFake       bool                      `yaml:"emit_test_fake"`
+	TestPackage        string                    `yaml:"test_package"`
+	Authorize          map[string]resourceConfig `yaml:"authorize"`
+	Queries            []queryConfig             `yaml:"queries"`
 }
 
 type resourceConfig struct {

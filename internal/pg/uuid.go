@@ -9,6 +9,9 @@ import (
 )
 
 func (term termSQL) nativeBound(physical string) string {
+	if physical == term.physical && term.native != "" {
+		return term.native
+	}
 	if physical == "uuid" && term.parameter != "" {
 		return term.parameter + "::uuid"
 	}
@@ -67,6 +70,54 @@ func (r *renderer) bindUUIDParameters(query string) string {
 	}
 	if last == 0 {
 		return query
+	}
+	sql.WriteString(query[last:])
+	return sql.String()
+}
+
+// A rendered producer may be inlined away after allocating a bind slot.
+func (r *renderer) removeUnusedParameters(query string) string {
+	if len(r.output.Parameters) == 0 {
+		return query
+	}
+	start := max(1, r.request.Start)
+	indexes := make([]int, len(r.output.Parameters))
+	readSlot := func(token sqllex.Token) int {
+		index, _ := strconv.Atoi(query[token.Start+1 : token.End])
+		return index - start
+	}
+	for token := range sqllex.Tokens(query) {
+		if token.Kind == sqllex.Parameter {
+			if slot := readSlot(token); slot >= 0 && slot < len(indexes) {
+				indexes[slot] = 1
+			}
+		}
+	}
+	count := 0
+	for i, used := range indexes {
+		if used != 0 {
+			indexes[i] = start + count
+			r.output.Parameters[count] = r.output.Parameters[i]
+			r.output.Origins[count] = r.output.Origins[i]
+			count++
+		}
+	}
+	if count == len(indexes) {
+		return query
+	}
+	r.output.Parameters = r.output.Parameters[:count]
+	r.output.Origins = r.output.Origins[:count]
+	var sql strings.Builder
+	last := 0
+	for token := range sqllex.Tokens(query) {
+		if token.Kind == sqllex.Parameter {
+			if slot := readSlot(token); slot >= 0 && slot < len(indexes) {
+				sql.WriteString(query[last:token.Start])
+				sql.WriteByte('$')
+				sql.WriteString(strconv.Itoa(indexes[slot]))
+				last = token.End
+			}
+		}
 	}
 	sql.WriteString(query[last:])
 	return sql.String()

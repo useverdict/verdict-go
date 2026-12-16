@@ -26,6 +26,8 @@ type Config struct {
 	Key            string
 	DefaultError   func(actor GroundTerm, action string, resource GroundTerm) error
 	RuntimeOptions *RuntimeOptions
+	// DefensiveCollation applies binary equality to text from nondeterministic collations.
+	DefensiveCollation bool
 }
 
 // RuntimeOptions configures program-scoped compiler template retention.
@@ -45,13 +47,14 @@ type GeneralClient struct {
 }
 
 type preparedProgram struct {
-	plan          *engine.Plan
-	compiler      *pg.Compiler
-	sources       []Source
-	constants     map[string]GroundTerm
-	runtimeTypes  map[string]string
-	key           string
-	authorization bool
+	plan               *engine.Plan
+	compiler           *pg.Compiler
+	sources            []Source
+	constants          map[string]GroundTerm
+	runtimeTypes       map[string]string
+	key                string
+	authorization      bool
+	defensiveCollation bool
 }
 
 // AuthorizationClient provides authorization operations over allow and deny rules.
@@ -82,14 +85,14 @@ func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
 	if configured, ok := cfg.Backend.(interface{ DefaultSchema() string }); ok {
 		defaultSchema = configured.DefaultSchema()
 	}
-	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), defaultSchema, cfg.RuntimeOptions, cfg.Key, authorization)
+	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), defaultSchema, cfg.RuntimeOptions, cfg.Key, authorization, cfg.DefensiveCollation)
 	if err != nil {
 		return nil, err
 	}
 	return &GeneralClient{preparedProgram: program, backend: cfg.Backend}, nil
 }
 
-func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, key string, authorization bool) (*preparedProgram, error) {
+func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, key string, authorization, defensiveCollation bool) (*preparedProgram, error) {
 	program, err := language.Parse(text)
 	if err != nil {
 		var undeclared *language.UndeclaredRuntimeVariable
@@ -172,13 +175,14 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		key = hex.EncodeToString(digest[:])
 	}
 	return &preparedProgram{
-		plan:          plan,
-		compiler:      pg.NewCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),
-		sources:       sources,
-		constants:     program.Constants,
-		runtimeTypes:  program.RuntimeTypes,
-		key:           key,
-		authorization: authorization,
+		plan:               plan,
+		defensiveCollation: defensiveCollation,
+		compiler:           pg.NewCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),
+		sources:            sources,
+		constants:          program.Constants,
+		runtimeTypes:       program.RuntimeTypes,
+		key:                key,
+		authorization:      authorization,
 	}, nil
 }
 
@@ -382,6 +386,7 @@ func (c *preparedProgram) prepare(request pg.Request) (pg.Statement, error) {
 	if err := c.validateRequest(request); err != nil {
 		return pg.Statement{}, err
 	}
+	request.DefensiveCollation = c.defensiveCollation
 	return c.compiler.Prepare(request)
 }
 

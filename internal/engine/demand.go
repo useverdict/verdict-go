@@ -188,6 +188,7 @@ func RelationUses(definitions []*Definition) map[Relation]int {
 type Demand struct {
 	Tag      string
 	Query    int
+	Runtime  string
 	Literals []values.GroundTerm
 }
 
@@ -278,6 +279,9 @@ func groupDemands(calls []demandCall, recursive bool) []demandGroup {
 			if merged[i].Tag != next.Tag {
 				merged[i].Tag = ""
 			}
+			if merged[i].Runtime != next.Runtime {
+				merged[i].Runtime = ""
+			}
 			if merged[i].Query != next.Query {
 				// A query parameter cannot become a static bind in a shared scan.
 				merged[i].Query = 0
@@ -291,7 +295,7 @@ func groupDemands(calls []demandCall, recursive bool) []demandGroup {
 }
 
 func sameDemand(a, b Demand) bool {
-	return a.Tag == b.Tag && a.Query == b.Query && len(a.Literals) == len(b.Literals) &&
+	return a.Tag == b.Tag && a.Query == b.Query && a.Runtime == b.Runtime && len(a.Literals) == len(b.Literals) &&
 		!slices.ContainsFunc(a.Literals, func(v values.GroundTerm) bool { return !slices.Contains(b.Literals, v) })
 }
 
@@ -408,6 +412,7 @@ func (p *Plan) callDemand(terms []values.Term, bound map[string]Demand) []Demand
 			next.Literals = []values.GroundTerm{term}
 		case values.Runtime:
 			next.Tag = p.runtimeTypes[string(term)]
+			next.Runtime = string(term)
 		}
 		if next.Tag == "any" || next.Tag == "primitive" {
 			next.Tag = ""
@@ -417,7 +422,9 @@ func (p *Plan) callDemand(terms []values.Term, bound map[string]Demand) []Demand
 	return input
 }
 
-func (d Demand) constrained() bool { return d.Tag != "" || d.Query != 0 || len(d.Literals) != 0 }
+func (d Demand) constrained() bool {
+	return d.Tag != "" || d.Query != 0 || d.Runtime != "" || len(d.Literals) != 0
+}
 func (d Demand) accepts(v values.GroundTerm) bool {
 	return (d.Tag == "" || d.Tag == v.Tag()) && (len(d.Literals) == 0 || slices.Contains(d.Literals, v))
 }

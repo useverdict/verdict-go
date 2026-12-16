@@ -2,6 +2,7 @@ package pg
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
@@ -148,6 +149,23 @@ func (r *renderer) storage(relation engine.Relation, index int) storage {
 
 // relationTerm reads either a known native column or the tagged text fallback.
 func (r *renderer) relationTerm(relation engine.Relation, alias string, index int) termSQL {
+	if r.omitted(relation, index) {
+		fixed := r.fixed[relation][index]
+		var term termSQL
+		switch {
+		case fixed.Query != 0:
+			term = r.queryGround(fixed.Query-1, r.request.Query.Terms[fixed.Query-1].(values.GroundTerm))
+		case fixed.Runtime != "":
+			term = r.expression(values.Runtime(fixed.Runtime), nil, "")
+		default:
+			term = r.ground(fixed.Literals[0], "program")
+		}
+		if physical := r.storage(relation, index).physical; physical == "uuid" {
+			term.native = term.nativeBound(physical)
+			term.physical = physical
+		}
+		return term
+	}
 	column := r.storage(relation, index)
 	tag := fmt.Sprintf("%s.t%d_tag", alias, index)
 	if column.tag != "" {
@@ -162,7 +180,7 @@ func physicalTerm(tag, sql, physical string) termSQL {
 	case "":
 		return termSQL{tag: tag, value: sql}
 	case "text":
-		return termSQL{tag: tag, value: sql + ` COLLATE "C"`, native: sql, physical: physical}
+		return termSQL{tag: tag, value: sql, native: sql, physical: physical}
 	default:
 		return termSQL{tag: tag, value: "(" + sql + `)::text COLLATE "C"`, native: sql, physical: physical}
 	}
@@ -174,10 +192,16 @@ func (r *renderer) relationColumns(relation engine.Relation) []string {
 	}
 	var names []string
 	for i, column := range r.layouts[relation] {
+		if r.omitted(relation, i) {
+			continue
+		}
 		if column.tag == "" {
 			names = append(names, fmt.Sprintf("t%d_tag", i))
 		}
 		names = append(names, fmt.Sprintf("t%d_value", i))
+	}
+	if len(names) == 0 {
+		return []string{"unit"}
 	}
 	return names
 }
@@ -190,6 +214,9 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 	}
 	var list []string
 	for i, term := range terms {
+		if r.omitted(relation, i) {
+			continue
+		}
 		dst := r.storage(relation, i)
 		if dst.tag == "" {
 			list = append(list, term.tag)
@@ -198,10 +225,13 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 		switch dst.physical {
 		case "":
 		case "text":
-			if term.physical == "text" {
-				expression = "(" + term.native + `)::text COLLATE "C"`
-			} else if term.physical == "" {
-				expression += ` COLLATE "C"`
+			if term.rawText || term.physical == "" {
+				if term.rawText {
+					// Mappings accept both text and varchar. Recursive CTEs
+					// require the seed and recursive step to agree exactly.
+					expression += "::text"
+				}
+				expression = collateC(expression)
 			}
 		default:
 			expression = term.native
@@ -211,12 +241,15 @@ func (r *renderer) project(relation engine.Relation, terms []termSQL) string {
 		}
 		list = append(list, expression)
 	}
+	if len(list) == 0 {
+		return "1"
+	}
 	return strings.Join(list, ", ")
 }
 
 // scalarEquality preserves canonical UUID identity when comparing UUID storage
 // to text.
-func scalarEquality(a, b termSQL) string {
+func (r *renderer) scalarEquality(a, b termSQL) string {
 	if a.physical == b.physical && a.physical != "" && a.physical != "text" ||
 		numeric(a.physical) && numeric(b.physical) {
 		return a.native + " = " + b.native
@@ -227,7 +260,11 @@ func scalarEquality(a, b termSQL) string {
 	if b.physical == "uuid" && (a.physical == "text" || a.parameter != "") {
 		return b.native + " = " + a.nativeBound("uuid")
 	}
-	return a.value + " = " + b.value
+	left, right := strings.TrimSuffix(a.value, cCollation), strings.TrimSuffix(b.value, cCollation)
+	if r.request.DefensiveCollation || (a.rawText || b.rawText) && !a.bindOrConstant() && !b.bindOrConstant() {
+		left = collateC(left)
+	}
+	return left + " = " + right
 }
 
 func (r *renderer) literalTerm(term values.GroundTerm, sql string) termSQL {
@@ -240,11 +277,53 @@ func (r *renderer) literalTerm(term values.GroundTerm, sql string) termSQL {
 	return result
 }
 
-func comparisonEquality(left, right termSQL, negated bool) string {
+func (r *renderer) comparisonEquality(left, right termSQL, negated bool) string {
 	if negated {
 		left.parameter, right.parameter = "", ""
 		// A failed canonical UUID conversion compares unequal to a valid UUID.
-		return "(" + equal(left, right) + " IS NOT TRUE)"
+		return "(" + r.equal(left, right) + " IS NOT TRUE)"
 	}
-	return equal(left, right)
+	return r.equal(left, right)
+}
+
+const cCollation = ` COLLATE "C"`
+
+func collateC(sql string) string { return strings.TrimSuffix(sql, cCollation) + cCollation }
+
+func (term termSQL) bindOrConstant() bool {
+	return term.constant || strings.HasPrefix(term.value, "$")
+}
+
+func (r *renderer) sourceEquality(column, bound termSQL) string {
+	if column.physical != "" && column.physical != "text" {
+		return column.native + " = " + bound.nativeBound(column.physical)
+	}
+	return r.scalarEquality(column, bound)
+}
+
+func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) string {
+	literalTag := literal(literals[0].Tag())
+	if len(literals) > 1 && term.tag == literalTag && term.physical != "uuid" &&
+		allSameTag(literals) && (term.physical == "text" || numeric(term.physical) || term.physical == "boolean") {
+		left := term.native
+		if r.request.DefensiveCollation && term.physical == "text" {
+			left = collateC(left)
+		}
+		items := make([]string, len(literals))
+		for i, v := range literals {
+			items[i] = r.ground(v, "program").native
+		}
+		return "(" + left + " IN (" + strings.Join(items, ", ") + "))"
+	}
+	tests := make([]string, len(literals))
+	for i, value := range literals {
+		tests[i] = r.equal(term, r.ground(value, "program"))
+	}
+	return "(" + strings.Join(tests, " OR ") + ")"
+}
+
+func allSameTag(literals []values.GroundTerm) bool {
+	return !slices.ContainsFunc(literals[1:], func(v values.GroundTerm) bool {
+		return v.Tag() != literals[0].Tag()
+	})
 }

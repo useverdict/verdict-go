@@ -88,6 +88,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 	}
 
 	var inputs, tests []string
+	nonnull := make(map[string]bool)
 	skipDistinct := r.membership() || request.distinctBindings()
 	usesMapping := false
 	for i, goal := range rule.Body {
@@ -105,7 +106,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 			input = draft.scanJoinAlternatives(target, byRelation, alias, skipDistinct)
 			usesMapping = true
 		case len(target.Rules) == 0 && len(target.Sources) == 1 && len(target.Context) == 0:
-			input = scanMappedJoin(target.Sources[0], alias, skipDistinct || goal.Negated)
+			input = draft.scanMappedJoin(target.Sources[0], alias, skipDistinct || goal.Negated)
 			usesMapping = usesMapping || !goal.Negated
 		case len(target.Rules)+len(target.Sources) == 0 && len(target.Context) != 0:
 			input = draft.scanContextJoin(target, alias, skipDistinct || goal.Negated)
@@ -113,12 +114,16 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		if input.sql == "" {
 			return "", false
 		}
-		conditions, ok := draft.matchJoinArguments(goal.Atom.Terms, input, bindings, !goal.Negated)
+		joinNonnull := nonnull
+		if goal.Negated {
+			joinNonnull = make(map[string]bool)
+		}
+		conditions, ok := draft.matchJoinArguments(goal.Atom.Terms, input, bindings, !goal.Negated, joinNonnull)
 		if !ok {
 			return "", false
 		}
 		if goal.Negated {
-			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+input.sql+where(conditions)+")")
+			tests = append(tests, "NOT EXISTS (SELECT 1 FROM "+input.sql+where(withoutNonNullGuards(conditions, joinNonnull))+")")
 		} else {
 			inputs = append(inputs, input.sql)
 			tests = append(tests, conditions...)
@@ -127,7 +132,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 	if !usesMapping {
 		return "", false
 	}
-	from := " FROM " + strings.Join(inputs, " CROSS JOIN ") + where(tests)
+	from := " FROM " + strings.Join(inputs, " CROSS JOIN ") + where(withoutNonNullGuards(tests, nonnull))
 	if r.membership() {
 		r.output = draft.output
 		return "SELECT EXISTS (SELECT 1" + from + ") AS result", true
@@ -148,7 +153,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 }
 
 // matchJoinArguments adds native filters and binds values from a positive call.
-func (r *renderer) matchJoinArguments(terms []values.Term, input mappedJoinInput, bindings map[string]mappedJoinValue, mayBind bool) ([]string, bool) {
+func (r *renderer) matchJoinArguments(terms []values.Term, input mappedJoinInput, bindings map[string]mappedJoinValue, mayBind bool, nonnull map[string]bool) ([]string, bool) {
 	if len(input.values) != len(terms) {
 		return nil, false
 	}
@@ -173,7 +178,8 @@ func (r *renderer) matchJoinArguments(terms []values.Term, input mappedJoinInput
 		if value.tag != other.tag {
 			return nil, false
 		}
-		tests = append(tests, joinNativeEquality(value, other))
+		nonnull[value.sql], nonnull[other.sql] = true, true
+		tests = append(tests, r.joinNativeEquality(value, other))
 	}
 	return tests, true
 }
@@ -193,12 +199,13 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 			len(target.Sources) != 1 || len(target.Rules)+len(target.Facts)+len(target.Context) != 0 {
 			return mappedJoinInput{}
 		}
-		input := scanMappedJoin(target.Sources[0], "arm", skipDistinct)
+		input := r.scanMappedJoin(target.Sources[0], "arm", skipDistinct)
 		if input.sql == "" {
 			return mappedJoinInput{}
 		}
 		bindings := make(map[string]mappedJoinValue)
-		conditions, ok := r.matchJoinArguments(goal.Atom.Terms, input, bindings, true)
+		nonnull := make(map[string]bool)
+		conditions, ok := r.matchJoinArguments(goal.Atom.Terms, input, bindings, true, nonnull)
 		if !ok {
 			return mappedJoinInput{}
 		}
@@ -220,7 +227,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 		if layout == nil {
 			layout = output
 		}
-		branches = append(branches, "SELECT "+strings.Join(projection, ", ")+" FROM "+input.sql+where(conditions))
+		branches = append(branches, "SELECT "+strings.Join(projection, ", ")+" FROM "+input.sql+where(withoutNonNullGuards(conditions, nonnull)))
 	}
 	if len(layout) == 0 {
 		return mappedJoinInput{}
@@ -230,7 +237,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 
 // scanMappedJoin rejects nulls and removes storage duplicates before binding
 // while leaving the underlying relation visible for a membership probe.
-func scanMappedJoin(source language.Source, alias string, skipDistinct bool) mappedJoinInput {
+func (r *renderer) scanMappedJoin(source language.Source, alias string, skipDistinct bool) mappedJoinInput {
 	if len(source.Columns) == 0 {
 		return mappedJoinInput{}
 	}
@@ -252,18 +259,20 @@ func scanMappedJoin(source language.Source, alias string, skipDistinct bool) map
 				projection += ` COLLATE "C" AS ` + quoted
 			}
 			columns = append(columns, projection)
-			nonnull = append(nonnull, quoted+" IS NOT NULL")
-			tests = append(tests, sql+" IS NOT NULL")
+			if !rejectsNull(source.Where, column.Name) {
+				nonnull = append(nonnull, quoted+" IS NOT NULL")
+				tests = append(tests, sql+" IS NOT NULL")
+			}
 		}
 	}
 	table := RelationName(source.Schema, source.Table)
 	if skipDistinct {
-		if filter := RenderWhere(source.Where, alias); filter != "" {
+		if filter := RenderWhere(source.Where, alias, r.request.DefensiveCollation); filter != "" {
 			tests = append(tests, filter)
 		}
 		return mappedJoinInput{table + " AS " + alias, tuples, tests}
 	}
-	if filter := RenderWhere(source.Where, ""); filter != "" {
+	if filter := RenderWhere(source.Where, "", r.request.DefensiveCollation); filter != "" {
 		nonnull = append(nonnull, filter)
 	}
 	return mappedJoinInput{
@@ -302,7 +311,7 @@ func (r *renderer) joinParameter(term values.GroundTerm, origin string) mappedJo
 
 // joinNativeEquality preserves exact typed equality even when identities use
 // UUID storage or integer values have different PostgreSQL widths.
-func joinNativeEquality(left, right mappedJoinValue) string {
+func (r *renderer) joinNativeEquality(left, right mappedJoinValue) string {
 	if left.physical != "" && right.physical == "" {
 		switch left.physical {
 		case "uuid":
@@ -316,7 +325,9 @@ func joinNativeEquality(left, right mappedJoinValue) string {
 	if left.physical == right.physical && left.physical != "" && left.physical != "text" {
 		return left.sql + " = " + right.sql
 	}
-	return joinText(left) + " = " + joinText(right)
+	a := termSQL{value: joinText(left), rawText: left.physical == "text"}
+	b := termSQL{value: joinText(right), rawText: right.physical == "text", constant: right.physical == "" && right.parameter == ""}
+	return r.scalarEquality(a, b)
 }
 
 // joinText uses binary equality for Verdict identities and string constants.
