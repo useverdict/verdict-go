@@ -191,3 +191,62 @@ func (r *renderer) joinEnforcesLiterals(clause engine.Clause, term values.Term, 
 	}
 	return false
 }
+
+func (r *renderer) findUUIDDemands(definitions []*engine.Definition) {
+	r.uuidDemands = make([]bool, len(r.request.Query.Terms)+1)
+	for _, def := range definitions {
+		for i, demand := range r.demands[def.Relation] {
+			if demand.Query == 0 || r.uuidDemands[demand.Query] {
+				continue
+			}
+			term, ok := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
+			if ok && slices.ContainsFunc(def.Sources, func(source language.Source) bool {
+				column := source.Columns[i]
+				return column.Tag == term.Tag() && language.PhysicalType(column.Physical) == "uuid"
+			}) {
+				r.uuidDemands[demand.Query] = true
+			}
+		}
+	}
+}
+
+// recordQueryScans tracks request identity filters enforced by every producer.
+func (r *renderer) recordQueryScans(def *engine.Definition) {
+	demands := r.demands[def.Relation]
+	if len(demands) == 0 || len(def.Facts)+len(def.Context) != 0 || len(def.Sources)+len(def.Clauses) == 0 {
+		return
+	}
+	scans := make([]int, def.Arity)
+	for i, demand := range demands {
+		if !r.uuidDemands[demand.Query] {
+			continue
+		}
+		term := r.request.Query.Terms[demand.Query-1].(values.GroundTerm)
+		if slices.ContainsFunc(def.Sources, func(source language.Source) bool {
+			return source.Columns[i].Tag != term.Tag()
+		}) || slices.ContainsFunc(def.Clauses, func(clause engine.Clause) bool {
+			return !r.joinEnforcesQuery(clause, clause.Head.Terms[i], demand.Query)
+		}) {
+			continue
+		}
+		scans[i] = demand.Query
+	}
+	r.queryScans[def.Relation] = scans
+}
+
+func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, position int) bool {
+	variable, ok := term.(values.Variable)
+	if !ok || slices.ContainsFunc(clause.Equalities, func(assignment engine.Assignment) bool {
+		return assignment.Name == variable.Name
+	}) {
+		return false
+	}
+	for _, join := range clause.Joins {
+		for i, query := range r.queryScans[join.Relation] {
+			if v, ok := join.Terms[i].(values.Variable); ok && v.Name == variable.Name && query == position {
+				return true
+			}
+		}
+	}
+	return false
+}

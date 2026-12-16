@@ -49,13 +49,23 @@ func TestSpecializeRuntimeAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"owner" = CASE WHEN`, `"suspended"`, `g0.t3_value < g0.t4_value`} {
+	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `g0.t2_value = $3::uuid`, `g0.t3_value < g0.t4_value`} {
 		if !strings.Contains(stmt.SQL, want) {
 			t.Errorf("missing %s in %s", want, stmt.SQL)
 		}
 	}
 	if strings.Contains(stmt.SQL, `"teams"`) || strings.Contains(stmt.SQL, "::bigint <") || stmt.ComparisonValidation {
 		t.Fatal(stmt.SQL)
+	}
+	runtime := slices.Index(stmt.Origins, "runtime:org_id")
+	if runtime < 0 || stmt.Parameters[runtime] != nil {
+		t.Fatalf("expected malformed runtime UUID to bind NULL, got %v", stmt.Parameters)
+	}
+	const org = "12345678-1234-1234-1234-123456789abc"
+	req.Runtime["org_id"] = values.Identity("Organization", org)
+	stmt, err = c.Prepare(req)
+	if err != nil || stmt.Parameters[runtime] != org {
+		t.Fatalf("cached runtime UUID = %v, err = %v", stmt.Parameters, err)
 	}
 	req.Query.Terms[2] = values.Identity("Team", "b")
 	_, err = c.Prepare(req)
@@ -170,7 +180,7 @@ func TestRecursiveDemands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(stmt.SQL, "(candidate, node)") || !strings.Contains(stmt.SQL, `"actor" = CASE WHEN`) || !strings.Contains(stmt.SQL, `"deleted_at" IS NULL`) {
+			if !strings.Contains(stmt.SQL, "(candidate, node)") || !strings.Contains(stmt.SQL, `"actor" = $1::uuid`) || !strings.Contains(stmt.SQL, `"deleted_at" IS NULL`) {
 				t.Fatal(stmt.SQL)
 			}
 		})

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -354,8 +355,14 @@ func TestBoundMappedUUIDPreservesExactIdentity(t *testing.T) {
 	}
 	client, err := verdict.NewGeneralClient(verdict.Config{
 		Backend: backend,
-		Program: "@database(\"postgres\")\n" +
-			"@table(\"resources\", id: \"uuid\") declare resource(id: Document);",
+		Program: `
+			@database("postgres")
+			declare $input: Document;
+			@table("resources", id: "uuid") declare resource(id: Document);
+			matches() if resource($input);
+			differs() if resource(id) and id != $input;
+			matches_or_differs() if matches() or differs();
+		`,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -375,13 +382,28 @@ func TestBoundMappedUUIDPreservesExactIdentity(t *testing.T) {
 			t.Fatalf("resource %q: got %t, %v; want %t", item.id, got, err, item.found)
 		}
 	}
+	t.Run("a shared runtime slot also used for inequality", func(t *testing.T) {
+		for _, input := range []string{id, strings.ToUpper(id), "malformed-uuid"} {
+			opts := verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"input": doc(input)})
+			differs, err := client.Check(t.Context(), verdict.Query{Name: "differs"}, opts)
+			if err != nil || differs != (input != id) {
+				t.Fatalf("differs for %q = %t, %v", input, differs, err)
+			}
+			matchesOrDiffers, err := client.Check(t.Context(), verdict.Query{Name: "matches_or_differs"}, opts)
+			if err != nil || !matchesOrDiffers {
+				t.Fatalf("matches_or_differs for %q = %t, %v", input, matchesOrDiffers, err)
+			}
+		}
+	})
 }
 
 func TestFilterQualifiesMappedValueInCandidateProbe(t *testing.T) {
 	const id = "a1234567-1234-1234-1234-123456789abc"
 	pool := testPool(t, `
 		CREATE TABLE grants (actor_id text, value uuid);
-		INSERT INTO grants VALUES ('alice', '`+id+`');`)
+		INSERT INTO grants VALUES ('alice', '`+id+`');
+		CREATE TABLE external_grants (actor_id text, value text);
+		INSERT INTO external_grants VALUES ('alice', 'external-id');`)
 	backend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
 	if err != nil {
 		t.Fatal(err)
@@ -390,16 +412,32 @@ func TestFilterQualifiesMappedValueInCandidateProbe(t *testing.T) {
 		Backend: backend,
 		Program: `@database("postgres")
 			@table("grants", actor_id: "text", value: "uuid") declare grant(actor: User, resource: Document);
-			allow(actor, "read", resource) if grant(actor, resource);`,
+			@table("external_grants", actor_id: "text", value: "text") declare external_grant(actor: User, resource: Document);
+			allow(actor, "read", resource) if grant(actor, resource);
+			allow(actor, "mixed", resource) if grant(actor, resource);
+			allow(actor, "mixed", resource) if external_grant(actor, resource);
+			allow(actor, "different", resource) if external_grant(actor, resource) and grant(actor, known) and resource != known;`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	allowed := doc(id)
-	got, err := verdict.Filter(t.Context(), client, verdict.Identity("User", "alice"), "read", []verdict.GroundTerm{doc("missing"), allowed})
-	if err != nil || !slices.Equal(got, []verdict.GroundTerm{allowed}) {
-		t.Fatalf("Filter returned %v, %v, want [%v]", got, err, allowed)
+	allowed, external, uppercase := doc(id), doc("external-id"), doc(strings.ToUpper(id))
+	actor := verdict.Identity("User", "alice")
+	for _, tc := range []struct {
+		action string
+		want   []verdict.GroundTerm
+	}{
+		{"read", []verdict.GroundTerm{allowed}},
+		{"mixed", []verdict.GroundTerm{allowed, external}},
+		{"different", []verdict.GroundTerm{external}},
+	} {
+		t.Run(tc.action, func(t *testing.T) {
+			got, err := verdict.Filter(t.Context(), client, actor, tc.action, []verdict.GroundTerm{allowed, external, uppercase})
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("Filter returned %v, %v, want %v", got, err, tc.want)
+			}
+		})
 	}
 }
 

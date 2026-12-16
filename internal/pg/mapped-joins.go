@@ -11,9 +11,10 @@ import (
 )
 
 type mappedJoinValue struct {
-	tag      string
-	sql      string
-	physical string
+	tag       string
+	sql       string
+	physical  string
+	parameter string
 }
 
 type mappedJoinInput struct {
@@ -72,7 +73,8 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		seenHead[head.Name] = true
 		switch arg := arg.(type) {
 		case values.GroundTerm:
-			bindings[head.Name] = mappedJoinValue{tag: arg.Tag(), sql: draft.queryGround(i, arg).value}
+			term := draft.queryGround(i, arg)
+			bindings[head.Name] = mappedJoinValue{tag: arg.Tag(), sql: term.value, parameter: term.parameter}
 		case values.Variable:
 			if request.Mode != Bindings || arg.Type != "" || seenQuery[arg.Name] {
 				return "", false
@@ -213,7 +215,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 			}
 			column := fmt.Sprintf("c%d", i)
 			projection = append(projection, value.sql+" AS "+column)
-			output = append(output, mappedJoinValue{value.tag, alias + "." + column, value.physical})
+			output = append(output, mappedJoinValue{tag: value.tag, sql: alias + "." + column, physical: value.physical})
 		}
 		if layout == nil {
 			layout = output
@@ -242,7 +244,7 @@ func scanMappedJoin(source language.Source, alias string, skipDistinct bool) map
 		quoted := Quote(column.Name)
 		sql := alias + "." + quoted
 		physical := language.PhysicalType(column.Physical)
-		tuples = append(tuples, mappedJoinValue{column.Tag, sql, physical})
+		tuples = append(tuples, mappedJoinValue{tag: column.Tag, sql: sql, physical: physical})
 		if !seen[quoted] {
 			seen[quoted] = true
 			projection := quoted
@@ -287,7 +289,7 @@ func (r *renderer) scanContextJoin(definition *engine.Definition, alias string, 
 	for i, term := range terms {
 		column := fmt.Sprintf("c%d", i)
 		projections[i] = term.native + " AS " + column
-		tuples[i] = mappedJoinValue{layout[i].tag, alias + "." + column, term.physical}
+		tuples[i] = mappedJoinValue{tag: layout[i].tag, sql: alias + "." + column, physical: term.physical}
 	}
 	sql := "(" + selectPrefix(!skipDistinct) + strings.Join(projections, ", ") + " FROM " + input + ") AS " + alias
 	return mappedJoinInput{sql, tuples, nil}
@@ -304,7 +306,7 @@ func joinNativeEquality(left, right mappedJoinValue) string {
 	if left.physical != "" && right.physical == "" {
 		switch left.physical {
 		case "uuid":
-			return left.sql + " = CASE WHEN " + right.sql + ` COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ` + right.sql + "::uuid END"
+			return left.sql + " = " + (termSQL{value: right.sql, parameter: right.parameter}).nativeBound("uuid")
 		case "integer", "bigint":
 			return left.sql + " = " + right.sql + "::bigint"
 		case "boolean":

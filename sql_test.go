@@ -234,13 +234,13 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 	for _, test := range []struct {
 		name, sql, meetingFilter string
 	}{
-		{"Check", check.SQL, `"meeting_id" = CASE WHEN`},
+		{"Check", check.SQL, `"meeting_id" = $2::uuid`},
 		{"Exists", exists.SQL, `"m"."id" IN (SELECT`},
 		{"Enumerate", enumerate.SQL, ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			for _, unexpected := range []string{
-				"WITH RECURSIVE", `"organizers"`, `"recordings"`, `"meeting_id"::text`, `"excluded"::text`,
+				"WITH RECURSIVE", " ~ ", `"organizers"`, `"recordings"`, `"meeting_id"::text`, `"excluded"::text`,
 			} {
 				if strings.Contains(test.sql, unexpected) {
 					t.Errorf("unexpected %q in SQL:\n%s", unexpected, test.sql)
@@ -249,7 +249,7 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 			for _, expected := range []string{
 				`"participants"`, `"calendar_attendees"`, `"meeting_events"`, `"external_participants"`,
 				`"household_contacts"`, `"household_members"`, `"sync_exclusions"`,
-				`NOT EXISTS`, `"user_id" = CASE WHEN`, `"excluded" = `, "::boolean", test.meetingFilter,
+				`NOT EXISTS`, `"user_id" = $`, `"excluded" = `, "::boolean", test.meetingFilter,
 			} {
 				if !strings.Contains(test.sql, expected) {
 					t.Errorf("expected %q in SQL:\n%s", expected, test.sql)
@@ -259,6 +259,20 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 	}
 	if exists.NextParameter != 4+len(exists.Parameters) || !slices.Contains(exists.ParameterOrigins, "query:0") {
 		t.Fatalf("expected fragment to bind the actor from the caller's offset, got %+v", exists)
+	}
+	for _, id := range []string{"external-id", strings.ToUpper(actor.Text()), actor.Text()} {
+		fragment, err := compiler.SQL().Exists(verdict.Identity("User", id), "read", column, verdict.SQLOptions{StartParameter: 4})
+		if err != nil {
+			t.Fatal(err)
+		}
+		i := slices.Index(fragment.ParameterOrigins, "query:0")
+		var want any
+		if id == actor.Text() {
+			want = id
+		}
+		if i < 0 || fragment.Parameters[i] != want {
+			t.Fatalf("expected %v from cached UUID bind for %q, got %+v", want, id, fragment.Parameters)
+		}
 	}
 }
 

@@ -28,8 +28,9 @@ type contextOption struct {
 }
 
 type call struct {
-	Index int
-	Args  []string
+	Index          int
+	Args           []string
+	UUIDParameters []int
 }
 
 type variant struct {
@@ -457,6 +458,9 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]strin
 				return call{}, fmt.Errorf("unsupported candidate parameter %s", origin)
 			}
 			args[i] = "aot.EncodeArray(candidates)"
+			if stmt.UUIDCandidates {
+				args[i] = "aot.EncodeUUIDArray(candidates)"
+			}
 			continue
 		case "context-array":
 			name, rest, _ := strings.Cut(key, ":")
@@ -479,7 +483,7 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs map[int]strin
 		b.interned[string(key)] = index
 		b.Templates = append(b.Templates, aot.Template{SQL: stmt.SQL, ParameterOrigins: origins, ComparisonValidation: stmt.ComparisonValidation})
 	}
-	return call{index, args}, nil
+	return call{Index: index, Args: args, UUIDParameters: stmt.UUIDParameters}, nil
 }
 
 func (m *model) physical(tag string) string {
