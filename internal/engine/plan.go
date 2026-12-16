@@ -33,6 +33,12 @@ type Relation struct {
 	variant int
 }
 
+// StorageVariant identifies a concrete storage layout within a query plan.
+func (r Relation) StorageVariant(index int) Relation {
+	r.variant = -index
+	return r
+}
+
 // Of identifies the relation referenced by an atom.
 func Of(atom values.Atom) Relation { return Relation{Name: atom.Name, Arity: len(atom.Terms)} }
 

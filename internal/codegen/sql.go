@@ -29,10 +29,12 @@ func templateFiles(m *model) []sqlFile {
 	for _, resource := range m.Resources {
 		for _, variant := range resource.Variants {
 			base := sqlSlug(resource.Name)
-			if len(resource.Actors) > 1 {
-				base += "_" + sqlSlug(entity(variant.Actor))
+			if m.Config.SQLVariants != "shared" {
+				if len(resource.Actors) > 1 {
+					base += "_" + sqlSlug(entity(variant.Actor))
+				}
+				base += "_" + sqlSlug(variant.Action)
 			}
-			base += "_" + sqlSlug(variant.Action)
 			base = base[:min(len(base), 220)]
 			caller := resource.Name + "\x00" + variant.Action + "\x00" + variant.Actor + "\x00"
 			for op, c := range variant.Calls {
@@ -48,7 +50,16 @@ func templateFiles(m *model) []sqlFile {
 		}
 	}
 	for _, query := range m.Queries {
-		record(query.Call, "query_"+sqlSlug(query.Name), query.Name, false)
+		for _, variant := range query.Variants {
+			if variant.Call.Index < 0 {
+				continue
+			}
+			base := "query_" + sqlSlug(query.Name)
+			for _, tag := range variant.Tags {
+				base += "_" + sqlSlug(entity(tag))
+			}
+			record(variant.Call, base[:min(len(base), 220)], query.Name+"\x00"+strings.Join(variant.Tags, "\x00"), false)
+		}
 	}
 
 	groups := make(map[string][]int)

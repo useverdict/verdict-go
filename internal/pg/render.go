@@ -28,6 +28,10 @@ type Request struct {
 	// Parameterized positions carry a type and bind slot without a known value.
 	Parameterized      []int
 	DefensiveCollation bool
+	// PolymorphicInputs bind both the tag and value of the listed positions.
+	PolymorphicInputs []int
+	// MaxStorageVariants enables splitting non-recursive intermediate layouts.
+	MaxStorageVariants int
 	// PolicyLiterals identifies fixed arguments from a generated query definition.
 	PolicyLiterals []int
 	Query          values.Atom
@@ -145,8 +149,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			}
 		}
 	}
-	if query, ok := r.mappedForwarding(definitions, root); ok {
-		return r.finish(query, maxParameters, maxSQLBytes)
+	if len(request.PolymorphicInputs) == 0 {
+		if query, ok := r.mappedForwarding(definitions, root); ok {
+			return r.finish(query, maxParameters, maxSQLBytes)
+		}
 	}
 	optimize := !r.proof && plan.DemandSafe(definitions, root)
 	if optimize {
@@ -154,8 +160,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			definitions = plan.SelectAction(definitions, root, action)
 		}
 	}
-	if query, ok := r.mappedJoins(definitions, root); ok {
-		return r.finish(query, maxParameters, maxSQLBytes)
+	if len(request.PolymorphicInputs) == 0 {
+		if query, ok := r.mappedJoins(definitions, root); ok {
+			return r.finish(query, maxParameters, maxSQLBytes)
+		}
 	}
 	if optimize {
 		input := queryDemands(request)
@@ -171,6 +179,14 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		}
 		definitions, r.demands, r.walks = plan.SpecializeDemands(definitions, root, input)
 		r.planStorage(definitions)
+		if request.MaxStorageVariants > 0 {
+			var err error
+			definitions, err = r.splitStorage(definitions, root, request.MaxStorageVariants)
+			if err != nil {
+				return Statement{}, err
+			}
+			r.planStorage(definitions)
+		}
 		if nativeCandidates && strings.HasPrefix(candidateTag(request.Candidates), "identity:") {
 			for i, term := range request.Query.Terms {
 				if v, ok := term.(values.Variable); ok && v.Name == "candidate" && r.storage(root, i).physical == "uuid" {
@@ -875,6 +891,11 @@ func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, ali
 }
 
 func (r *renderer) queryGround(position int, term values.GroundTerm) termSQL {
+	if slices.Contains(r.request.PolymorphicInputs, position) {
+		tag := r.parameter(term.Tag(), fmt.Sprintf("query-tag:%d", position))
+		value := r.parameter(term.Text(), fmt.Sprintf("query:%d", position))
+		return physicalTerm(tag, value, "text")
+	}
 	if r.queryIsLiteral(position, term) {
 		return r.ground(term, "program")
 	}
@@ -1212,6 +1233,9 @@ func queryDemands(request Request) []engine.Demand {
 	for i, term := range request.Query.Terms {
 		switch term := term.(type) {
 		case values.GroundTerm:
+			if slices.Contains(request.PolymorphicInputs, i) {
+				continue
+			}
 			input[i] = engine.Demand{Tag: term.Tag(), Query: i + 1}
 			if !slices.Contains(request.Parameterized, i) {
 				input[i].Literals = []values.GroundTerm{term}

@@ -18,7 +18,11 @@ type config struct {
 	Go      goConfig `yaml:"go"`
 }
 
+const defaultMaxVariants = 64
+
 type goConfig struct {
+	SQLVariants        string                    `yaml:"sql_variants"`
+	MaxVariants        int                       `yaml:"max_variants"`
 	Package            string                    `yaml:"package"`
 	Out                string                    `yaml:"out"`
 	Driver             string                    `yaml:"driver"`
@@ -79,7 +83,7 @@ func readConfig(source []byte) (config, error) {
 	}
 	c := config{Go: goConfig{
 		Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5",
-		UUIDType: "google/uuid", IDTypes: "raw",
+		UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
 	}}
 	decoder := yaml.NewDecoder(bytes.NewReader(source))
 	decoder.KnownFields(true)
@@ -110,6 +114,12 @@ func validateYAML(node *yaml.Node) error {
 
 func (c config) validate() error {
 	g := c.Go
+	if g.SQLVariants != "specialized" && g.SQLVariants != "shared" {
+		return fmt.Errorf("go.sql_variants must be specialized or shared, got %q", g.SQLVariants)
+	}
+	if g.MaxVariants < 1 {
+		return fmt.Errorf("go.max_variants must be a positive integer")
+	}
 	if c.Version != 1 || strings.TrimSpace(c.Policy) == "" {
 		return fmt.Errorf("config requires version: 1 and a policy path")
 	}
@@ -186,4 +196,14 @@ func sortedKeys[T any](m map[string]T) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+func (g goConfig) storageVariantLimit() int {
+	if g.SQLVariants == "shared" {
+		return 0
+	}
+	if g.MaxVariants == 0 {
+		return defaultMaxVariants
+	}
+	return g.MaxVariants
 }

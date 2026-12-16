@@ -117,7 +117,19 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 			continue
 		}
 		template, args := callArgs(c)
-		p.line("case kind == %q && action == %s%s:", entity(v.Actor), r.Name, goName(v.Action))
+		if m.Config.SQLVariants == "shared" {
+			actors := make([]string, len(r.Actors))
+			for i, actor := range r.Actors {
+				actors[i] = fmt.Sprintf("kind == %q", entity(actor))
+			}
+			actions := make([]string, len(r.Actions))
+			for i, action := range r.Actions {
+				actions[i] = "action == " + r.Name + goName(action)
+			}
+			p.line("case (%s) && (%s):", strings.Join(actors, " || "), strings.Join(actions, " || "))
+		} else {
+			p.line("case kind == %q && action == %s%s:", entity(v.Actor), r.Name, goName(v.Action))
+		}
 		switch op {
 		case "can":
 			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)
@@ -170,21 +182,58 @@ func emitQuery(p *printer, m *model, q customQuery) {
 	}
 	p.line("func (c client) %s {", m.querySignature(q, ""))
 	p.line("call := collectOptions(opts); if call.err != nil { return %scall.err }", zero)
+	var polymorphic []parameter
 	for _, input := range q.Inputs {
-		emitBinding(p, input, zero, "input"+input.Name)
-	}
-	for _, field := range m.Bindings {
-		if slices.Contains(q.Call.Args, "value"+field.Name) {
-			emitBinding(p, field, zero, "c.bindings."+field.Name)
+		if input.Tag == entityUnion {
+			p.line("kind%s, value%s, err := input%s.Identity()", input.Name, input.Name, input.Name)
+			p.line("if err != nil { return %serr }; _ = value%s", zero, input.Name)
+			polymorphic = append(polymorphic, input)
+		} else {
+			emitBinding(p, input, zero, "input"+input.Name)
 		}
 	}
-	template, args := callArgs(q.Call)
-	if q.Check {
-		p.line("return aot.Check(ctx, c.db, %s, %s)", template, args)
+	dispatch := len(polymorphic) != 0 && m.Config.SQLVariants != "shared"
+	if dispatch {
+		p.line("switch {")
 	} else {
-		p.line(`rows, truncated, err := aot.Read(ctx, c.db, %s, %s, call.limit, decode%sRow)
-			if err == nil && truncated && call.throw { return nil, &QueryLimitExceededError{Limit: call.limit} }
-			return rows, err`, template, args, q.Name)
+		for _, field := range polymorphic {
+			kinds := make([]string, len(field.Entities))
+			for i, tag := range field.Entities {
+				kinds[i] = fmt.Sprintf("%q", entity(tag))
+			}
+			p.line(`switch kind%s { case %s: default: return %sfmt.Errorf("unsupported entity type %%q for %s", kind%s) }`,
+				field.Name, strings.Join(kinds, ", "), zero, field.Name, field.Name)
+			p.line(`kind%s = "identity:" + kind%s`, field.Name, field.Name)
+		}
+	}
+	for _, variant := range q.Variants {
+		if dispatch {
+			conditions := make([]string, len(polymorphic))
+			for i, field := range polymorphic {
+				conditions[i] = fmt.Sprintf("kind%s == %q", field.Name, entity(variant.Tags[i]))
+			}
+			p.line("case %s:", strings.Join(conditions, " && "))
+		}
+		if variant.Call.Index < 0 {
+			p.line("return false, nil")
+			continue
+		}
+		for _, field := range m.Bindings {
+			if slices.Contains(variant.Call.Args, "value"+field.Name) {
+				emitBinding(p, field, zero, "c.bindings."+field.Name)
+			}
+		}
+		template, args := callArgs(variant.Call)
+		if q.Check {
+			p.line("return aot.Check(ctx, c.db, %s, %s)", template, args)
+		} else {
+			p.line(`rows, truncated, err := aot.Read(ctx, c.db, %s, %s, call.limit, decode%sRow)
+				if err == nil && truncated && call.throw { return nil, &QueryLimitExceededError{Limit: call.limit} }
+				return rows, err`, template, args, q.Name)
+		}
+	}
+	if dispatch {
+		p.line(`default: return %sfmt.Errorf("unsupported entity types for %s") }`, zero, q.Name)
 	}
 	p.line("}")
 }

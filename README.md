@@ -187,6 +187,14 @@ Run `go generate ./...` and import `internal/verdict` from your module. Pass you
 
 Run `go tool verdict-gen --check` in CI to verify that the committed Go files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration. Paths in the YAML file resolve relative to that file.
 
+### SQL specialization
+
+The generator defaults to `go.sql_variants: specialized`. It selects SQL by actor type and action for authorization methods, and by entity input types for custom queries. Intermediate rules keep native PostgreSQL column types wherever their producer layouts can be separated. The default `go.max_variants: 64` bounds expansion for an entry point or intermediate predicate. Increase it or select `go.sql_variants: shared` if generation reaches the limit. Shared mode shares SQL across input types and actions for each operation.
+
+In a custom query, leave an entity variable unqualified to infer its supported types from the policy. For a variable with multiple entity types, the generated method accepts an `EntityRef`. Construct it with a generated function such as `User(userID)` or `ServiceAccount(serviceID)`. A polymorphic result also returns an `EntityRef`, whose `Identity()` method gives the entity type and ID.
+
+Text equality assumes deterministic PostgreSQL collations, as checked by `VerifyTables`. If you manage schema verification separately and use nondeterministic collations, set `go.defensive_collation: true` to require byte equality. Set `DefensiveCollation: true` on `SQLCompilerConfig` or the client `Config` for the same behavior when compiling SQL at runtime.
+
 ## Authoring and testing policies locally
 
 The [Verdict CLI](https://github.com/useverdict/verdict/tree/main/packages/cli#readme) provides policy validation, formatting, an editor language server, and a test runner for inline `test` blocks. It is optional and used only during authoring or CI:
