@@ -221,11 +221,11 @@ func scalarEquality(a, b termSQL) string {
 		numeric(a.physical) && numeric(b.physical) {
 		return a.native + " = " + b.native
 	}
-	if a.physical == "uuid" && b.physical == "text" {
-		return a.native + " = " + nativeBound(b.value, "uuid")
+	if a.physical == "uuid" && (b.physical == "text" || b.parameter != "") {
+		return a.native + " = " + b.nativeBound("uuid")
 	}
-	if b.physical == "uuid" && a.physical == "text" {
-		return b.native + " = " + nativeBound(a.value, "uuid")
+	if b.physical == "uuid" && (a.physical == "text" || a.parameter != "") {
+		return b.native + " = " + a.nativeBound("uuid")
 	}
 	return a.value + " = " + b.value
 }
@@ -241,10 +241,10 @@ func (r *renderer) literalTerm(term values.GroundTerm, sql string) termSQL {
 }
 
 func comparisonEquality(left, right termSQL, negated bool) string {
-	test := equal(left, right)
 	if negated {
+		left.parameter, right.parameter = "", ""
 		// A failed canonical UUID conversion compares unequal to a valid UUID.
-		return "(" + test + " IS NOT TRUE)"
+		return "(" + equal(left, right) + " IS NOT TRUE)"
 	}
-	return test
+	return equal(left, right)
 }

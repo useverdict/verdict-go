@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"useverdict.dev/go/verdict/aot"
+	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -33,6 +33,7 @@ type slot struct {
 	encoding string
 	key      string
 	static   any
+	uuid     bool
 }
 
 // NewCompiler assembles PostgreSQL preparation with program-scoped cache limits.
@@ -74,6 +75,7 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 	cached.statement.Parameters = nil
 	for i, origin := range statement.Origins {
 		cached.slots[i] = parameterSlot(origin, statement.Parameters[i])
+		cached.slots[i].uuid = slices.Contains(statement.UUIDParameters, i)
 	}
 	c.templates.Put(key, cached, len(statement.SQL)+len(cached.slots)*64)
 	return statement, nil
@@ -102,7 +104,7 @@ func (t template) bind(request Request) (Statement, error) {
 			result.Parameters[i] = contextColumn(request.Context, engine.Relation{Name: slot.key, Arity: slot.arity}, slot.position, slot.encoding)
 			continue
 		case "candidate-array":
-			result.Parameters[i] = candidateColumn(request.Candidates, slot.key == "tag")
+			result.Parameters[i] = candidateColumn(request.Candidates, slot.key == "tag", result.UUIDCandidates)
 			continue
 		case "runtime":
 			term = request.Runtime[slot.key]
@@ -114,6 +116,9 @@ func (t template) bind(request Request) (Statement, error) {
 			return Statement{}, engine.Invalid("invalid-term", "%v", err)
 		}
 		result.Parameters[i] = term.Text()
+		if slot.uuid {
+			result.Parameters[i] = db.UUIDParameter(term.Text())
+		}
 	}
 	return result, nil
 }
@@ -167,7 +172,11 @@ func shape(request Request) string {
 		key.WriteString("/request-context")
 	}
 	if len(request.Candidates) > 0 {
-		fmt.Fprintf(&key, "/c%q:%s", candidateTag(request.Candidates), candidatePhysical(request.Candidates))
+		tag := candidateTag(request.Candidates)
+		fmt.Fprintf(&key, "/c%q", tag)
+		if tag == "integer" {
+			key.WriteString(integerCandidateType(request.Candidates))
+		}
 	}
 	// The SQL embeds each runtime term's type but binds its value at execution.
 	for _, name := range slices.Sorted(maps.Keys(request.Runtime)) {
@@ -176,25 +185,11 @@ func shape(request Request) string {
 	return key.String()
 }
 
-// Only cast an entire array when every key round-trips exactly. Other chunks
-// retain text values and use guarded conversions at individual comparisons.
-func candidatePhysical(candidates []values.GroundTerm) string {
-	switch candidateTag(candidates) {
-	case "":
-		return ""
-	case "integer":
-		for _, c := range candidates {
-			if n := c.IntValue(); n < math.MinInt32 || n > math.MaxInt32 {
-				return "bigint"
-			}
+func integerCandidateType(candidates []values.GroundTerm) string {
+	for _, c := range candidates {
+		if n := c.IntValue(); n < math.MinInt32 || n > math.MaxInt32 {
+			return "bigint"
 		}
-		return "integer"
-	default:
-		for _, c := range candidates {
-			if !aot.ValidUUID(c.Text()) {
-				return ""
-			}
-		}
-		return "uuid"
 	}
+	return "integer"
 }

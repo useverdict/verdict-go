@@ -550,5 +550,9 @@ func emitBinding(p *printer, field parameter, zero, expr string) {
 }
 
 func callArgs(c call) (string, string) {
-	return fmt.Sprintf("templates[%d]", c.Index), "[]any{" + strings.Join(c.Args, ",") + "}"
+	args := slices.Clone(c.Args)
+	for _, i := range c.UUIDParameters {
+		args[i] = "aot.UUIDParameter(" + args[i] + ")"
+	}
+	return fmt.Sprintf("templates[%d]", c.Index), "[]any{" + strings.Join(args, ",") + "}"
 }

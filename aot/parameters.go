@@ -6,22 +6,18 @@ import "useverdict.dev/go/verdict/internal/db"
 func EncodeArray(values []string) string { return db.EncodeArray(values) }
 
 // ValidUUID reports whether text has PostgreSQL's canonical UUID spelling.
-func ValidUUID(text string) bool {
-	if len(text) != 36 {
-		return false
-	}
-	for i := range len(text) {
-		c := text[i]
-		switch i {
-		case 8, 13, 18, 23:
-			if c != '-' {
-				return false
-			}
-		default:
-			if !(c >= '0' && c <= '9' || c >= 'a' && c <= 'f') {
-				return false
-			}
+func ValidUUID(text string) bool { return db.ValidUUID(text) }
+
+// UUIDParameter returns an exact UUID bind value, or nil for other spellings.
+func UUIDParameter(text string) any { return db.UUIDParameter(text) }
+
+// EncodeUUIDArray encodes canonical UUIDs and drops values with other spellings.
+func EncodeUUIDArray(values []string) string {
+	valid := make([]string, 0, len(values))
+	for _, value := range values {
+		if db.ValidUUID(value) {
+			valid = append(valid, value)
 		}
 	}
-	return true
+	return db.EncodeArray(valid)
 }

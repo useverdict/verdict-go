@@ -49,7 +49,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 	pos := r.walks[id].Start.Query - 1
 	var value, from string
 	if input, ok := r.request.Query.Terms[pos].(values.GroundTerm); ok {
-		value = nativeBound(r.queryGround(pos, input).value, key.physical)
+		value = r.queryGround(pos, input).nativeBound(key.physical)
 	} else if outer := r.request.Outer; outer != nil && outer.Position == pos {
 		from = " FROM " + r.outerName
 		value = r.outerTerm().native
@@ -60,6 +60,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		from = " FROM " + r.candidateName
 		value = "native"
 		if r.candidateType != key.physical {
+			r.candidateNeedsText = true
 			value = nativeBound("value", key.physical)
 		}
 	}
