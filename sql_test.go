@@ -575,8 +575,8 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 			t.Fatal(err)
 		}
 		if action == "read" {
-			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 128 {
-				t.Fatalf("expected inline shared definitions: %s", frag.SQL)
+			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 64 {
+				t.Fatalf("expected inline shared definitions with redundant scans removed: %s", frag.SQL)
 			}
 		} else if !strings.HasPrefix(frag.SQL, "EXISTS (WITH ") || strings.Count(frag.SQL, `"documents"`) != 1 {
 			t.Fatalf("expected shared CTEs: %s", frag.SQL)

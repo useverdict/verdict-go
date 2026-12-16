@@ -38,8 +38,19 @@ func emitResource(p *printer, m *model, r resource) {
 	}
 	p.line("type client%s struct { c client }", name)
 	p.line("func (c client) %s() %sClient { return client%s{c: c} }", name, name, name)
-	if slices.Contains(r.Operations, "enumerate") || slices.Contains(r.Operations, "filter") {
+	taggedFilter := slices.ContainsFunc(r.Variants, func(v variant) bool {
+		c, exists := v.Calls["filter"]
+		return exists && !c.NativeProjection
+	})
+	if slices.Contains(r.Operations, "enumerate") || taggedFilter {
 		emitDecoder(p, m, "decode"+name+"Resource", typ, []parameter{{Tag: r.Tag}})
+	}
+	if slices.ContainsFunc(r.Variants, func(v variant) bool { return v.Calls["filter"].NativeProjection }) {
+		p.line(`func decode%sNativeResource(rows aot.Rows) (%s, error) {
+			var value %s
+			if err := rows.Scan(&value); err != nil { var zero %s; return zero, err }
+			return %s(value), nil
+		}`, name, typ, m.base(r.Tag), typ, typ)
 	}
 	selected := make(map[string]bool)
 	for _, op := range r.Operations {
@@ -140,6 +151,10 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 				}
 				return result, truncated && call.truncate, err`, template, args, r.Name)
 		case "filter":
+			decoder := "decode" + r.Name + "Resource"
+			if c.NativeProjection {
+				decoder = "decode" + r.Name + "NativeResource"
+			}
 			p.line(`return aot.Filter(ctx, r.c.db, ids, call.chunkSize, func(ctx context.Context, db aot.Adapter, chunk []%s) ([]%s, error) {
 				candidates := make([]string, len(chunk))
 				for i, id := range chunk {
@@ -147,9 +162,9 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 					if err != nil { return nil, err }
 					candidates[i] = value
 				}
-				result, _, err := aot.Read(ctx, db, %s, %s, 0, decode%sResource)
+				result, _, err := aot.Read(ctx, db, %s, %s, 0, %s)
 				return result, err
-			})`, m.goType(r.Tag, ""), m.goType(r.Tag, ""), codec(r.Tag), template, args, r.Name)
+			})`, m.goType(r.Tag, ""), m.goType(r.Tag, ""), codec(r.Tag), template, args, decoder)
 		case "sql.exists":
 			correlatedTemplate, correlatedArgs := callArgs(v.CorrelatedExists)
 			p.line("if call.correlated { return aot.Fragment(%s, %s, startParam, %q, %q, col) }",

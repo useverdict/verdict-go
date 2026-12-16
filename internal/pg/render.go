@@ -106,6 +106,8 @@ type renderer struct {
 	plan               *engine.Plan
 	candidateName      string
 	candidateType      string
+	candidateTag       string
+	gateInput          *TypedColumn
 	candidateNeedsText bool
 	outerName          string
 	outerQualifier     string
@@ -123,6 +125,7 @@ type renderer struct {
 	literalScans       map[engine.Relation][][]values.GroundTerm
 	queryScans         map[engine.Relation][]int
 	fixed              map[engine.Relation][]engine.Demand
+	dead               map[engine.Relation][]bool
 	flat               map[engine.Relation]language.Source
 	flatContext        map[engine.Relation]*engine.Definition
 	hasContext         bool
@@ -153,6 +156,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		r.outerQualifier = strings.Trim(parts[len(parts)-2], `"`)
 		reserved[r.outerQualifier] = true
 	}
+	r.candidateTag = candidateTag(request.Candidates)
 	r.candidateName = allocateName(reserved, "filter_candidates")
 	r.outerName = allocateName(reserved, "verdict_outer")
 	root := engine.Of(request.Query)
@@ -212,7 +216,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			}
 			r.planStorage(definitions)
 		}
-		if nativeCandidates && strings.HasPrefix(candidateTag(request.Candidates), "identity:") {
+		if nativeCandidates && strings.HasPrefix(r.candidateTag, "identity:") {
 			for i, term := range request.Query.Terms {
 				if v, ok := term.(values.Variable); ok && v.Name == "candidate" && r.storage(root, i).physical == "uuid" {
 					r.candidateType = "uuid"
@@ -222,6 +226,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		r.inline = make(map[engine.Relation]string)
 		r.literalScans = make(map[engine.Relation][][]values.GroundTerm)
 		r.fixed = make(map[engine.Relation][]engine.Demand)
+		r.dead = make(map[engine.Relation][]bool)
 		r.flat = make(map[engine.Relation]language.Source)
 		r.flatContext = make(map[engine.Relation]*engine.Definition)
 		if r.hasContext {
@@ -275,7 +280,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		r.seedJoins = engine.WalkSeeds(definitions, r.walks, r.demands, uses)
 		for id, walk := range r.walks {
 			edges[walk.Edge] = true
-			if candidateTag(request.Candidates) == "integer" && walk.Start.Query == 3 && r.canReverse(id, walk.LinearStep) {
+			if r.candidateTag == "integer" && walk.Start.Query == 3 && r.canReverse(id, walk.LinearStep) {
 				r.candidateType = integerCandidateType(request.Candidates)
 			}
 		}
@@ -284,17 +289,35 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		ctes = append(ctes, r.candidateRelation())
 	}
 	recursive := slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
-	hoist := r.output.Predicate || recursive && request.Outer != nil && optimize && !request.Correlated
-	cteFree := make(map[engine.Relation]bool)
+	if r.output.Predicate || recursive && request.Outer != nil && optimize && !request.Correlated {
+		r.gateInput = &request.Outer.TypedColumn
+	}
+	if optimize && root == (engine.Relation{Name: "authorize", Arity: 3}) && r.candidateTag != "" {
+		r.gateInput = &TypedColumn{Position: 2, Tag: r.candidateTag}
+	}
+	if r.boundArms != nil && request.Outer != nil && !request.Outer.Direct {
+		if r.queryScans == nil {
+			r.queryScans = make(map[engine.Relation][]int)
+		}
+	}
 	syntheticAuthorize := root == (engine.Relation{Name: "authorize", Arity: 3}) &&
 		slices.ContainsFunc(definitions, func(d *engine.Definition) bool {
 			return d.Relation == root && len(d.Clauses) == 1 && d.Clauses[0].Index == -1
 		})
 	if request.Mode == Check && request.Outer == nil && optimize && syntheticAuthorize && len(request.PolymorphicInputs) == 0 {
-		hoist = !slices.ContainsFunc(request.Query.Terms, func(term values.Term) bool {
-			_, ground := term.(values.GroundTerm)
-			return !ground
-		})
+		if resource, ground := request.Query.Terms[2].(values.GroundTerm); ground {
+			if _, actor := request.Query.Terms[0].(values.GroundTerm); actor {
+				if _, action := request.Query.Terms[1].(values.GroundTerm); action {
+					r.gateInput = &TypedColumn{Position: 2, Tag: resource.Tag()}
+				}
+			}
+		}
+	}
+	hoist := r.gateInput != nil
+	cteFree := make(map[engine.Relation]bool)
+	var consumers map[engine.Relation][]literalConsumer
+	if optimize {
+		consumers = literalConsumers(definitions)
 	}
 	for _, definition := range definitions {
 		id := definition.Relation
@@ -308,6 +331,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			r.recordLiteralScans(definition)
 			r.recordQueryScans(definition)
 			r.recordFixed(definition)
+			if id != root && !r.deduplicateSeeds[id] {
+				r.recordDeadLiterals(definition, consumers[id])
+			}
 		}
 		body, columns := r.definition(definition)
 		if optimize && len(definition.Clauses)+len(definition.Sources)+len(definition.Facts)+len(definition.Context) == 0 {
@@ -322,7 +348,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 				r.flatContext[id] = definition
 			}
 			if hoist {
-				cteFree[id] = !slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool {
+				// A demand can reach a gate through an equality assignment.
+				// Its SQL still needs the resource input's scope in that case.
+				cteFree[id] = !slices.ContainsFunc(r.demands[id], func(demand engine.Demand) bool {
+					return request.Mode != Check && demand.Query == r.gateInput.Position+1
+				}) && !slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool {
 					return !inlineInputs(clause, cteFree)
 				})
 			}
@@ -360,12 +390,12 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	}
 	if !r.output.Predicate {
 		query = prefix + query
-		if request.Mode != Check && len(r.gates) > 0 {
+		if len(r.gates) > 0 && request.Outer != nil {
 			query = "EXISTS (" + query + ")"
 			r.output.Predicate = true
 		}
 	}
-	if request.Mode != Check && len(r.gates) > 0 {
+	if len(r.gates) > 0 && request.Outer != nil {
 		query = "(" + strings.Join(r.gates, " AND ") + " AND " + query + ")"
 	}
 	if r.candidateType == "uuid" && r.candidateNeedsText {
@@ -603,6 +633,7 @@ const allowedRow = "allowed_row"
 func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]string) string {
 	bound := make(map[string]termSQL)
 	var from, tests, witness, scanTests []string
+	var mapped []mappedCall
 	nonnull := make(map[string]bool)
 	ancestry := ""
 	for _, join := range clause.Joins {
@@ -617,6 +648,13 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 				ancestry = alias + ".ancestry"
 			}
 		} else if source, ok := r.flat[join.Relation]; ok {
+			if !clause.Recursive && (r.membership() || r.request.distinctBindings()) {
+				call := mappedCall{source: source, terms: join.Terms, demands: r.demands[join.Relation]}
+				if redundantMappedCall(mapped, call) {
+					continue
+				}
+				mapped = append(mapped, call)
+			}
 			alias = r.alias(alias)
 			fromSQL, terms, filters := r.sourceScan(join.Relation, source, alias)
 			from = append(from, fromSQL)
@@ -676,11 +714,11 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 	}
 	head := make([]termSQL, len(clause.Head.Terms))
 	for i, term := range clause.Head.Terms {
-		if gate && i == r.gateResourcePosition() {
+		if gate && i == r.gateInput.Position {
 			continue
 		}
 		head[i] = r.expression(term, bound, "program")
-		if r.omitted(relation, i) && r.fixedRuntimeAssignment(clause, i, r.fixed[relation][i]) {
+		if r.fixedColumn(relation, i) && r.fixedRuntimeAssignment(clause, i, r.fixed[relation][i]) {
 			input := r.fixed[relation][i].Query - 1
 			tests = append(tests, r.equal(head[i], r.queryGround(input, r.request.Query.Terms[input].(values.GroundTerm))))
 		}
@@ -736,7 +774,7 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 			continue
 		}
 		if gate {
-			if i != r.gateResourcePosition() {
+			if i != r.gateInput.Position {
 				bound[variable.Name] = r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))
 			}
 			continue
@@ -760,7 +798,7 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 		case values.Variable:
 			if input.Name == "candidate" && len(r.request.Candidates) > 0 {
 				r.candidateNeedsText = true
-				bound[variable.Name] = termSQL{tag: r.candidateName + ".tag", value: r.candidateName + ".value"}
+				bound[variable.Name] = termSQL{tag: r.candidateTagSQL(), value: r.candidateName + ".value"}
 				demand = r.candidateName
 			} else if input.Name == "value" && r.request.Outer != nil {
 				bound[variable.Name] = r.outerTerm()
@@ -780,18 +818,17 @@ func (r *renderer) candidateRelation() string {
 		physical = r.candidateType
 	}
 	value := r.arrayParameter(candidateColumn(r.request.Candidates, false, r.output.UUIDCandidates), "candidate-array:value", physical)
-	tag := candidateTag(r.request.Candidates)
 	if r.candidateType != "" && r.candidateType != physical {
 		value += "::" + r.candidateType + "[]"
 	}
 	if r.candidateType == "uuid" {
-		return r.candidateName + "(tag, native) AS (SELECT " + literal(tag) + ", id FROM unnest(" + value + ") AS candidate(id))"
+		return r.candidateName + "(native) AS (SELECT id FROM unnest(" + value + ") AS candidate(id))"
 	}
 	if r.candidateType != "" {
-		return r.candidateName + "(tag, value, native) AS (SELECT " + literal(tag) + ", id::text, id FROM unnest(" + value + ") AS candidate(id))"
+		return r.candidateName + "(value, native) AS (SELECT id::text, id FROM unnest(" + value + ") AS candidate(id))"
 	}
-	if tag != "" {
-		return r.candidateName + "(tag, value) AS (SELECT " + literal(tag) + ", value FROM unnest(" + value + ") AS candidate(value))"
+	if r.candidateTag != "" {
+		return r.candidateName + "(value) AS (SELECT value FROM unnest(" + value + ") AS candidate(value))"
 	}
 	tags := r.arrayParameter(candidateColumn(r.request.Candidates, true, false), "candidate-array:tag", "text")
 	return r.candidateName + "(tag, value) AS (SELECT tag, value FROM unnest(" + tags + ", " + value + ") AS candidate(tag, value))"
@@ -876,10 +913,13 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 		tests = append(tests, r.outerName+".value IS NOT NULL", r.equal(bound["value"], r.outerTerm()))
 		return "SELECT 1 FROM " + from + " CROSS JOIN " + r.outerName + where(tests)
 	}
+	if r.request.Mode == Bindings && len(r.gates) != 0 {
+		tests = append(slices.Clone(r.gates), tests...)
+	}
 	source := " FROM " + from + where(tests)
 	if projection := r.request.Projection; projection != nil {
 		column := r.storage(root, projection.Position)
-		if column.physical == projection.Physical {
+		if column.tag == projection.Tag && column.physical == projection.Physical {
 			r.output.NativeProjection = true
 			return "SELECT DISTINCT " + r.relationTerm(root, "root", projection.Position).native + " AS value" + source
 		}
@@ -925,6 +965,9 @@ func (r *renderer) conditions(relation engine.Relation, terms []values.Term, ali
 func (r *renderer) matchTerms(relation engine.Relation, terms []values.Term, alias string, columns []termSQL, bound map[string]termSQL, origin string, nonnull map[string]bool) []string {
 	var tests []string
 	for i, term := range terms {
+		if r.deadColumn(relation, i) {
+			continue
+		}
 		column := r.relationTerm(relation, alias, i)
 		if columns != nil && !r.omitted(relation, i) {
 			column = columns[i]
@@ -1032,7 +1075,11 @@ func (r *renderer) guardComparisons(query string) string {
 		selections = append(selections, "COALESCE(data.result, FALSE)")
 	case Proof:
 		selections = append(selections, "COALESCE(data.proof_steps, '')")
-	default:
+	case Bindings:
+		if r.output.NativeProjection && r.request.Projection.Physical == "uuid" {
+			selections = append(selections, "COALESCE(data.value, '00000000-0000-0000-0000-000000000000'::uuid)")
+			break
+		}
 		if len(r.output.Bindings) == 0 {
 			selections = append(selections, "COALESCE(data.unit, 0)")
 		}
@@ -1083,10 +1130,17 @@ func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
 	return term
 }
 
+func (r *renderer) candidateTagSQL() string {
+	if r.candidateTag != "" {
+		return literal(r.candidateTag)
+	}
+	return r.candidateName + ".tag"
+}
+
 // candidateMatch keeps mixed candidate types safe to compare even if PostgreSQL
 // reorders the tag and scalar predicates.
 func (r *renderer) candidateMatch(value termSQL) string {
-	tag, text := r.candidateName+".tag", r.candidateName+".value"
+	tag, text := r.candidateTagSQL(), r.candidateName+".value"
 	if r.candidateType != "" && value.physical == r.candidateType {
 		candidate := physicalTerm(tag, r.candidateName+".native", r.candidateType)
 		return "EXISTS (SELECT 1 FROM " + r.candidateName + " WHERE " + r.equal(value, candidate) + ")"
@@ -1202,6 +1256,12 @@ func checkTag(tests []string, term termSQL, typ string) []string {
 }
 
 func (r *renderer) equal(a, b termSQL) string {
+	// The non-direct bound predicate rejects a NULL outer value before any
+	// probe can authorize it. Virtual columns can both refer to that value.
+	if outer := r.request.Outer; outer != nil && !outer.Direct && r.boundArms != nil &&
+		a.tag == b.tag && a.physical == b.physical && a.value == b.value && a.value == r.outerTerm().value {
+		return "TRUE"
+	}
 	if a.tag == b.tag && a.value == b.value && a.column == "" && b.column == "" && strings.HasPrefix(a.value, "$") {
 		return "TRUE"
 	}
