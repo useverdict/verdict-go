@@ -17,11 +17,12 @@ type Program struct {
 
 // Source maps one typed predicate alternative onto a table or view.
 type Source struct {
-	Where     *WhereExpr
-	Predicate string
-	Schema    string
-	Table     string
-	Columns   []Column
+	Where      *WhereExpr
+	Predicate  string
+	Schema     string
+	Table      string
+	Columns    []Column
+	Provenance *DeclarationProvenance
 }
 
 // Column relates a physical column to a tagged term and optional literal restriction.
@@ -34,8 +35,9 @@ type Column struct {
 
 // Context declares one acceptable type signature for input facts.
 type Context struct {
-	Predicate string
-	Terms     []SignatureTerm
+	Predicate  string
+	Terms      []SignatureTerm
+	Provenance *DeclarationProvenance
 }
 
 // SignatureTerm specifies a context or declaration type and optional exact value.

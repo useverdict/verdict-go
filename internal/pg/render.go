@@ -387,7 +387,13 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			if edges[id] && !definition.Recursive {
 				hint = "NOT MATERIALIZED "
 			}
-			ctes = append(ctes, fmt.Sprintf("%s(%s) AS %s(\n%s\n)", r.names[id], strings.Join(columns, ", "), hint, body))
+			cte := fmt.Sprintf("%s(%s) AS %s(\n%s\n)", r.names[id], strings.Join(columns, ", "), hint, body)
+			if slices.ContainsFunc(definition.Sources, func(source language.Source) bool { return source.Provenance != nil }) ||
+				slices.ContainsFunc(definition.Context, func(context language.Context) bool { return context.Provenance != nil }) ||
+				slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool { return clause.Provenance != nil }) {
+				cte = annotateSQL(cte, fmt.Sprintf("CTE: %s/%d", id.Name, id.Arity))
+			}
+			ctes = append(ctes, cte)
 		}
 	}
 	prefix := ""
@@ -399,6 +405,9 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		prefix += strings.Join(ctes, ",\n") + "\n"
 	}
 	query := r.query(root, prefix)
+	if scope := r.inlineScopes[root]; scope != nil && len(r.boundArms[root]) == 0 {
+		query = (sqlArm{sql: query, provenance: scope.provenance}).render("")
+	}
 	if len(r.comparisonGuards) != 0 {
 		if request.Fragment {
 			return Statement{}, &engine.Error{Category: "unsupported-evaluation", Code: "unsupported-subquery-comparison", Message: "SQL fragments cannot evaluate dynamic identity ordering"}
@@ -460,7 +469,9 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 	walk, linear := r.walks[definition.Relation]
 	reverse := linear && r.canReverse(definition.Relation, walk.LinearStep)
 	for _, source := range definition.Sources {
-		seeds = append(seeds, r.source(definition.Relation, source))
+		arm := r.source(definition.Relation, source)
+		arm.provenance = declarationSteps(source.Provenance)
+		seeds = append(seeds, arm)
 	}
 	for _, fact := range definition.Facts {
 		seeds = append(seeds, sqlArm{sql: r.fact(definition.Relation, fact, "program")})
@@ -471,12 +482,15 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 		if !r.deduplicateSeeds[definition.Relation] {
 			arm.scope = r.selectScope(definition.Relation, input, tests, terms)
 		}
+		for _, context := range definition.Context {
+			arm.provenance = append(arm.provenance, declarationSteps(context.Provenance)...)
+		}
 		seeds = append(seeds, arm)
 	}
 	if len(seeds) > 1 && r.deduplicateSeeds[definition.Relation] {
 		parts := make([]string, len(seeds))
 		for i, seed := range seeds {
-			parts[i] = seed.sql
+			parts[i] = seed.render("")
 		}
 		seeds = []sqlArm{{sql: "(" + strings.Join(parts, "\nUNION\n") + ")"}}
 	}
@@ -484,7 +498,7 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 		if clause.Recursive {
 			if !reverse {
 				step := r.ruleArm(definition.Relation, clause, false, nil)
-				steps = append(steps, step.render("Recursive step · "))
+				steps = append(steps, step.render("Recursive step: "))
 			}
 		} else if r.boundArms != nil {
 			seeds = append(seeds, r.distributeRule(definition.Relation, clause)...)
@@ -498,18 +512,13 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 	if r.boundArms != nil {
 		r.boundArms[definition.Relation] = seeds
 	}
-	branches := make([]string, len(seeds))
-	for i, seed := range seeds {
-		switch {
-		case definition.Recursive:
-			branches[i] = seed.render("Recursive seed · ")
-		case len(seeds) > 1:
-			branches[i] = seed.render("")
-		default:
-			branches[i] = seed.sql
-		}
+	label := ""
+	if definition.Recursive {
+		label = "Recursive seed: "
 	}
-	body := strings.Join(branches, "\nUNION ALL\n")
+	body := renderArms(seeds, "\nUNION ALL\n", func(arm sqlArm) string {
+		return arm.render(label)
+	})
 	if reverse {
 		body = r.reverseWalk(definition, walk.LinearStep, body)
 	} else if linear {
@@ -529,6 +538,9 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 	var scope *selectScope
 	if len(seeds) == 1 && !linear && !definition.Recursive {
 		scope = seeds[0].scope
+		if scope != nil {
+			scope.provenance = seeds[0].provenance
+		}
 	}
 	return body, columns, scope
 }
@@ -673,6 +685,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 	bound := make(map[string]termSQL)
 	var from, tests, witness, scanTests []string
 	var mapped []mappedCall
+	var provenance []provenanceStep
 	joinAliases := make(map[int]string)
 	nonnull := make(map[string]bool)
 	ancestry := ""
@@ -696,12 +709,18 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 		if scope != nil && len(clause.Joins) == 1 && !join.Self && !clause.Recursive &&
 			(clause.Index != -1 || r.emptyRelations[engine.Relation{Name: "deny", Arity: 3}]) {
 			input, columns = scope.from, scope.columns
+			if !chosen {
+				provenance = appendInputSteps(provenance, scope.provenance)
+			}
 			scanTests = append(scanTests, scope.tests...)
 		} else if join.Self {
 			if r.proof {
 				ancestry = alias + ".ancestry"
 			}
 		} else if source, ok := r.flat[join.Relation]; ok {
+			if !chosen {
+				provenance = appendInputSteps(provenance, declarationSteps(source.Provenance))
+			}
 			if !clause.Recursive && (r.membership() || r.request.distinctBindings()) {
 				call := mappedCall{source: source, terms: join.Terms, demands: r.demands[join.Relation]}
 				if redundantMappedCall(mapped, call) {
@@ -713,6 +732,11 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			input, columns, filters = r.sourceScan(join.Relation, source, alias)
 			scanTests = append(scanTests, filters...)
 		} else if definition := r.flatContext[join.Relation]; definition != nil {
+			if !chosen {
+				for _, context := range definition.Context {
+					provenance = appendInputSteps(provenance, declarationSteps(context.Provenance))
+				}
+			}
 			var filters []string
 			input, columns, filters = r.contextScan(definition, alias)
 			scanTests = append(scanTests, filters...)
@@ -816,7 +840,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			}
 		}
 	}
-	arm := sqlArm{sql: sql + where(tests)}
+	arm := sqlArm{sql: sql + where(tests), provenance: provenance}
 	if len(from) != 0 {
 		input := strings.Join(from, "")
 		arm.sql = sql + " FROM " + input + where(tests)

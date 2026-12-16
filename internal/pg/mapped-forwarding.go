@@ -79,38 +79,34 @@ func (r *renderer) mappedForwarding(definitions []*engine.Definition, root engin
 			}
 			selectSQL = selectPrefix(!r.request.distinctBindings()) + strings.Join(selections, ", ")
 		}
-		branches = append(branches, selectSQL+" FROM "+RelationName(source.Schema, source.Table)+" AS s WHERE "+strings.Join(predicates, " AND "))
+		branch := selectSQL + " FROM " + RelationName(source.Schema, source.Table) + " AS s WHERE " + strings.Join(predicates, " AND ")
+		branches = append(branches, annotateSteps(branch, "", declarationSteps(source.Provenance)))
 	}
 	if len(branches) == 0 {
 		return "", false
-	}
-	if len(branches) > 1 {
-		for i, branch := range branches {
-			branches[i] = annotateSQL(branch, "", notes)
-		}
 	}
 	*r = draft
 	for _, pos := range outputs {
 		r.output.Bindings = append(r.output.Bindings, r.request.Query.Terms[pos].(values.Variable).Name)
 	}
 	if r.request.Mode == Check {
-		return "SELECT EXISTS (" + strings.Join(branches, " UNION ALL ") + ") AS result", true
+		return annotateSteps("SELECT EXISTS ("+strings.Join(branches, " UNION ALL ")+") AS result", "", notes), true
 	}
 	if r.request.distinctBindings() {
-		return r.bindingsSQL([]string{"*"}, " FROM ("+strings.Join(branches, " UNION ALL ")+") AS forwarded"), true
+		return annotateSteps(r.bindingsSQL([]string{"*"}, " FROM ("+strings.Join(branches, " UNION ALL ")+") AS forwarded"), "", notes), true
 	}
-	return strings.Join(branches, " UNION "), true
+	return annotateSteps(strings.Join(branches, " UNION "), "", notes), true
 }
 
 // followForwarding tracks each query position through a chain of rules that
 // forward the whole tuple. It stops at the first relation that needs evaluation.
-func followForwarding(definitions []*engine.Definition, root engine.Relation) (*engine.Definition, []int, []string) {
+func followForwarding(definitions []*engine.Definition, root engine.Relation) (*engine.Definition, []int, []provenanceStep) {
 	positions := make([]int, root.Arity)
 	for pos := range positions {
 		positions[pos] = pos
 	}
 	seen := make(map[engine.Relation]bool)
-	var notes []string
+	var notes []provenanceStep
 	for {
 		i := slices.IndexFunc(definitions, func(def *engine.Definition) bool { return def.Relation == root })
 		if i < 0 || seen[root] {
@@ -132,7 +128,7 @@ func followForwarding(definitions []*engine.Definition, root engine.Relation) (*
 		for pos := range positions {
 			positions[pos] = permutation[positions[pos]]
 		}
-		notes = appendDescription(notes, ruleDescription(rule.Provenance, rule.Head.Terms, nil))
+		notes = append(notes, ruleSteps(rule.Provenance, rule.Head.Terms, nil)...)
 		root = target
 	}
 }

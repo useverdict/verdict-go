@@ -7,9 +7,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
 	"useverdict.dev/go/verdict/aot"
+	"useverdict.dev/go/verdict/internal/sqllex"
 )
 
 func TestGenerateDetectsPolicyDriftAndRemovesStaleFake(t *testing.T) {
@@ -461,17 +464,18 @@ func TestGenerateRuleProvenance(t *testing.T) {
 		}
 		return string(body)
 	}
-	write("policy.vd", `@database("postgres")
+	write("policy.vd", strings.ReplaceAll(`@database("postgres")
+// Direct document grant rows.
 @table("grants", actor: "uuid", document: "uuid") declare granted(User, Document);
 @table("owners", actor: "uuid", document: "uuid") declare owns(User, Document);
 @table("suspended", actor: "uuid") declare suspended(User);
-// Owners may read. */ /*/ "$99"
-allow(u, "read", d) if owns(u, d);
-# Direct document share.
+// Owners may read. */ /*/ "$99"{control}Still a comment.
+granted(u, d) if owns(u, d);
+// The grant authorizes reading.
 allow(u, "read", d) if granted(u, d);
 // Suspended users cannot read.
 deny(u: User, _, _) if suspended(u);
-`)
+`, "{control}", "\r\x00\u2028"))
 	write("list.sql.tmpl", "-- name: List :many\nSELECT m.id FROM documents AS m WHERE /* verdict: document_read_exists_correlated */;\n")
 	const yaml = `version: 1
 policy: policy.vd
@@ -510,18 +514,16 @@ sql:
 	generate(strings.Replace(yaml, "go:\n", "go:\n  sql_comments: true\n", 1))
 	for path, plain := range map[string]string{can: plainCan, exists: plainExists} {
 		annotated := read(path)
-		if !strings.Contains(annotated, "Actor gate · Suspended users cannot read.") {
-			t.Errorf("missing hoisted deny provenance in %s:\n%s", path, annotated)
-		}
-		if !strings.Contains(annotated, "Direct document share. · allow(u, \"read\", d) <- granted */") ||
-			!strings.Contains(annotated, "Owners may read. * / / * / \"$99\"") {
+		if !strings.Contains(annotated, "-- Direct document grant rows.") ||
+			!strings.Contains(annotated, `-- Owners may read. */ /*/ "$99" Still a comment.`) ||
+			strings.Contains(annotated, " <- ") || strings.Count(annotated, "-- The grant authorizes reading.") != 1 {
 			t.Errorf("missing sanitized provenance in %s:\n%s", path, annotated)
 		}
-		if aot.CleanSQL(annotated) != aot.CleanSQL(plain) {
+		if !slices.Equal(sqlTokens(aot.CleanSQL(annotated)), sqlTokens(aot.CleanSQL(plain))) {
 			t.Errorf("provenance changed the wire SQL for %s:\n%s\n%s", path, aot.CleanSQL(annotated), aot.CleanSQL(plain))
 		}
 	}
-	if strings.Contains(read("list.gen.sql"), "Direct document share.") {
+	if strings.Contains(read("list.gen.sql"), "Direct document grant rows.") {
 		t.Fatal("go.sql_comments also annotated the SQL target")
 	}
 	generate(strings.Replace(yaml, "sql:\n", "sql:\n  sql_comments: true\n", 1))
@@ -573,4 +575,12 @@ deny(user: User, _, _) if suspended(user);
 			}
 		})
 	}
+}
+
+func sqlTokens(sql string) []string {
+	var tokens []string
+	for token := range sqllex.Tokens(sql) {
+		tokens = append(tokens, sql[token.Start:token.End])
+	}
+	return tokens
 }

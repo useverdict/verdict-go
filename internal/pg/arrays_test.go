@@ -50,7 +50,8 @@ allow(actor: User, "read", doc: Document) if grant(actor, doc);
 }
 
 func TestContextArraysKeepEmptyShape(t *testing.T) {
-	program, err := language.Parse(`@database("postgres")
+	program, err := language.ParseWithRuleDocs(`@database("postgres")
+ // Memberships provided by the caller.
  @context
  declare membership(user: User, level: int);`)
 	if err != nil {
@@ -72,6 +73,9 @@ func TestContextArraysKeepEmptyShape(t *testing.T) {
 	full, err := compiler.Prepare(request)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(empty.SQL, "-- @context declare membership(user: User, level: int)\n-- Memberships provided by the caller.\nSELECT") {
+		t.Fatalf("missing context provenance:\n%s", empty.SQL)
 	}
 	if empty.SQL != full.SQL {
 		t.Fatalf("context SQL changed with supplied rows:\n%s\n%s", empty.SQL, full.SQL)

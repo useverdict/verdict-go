@@ -110,12 +110,15 @@ func ParseAtom(text string) (values.Atom, error) {
 }
 
 func (p *parser) declaration(program *Program) {
+	doc := p.tokens[p.index].doc
 	var source Source
+	var annotation string
 	mapped := p.take("@table")
 	context := !mapped && p.take("@context")
 	if mapped {
 		p.require("(")
 		source.Table = p.quoted()
+		annotation = "@table(" + strconv.Quote(source.Table) + ")"
 		if schema, table, qualified := strings.Cut(source.Table, "."); qualified {
 			if schema == "" || table == "" || strings.ContainsRune(table, '.') {
 				p.fail("invalid qualified table name")
@@ -143,9 +146,25 @@ func (p *parser) declaration(program *Program) {
 	name := p.predicateName()
 	p.require("(")
 	var terms []SignatureTerm
+	var signature []string
 	if p.peek() != ")" {
 		for {
+			start := p.index
 			terms = append(terms, p.declarationTerm())
+			if p.captureDocs {
+				tokens := p.tokens[start:p.index]
+				var term strings.Builder
+				for i, tok := range tokens {
+					term.WriteString(tok.text)
+					if i == 1 && tok.text == ":" {
+						initial, _ := utf8.DecodeRuneInString(tokens[0].text)
+						if !unicode.IsUpper(initial) {
+							term.WriteByte(' ')
+						}
+					}
+				}
+				signature = append(signature, term.String())
+			}
 			if !p.take(",") {
 				break
 			}
@@ -153,9 +172,17 @@ func (p *parser) declaration(program *Program) {
 	}
 	p.require(")")
 	p.require(";")
-	program.Declarations = append(program.Declarations, Context{name, terms})
+	declaration := Context{Predicate: name, Terms: terms}
+	program.Declarations = append(program.Declarations, declaration)
+	if context {
+		annotation = "@context"
+	}
+	if p.captureDocs && annotation != "" {
+		declaration.Provenance = &DeclarationProvenance{Doc: doc, Signature: name + "(" + strings.Join(signature, ", ") + ")", Source: annotation}
+	}
 	if mapped {
 		source.Predicate = name
+		source.Provenance = declaration.Provenance
 		if len(source.Columns) != len(terms) {
 			p.fail("mapping of %q has %d columns for %d terms", name, len(source.Columns), len(terms))
 			return
@@ -167,7 +194,7 @@ func (p *parser) declaration(program *Program) {
 		program.Sources = append(program.Sources, source)
 	}
 	if context {
-		program.Context = append(program.Context, Context{name, terms})
+		program.Context = append(program.Context, declaration)
 	}
 }
 

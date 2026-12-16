@@ -38,6 +38,18 @@ func TestFormatSQLPreservesQuotedContentAndCommentBoundaries(t *testing.T) {
 	}
 }
 
+func TestExpandMarkersIndentsLeadingProvenance(t *testing.T) {
+	target := sqlTarget{fragments: map[string]string{
+		"readable": "-- Via: readable -> grant\nm.id IN (\n  SELECT grant.id\n  FROM grant\n)",
+	}}
+	const template = "SELECT m.id FROM documents AS m\nWHERE /* verdict: readable */\nORDER BY m.id;"
+	want := "SELECT m.id FROM documents AS m\nWHERE (\n  -- Via: readable -> grant\n  m.id IN (\n    SELECT grant.id\n    FROM grant\n  )\n)\nORDER BY m.id;"
+	got, err := target.expandMarkers("list.sql.tmpl", template)
+	if err != nil || got != want {
+		t.Fatalf("expanded SQL = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestTemplateFilesChooseStableNamesForSharedAndCollidingTemplates(t *testing.T) {
 	m := &model{
 		Templates: make([]aot.Template, 4),
