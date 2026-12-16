@@ -18,13 +18,16 @@ type sqlFile struct {
 	exists       bool
 }
 
-func templateFiles(m *model) []sqlFile {
-	files := make([]sqlFile, len(m.Templates))
-	record := func(c call, stem, caller string, exists bool) {
-		other := files[c.Index]
-		if other.stem == "" || stem < other.stem || stem == other.stem && caller < other.caller {
-			files[c.Index] = sqlFile{stem, caller, exists}
-		}
+type templateEntry struct {
+	index    int
+	file     sqlFile
+	resource bool
+}
+
+func templateEntries(m *model) []templateEntry {
+	var entries []templateEntry
+	record := func(c call, stem, caller string, exists, resource bool) {
+		entries = append(entries, templateEntry{c.Index, sqlFile{stem, caller, exists}, resource})
 	}
 	for _, resource := range m.Resources {
 		for _, variant := range resource.Variants {
@@ -37,15 +40,16 @@ func templateFiles(m *model) []sqlFile {
 			}
 			base = base[:min(len(base), 220)]
 			caller := resource.Name + "\x00" + variant.Action + "\x00" + variant.Actor + "\x00"
-			for op, c := range variant.Calls {
+			for _, op := range sortedKeys(variant.Calls) {
+				c := variant.Calls[op]
 				name := strings.TrimPrefix(op, "sql.")
 				if op == "sql.enumerate" {
 					name = "enumerate_sql"
 				}
-				record(c, base+"_"+name, caller+op, op == "sql.exists")
+				record(c, base+"_"+name, caller+op, op == "sql.exists", true)
 			}
 			if _, exists := variant.Calls["sql.exists"]; exists {
-				record(variant.CorrelatedExists, base+"_exists_correlated", caller+"sql.exists.correlated", true)
+				record(variant.CorrelatedExists, base+"_exists_correlated", caller+"sql.exists.correlated", true, true)
 			}
 		}
 	}
@@ -58,10 +62,26 @@ func templateFiles(m *model) []sqlFile {
 			for _, tag := range variant.Tags {
 				base += "_" + sqlSlug(entity(tag))
 			}
-			record(variant.Call, base[:min(len(base), 220)], query.Name+"\x00"+strings.Join(variant.Tags, "\x00"), false)
+			record(variant.Call, base[:min(len(base), 220)], query.Name+"\x00"+strings.Join(variant.Tags, "\x00"), false, false)
 		}
 	}
 
+	return entries
+}
+
+func templateFiles(m *model) []sqlFile {
+	files := make([]sqlFile, len(m.Templates))
+	for _, entry := range templateEntries(m) {
+		file, other := entry.file, files[entry.index]
+		if other.stem == "" || file.stem < other.stem || file.stem == other.stem && file.caller < other.caller {
+			files[entry.index] = file
+		}
+	}
+	uniqueSQLStems(files)
+	return files
+}
+
+func uniqueSQLStems(files []sqlFile) {
 	groups := make(map[string][]int)
 	used := make(map[string]bool)
 	for i, file := range files {
@@ -84,7 +104,6 @@ func templateFiles(m *model) []sqlFile {
 			}
 		}
 	}
-	return files
 }
 
 var (

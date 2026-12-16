@@ -3,11 +3,13 @@ package verdict
 import (
 	"fmt"
 	"slices"
+	"strings"
 
 	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
+	"useverdict.dev/go/verdict/internal/values"
 )
 
 // SQLColumn is a validated reference to a caller-owned outer query column.
@@ -41,11 +43,13 @@ type SQLOptions struct {
 	Column          string
 	ContextFacts    []Fact
 	RuntimeBindings map[string]GroundTerm
+	// RuntimeParameters supplies symbolic bindings by their declared policy names.
+	RuntimeParameters map[string]string
+	// DirectOuterColumn keeps a qualified reference in the EXISTS scope when Correlated is set.
+	DirectOuterColumn bool
 	// Correlated forces Exists to use a correlated subquery. Use it when
 	// PostgreSQL chooses a slower plan for the default membership predicate.
 	Correlated bool
-	// DirectOuterColumn keeps a qualified reference in the EXISTS scope when Correlated is set.
-	DirectOuterColumn bool
 	// Traversal selects a direction for recursive resource checks. Use
 	// TraversalFromActor when scanning many rows for an actor with few grants.
 	// For these checks, TraversalFromActor takes precedence over Correlated.
@@ -115,9 +119,10 @@ const (
 
 // SQLStatement contains a query and the positional values it binds.
 type SQLStatement struct {
-	SQL              string   `json:"sql"`
-	Parameters       []any    `json:"parameters"`
-	ParameterOrigins []string `json:"parameterOrigins,omitempty"`
+	SQL                   string   `json:"sql"`
+	Parameters            []any    `json:"parameters"`
+	ParameterOrigins      []string `json:"parameterOrigins,omitempty"`
+	ParameterPlaceholders []string `json:"parameterPlaceholders,omitempty"`
 }
 
 // Compile prepares the statement a client would use to evaluate the query.
@@ -138,6 +143,10 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 		return SQLStatement{}, engine.Invalid("invalid-argument", "unknown compilation mode %q", mode)
 	}
 	request := evaluationRequest(q, o, result)
+	mapping, err := c.program.parameterize(&request, o.sqlRuntime)
+	if err != nil {
+		return SQLStatement{}, err
+	}
 	if result == pg.Bindings {
 		limit, err := requestLimit(o)
 		if err != nil {
@@ -149,7 +158,21 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 	if err != nil {
 		return SQLStatement{}, err
 	}
-	return SQLStatement{statement.SQL, append([]any{}, statement.Parameters...), slices.Clone(statement.Origins)}, nil
+	compiled := SQLStatement{
+		SQL: statement.SQL, Parameters: append([]any{}, statement.Parameters...),
+		ParameterOrigins: slices.Clone(statement.Origins),
+	}
+	if len(mapping) != 0 {
+		compiled.SQL, compiled.ParameterPlaceholders, _, err = applySQLParameters(
+			compiled.SQL, compiled.Parameters, compiled.ParameterOrigins, 1, mapping)
+		if err != nil {
+			return SQLStatement{}, err
+		}
+		if err := c.program.compiler.VerifyFragment(compiled.SQL, 1, 0); err != nil {
+			return SQLStatement{}, err
+		}
+	}
+	return compiled, nil
 }
 
 // SQL returns the authorization fragment composer.
@@ -163,7 +186,7 @@ func (c *AuthorizationClient) SQL() SQLComposer { return SQLComposer{c.preparedP
 
 // Enumerate returns a distinct one-column SELECT for one typed placeholder.
 func (c SQLComposer) Enumerate(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
-	return c.compile([]EnumArg{actor, action, resource}, SQLColumn{}, opts)
+	return c.compile([]EnumArg{actor, action, resource}, SQLColumn{}, nil, opts)
 }
 
 // Exists returns an authorization predicate for an actor or resource column.
@@ -182,10 +205,19 @@ func (c SQLComposer) Exists(actor, action, resource EnumArg, opts SQLOptions) (S
 	if column.reference == "" {
 		return SQLFragment{}, engine.Invalid("invalid-column", "exists requires one actor or resource column")
 	}
-	return c.compile(args, column, opts)
+	return c.compile(args, column, nil, opts)
 }
 
-func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOptions) (SQLFragment, error) {
+// Filter returns a one-column SELECT for the candidate IDs that pass authorization.
+// The candidate parameter holds an array of IDs with the given logical type.
+func (c SQLComposer) Filter(actor, action EnumArg, candidates SQLParameter, opts SQLOptions) (SQLFragment, error) {
+	if candidates.Qualifier() == "" {
+		return SQLFragment{}, engine.Invalid("invalid-parameter", "uninitialized candidate parameter")
+	}
+	return c.compile([]EnumArg{actor, action, Typed(candidates.Qualifier())}, SQLColumn{}, &candidates, opts)
+}
+
+func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQLParameter, opts SQLOptions) (SQLFragment, error) {
 	switch opts.Traversal {
 	case TraversalAuto, TraversalFromResource, TraversalFromActor:
 	default:
@@ -208,6 +240,10 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	request := evaluationRequest(authorizationQuery(terms[0], terms[1], terms[2]), options{
 		context: opts.ContextFacts, runtime: opts.RuntimeBindings,
 	}, pg.Bindings)
+	mapping, err := c.program.parameterize(&request, opts.RuntimeParameters)
+	if err != nil {
+		return SQLFragment{}, err
+	}
 	if err := c.program.validateRequest(request); err != nil {
 		return SQLFragment{}, err
 	}
@@ -247,9 +283,16 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	if exists {
 		request.Correlated = opts.Correlated
 		request.Traversal = string(opts.Traversal)
-		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: opts.DirectOuterColumn && opts.Correlated, TypedColumn: typed}
+		direct := opts.DirectOuterColumn || len(mapping) != 0 && opts.Correlated && strings.Contains(reference.reference, ".")
+		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: direct && opts.Correlated, TypedColumn: typed}
 	} else {
 		request.Projection = &typed
+		if candidates != nil {
+			request.Query.Terms[position] = TypedVar(qualifier, "candidate")
+			request.Candidates = []GroundTerm{values.Sample(typed.Tag)}
+			request.NativeArrayBinds = true
+			mapping["candidate-array:value"] = candidates.Placeholder()
+		}
 	}
 	statement, err := c.program.compiler.Prepare(request)
 	if err != nil {
@@ -268,6 +311,13 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, opts SQLOption
 	} else {
 		result.SQL = pg.Projection(statement, physical, column)
 	}
+	if len(mapping) != 0 {
+		result.SQL, result.ParameterPlaceholders, result.NextParameter, err = applySQLParameters(
+			result.SQL, result.Parameters, result.ParameterOrigins, start, mapping)
+		if err != nil {
+			return SQLFragment{}, err
+		}
+	}
 	return c.verify(result)
 }
 
@@ -280,7 +330,11 @@ func (c SQLComposer) empty(fragment SQLFragment, column string, exists bool) (SQ
 }
 
 func (c SQLComposer) verify(fragment SQLFragment) (SQLFragment, error) {
-	if err := c.program.compiler.VerifyFragment(fragment.SQL, fragment.StartParameter, len(fragment.Parameters)); err != nil {
+	count := len(fragment.Parameters)
+	if fragment.ParameterPlaceholders != nil {
+		count = fragment.NextParameter - fragment.StartParameter
+	}
+	if err := c.program.compiler.VerifyFragment(fragment.SQL, fragment.StartParameter, count); err != nil {
 		return SQLFragment{}, err
 	}
 	return fragment, nil
@@ -297,6 +351,11 @@ func fragmentQuery(args []EnumArg) ([]Term, string, int, error) {
 			}
 			qualifier, position = string(term), i
 			terms[i] = TypedVar(qualifier, "value")
+		case SQLParameter:
+			if i == 1 && term.Qualifier() != "string" {
+				return nil, "", 0, engine.Invalid("invalid-argument", "action parameter must be a string")
+			}
+			terms[i] = term
 		case GroundTerm:
 			if i == 1 && term.Kind() != "string" {
 				return nil, "", 0, engine.Invalid("invalid-argument", "action must be a string")

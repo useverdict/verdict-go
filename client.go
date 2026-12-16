@@ -412,6 +412,8 @@ func (c *preparedProgram) validateRequest(request pg.Request) error {
 	}
 	for _, term := range request.Query.Terms {
 		switch t := term.(type) {
+		case values.Parameter:
+			return engine.Invalid("invalid-parameter", "SQL parameters require the SQL compiler")
 		case values.GroundTerm:
 			if err := t.Validate(); err != nil {
 				return engine.Invalid("invalid-term", "%v", err)

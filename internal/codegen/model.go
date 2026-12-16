@@ -185,8 +185,10 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 	if err := unique(names, "client method"); err != nil {
 		return nil, err
 	}
-	if err := b.validateNames(); err != nil {
-		return nil, err
+	if cfg.sqlOuter == "" {
+		if err := b.validateNames(); err != nil {
+			return nil, err
+		}
 	}
 	return b.model, nil
 }
@@ -338,10 +340,15 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	case "filter":
 		req.Query.Terms[2] = values.Variable{Name: "candidate", Type: entity(tag)}
 		req.Candidates = []values.GroundTerm{b.sample(tag)}
+		req.NativeArrayBinds = b.Config.sqlOuter != ""
 	case "sql.exists":
 		req.Fragment = true
 		req.Distinct = false
-		req.Outer = &pg.OuterColumn{Reference: outerColumn, TypedColumn: column}
+		outer := outerColumn
+		if b.Config.sqlOuter != "" {
+			outer = b.Config.sqlOuter
+		}
+		req.Outer = &pg.OuterColumn{Reference: outer, Direct: b.Config.sqlOuter != "" && correlated, TypedColumn: column}
 		req.Correlated = correlated
 	case "sql.enumerate":
 		req.Fragment = true
@@ -531,7 +538,11 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 }
 
 func (b *builder) variantLimitError(name string) error {
-	return fmt.Errorf("%s exceeds go.max_variants (%d), increase the limit or use sql_variants: shared", name, b.Config.storageVariantLimit())
+	target := "go"
+	if b.Config.sqlOuter != "" {
+		target = "sql"
+	}
+	return fmt.Errorf("%s exceeds %s.max_variants (%d), increase the limit or use sql_variants: shared", name, target, b.Config.storageVariantLimit())
 }
 
 func parameterNames(params []parameter) []string {

@@ -19,6 +19,8 @@ type SQLFragment struct {
 	PhysicalType     string   `json:"physicalType"`
 	Dialect          string   `json:"dialect"`
 	Column           string   `json:"column,omitempty"`
+	// ParameterPlaceholders gives the SQL token for each symbolic or bound slot.
+	ParameterPlaceholders []string `json:"parameterPlaceholders,omitempty"`
 }
 
 // Fragment composes a template starting at the caller’s first available bind index. A zero index defaults to one.

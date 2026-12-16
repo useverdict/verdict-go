@@ -284,3 +284,78 @@ go:
 		t.Fatal(err)
 	}
 }
+
+func TestStandaloneSQLTarget(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("policy.vd", `@database("postgres")
+declare $org: Organization;
+@table("grants", actor: "uuid", document: "uuid", org: "uuid") declare grant(User, Document, Organization);
+allow(u, "read", d) if grant(u, d, $org);
+`)
+	write("list.sql.tmpl", `-- name: ListDocuments :many
+SELECT m.id FROM documents AS m WHERE /* verdict: document_read_exists_correlated */;
+`)
+	const yaml = `version: 1
+policy: policy.vd
+sql:
+  out: fragments
+  placeholder_style: sqlc
+  outer_column: m.id
+  parameters:
+    runtime:org: sqlc.narg(org_id)
+  authorize:
+    Document:
+      actions: [read]
+      operations: [sql.exists, filter, can, sql.enumerate]
+  templates:
+    - src: list.sql.tmpl
+`
+	configPath := filepath.Join(dir, "verdict.gen.yaml")
+	write("verdict.gen.yaml", yaml)
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	list, err := os.ReadFile(filepath.Join(dir, "list.gen.sql"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, expected := range []string{"-- name: ListDocuments :many", "WHERE (", "sqlc.arg(actor_id)::uuid", "sqlc.narg(org_id)::uuid", `"m"."id"`} {
+		if !bytes.Contains(list, []byte(expected)) {
+			t.Errorf("missing %q in %s", expected, list)
+		}
+	}
+	if bytes.Contains(list, []byte("AS verdict_outer")) {
+		t.Fatalf("correlated SQL uses an outer wrapper: %s", list)
+	}
+	filter, err := os.ReadFile(filepath.Join(dir, "fragments", "document_read_filter.gen.sql"))
+	if err != nil || !bytes.Contains(filter, []byte("sqlc.arg(ids)::uuid[]")) {
+		t.Fatalf("candidate bind: %s, %v", filter, err)
+	}
+	if goFiles, _ := filepath.Glob(filepath.Join(dir, "*.go")); len(goFiles) != 0 {
+		t.Fatalf("standalone SQL generated Go files: %v", goFiles)
+	}
+	if err := Generate(configPath, true); err != nil {
+		t.Fatal(err)
+	}
+	write("list.sql.tmpl", "SELECT 1\nWHERE /* verdict: unknown */;\n")
+	if err := Generate(configPath, false); err == nil || !strings.Contains(err.Error(), "list.sql.tmpl:2:") {
+		t.Fatalf("expected a marker error with file and line, got %v", err)
+	}
+	write("list.sql.tmpl", "SELECT 1 WHERE /* verdict: document_read_exists */;\n")
+	write("verdict.gen.yaml", strings.Replace(yaml, "sql.exists, filter, can, sql.enumerate", "sql.exists", 1))
+	if err := Generate(configPath, true); err == nil {
+		t.Fatal("check accepted stale SQL")
+	}
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "fragments", "document_read_filter.gen.sql")); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale filter remains: %v", err)
+	}
+}

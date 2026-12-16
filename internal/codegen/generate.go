@@ -24,6 +24,10 @@ const (
 
 // Generate renders the configured SDK or checks it for drift.
 func Generate(configPath string, check bool) error {
+	configPath, err := filepath.Abs(configPath)
+	if err != nil {
+		return err
+	}
 	content, err := os.ReadFile(configPath)
 	if err != nil {
 		return err
@@ -38,13 +42,32 @@ func Generate(configPath string, check bool) error {
 	if err != nil {
 		return err
 	}
-	m, err := buildModel(cfg.Go, string(source))
-	if err != nil {
-		return fmt.Errorf("%s: %w", path, err)
-	}
-	out := resolve(dir, cfg.Go.Out)
 	digest := sha256.Sum256(source)
 	files := map[string][]byte{}
+	if cfg.Go != nil {
+		if err := generateGo(dir, *cfg.Go, source, digest, files); err != nil {
+			return fmt.Errorf("%s: %w", path, err)
+		}
+	}
+	if cfg.SQL != nil {
+		if err := generateSQL(configPath, *cfg.SQL, source, digest, files); err != nil {
+			return fmt.Errorf("%s: %w", configPath, err)
+		}
+	}
+	if cfg.Go != nil {
+		if err := collectStaleSQL(filepath.Join(resolve(dir, cfg.Go.Out), "sql"), files); err != nil {
+			return err
+		}
+	}
+	return updateFiles(files, check)
+}
+
+func generateGo(dir string, cfg goConfig, source []byte, digest [32]byte, files map[string][]byte) error {
+	m, err := buildModel(cfg, string(source))
+	if err != nil {
+		return err
+	}
+	out := resolve(dir, cfg.Out)
 	render := func(path, marker, text string) error {
 		generated, err := format.Source([]byte(fmt.Sprintf("%s%s// Policy SHA-256: %x\n\n%s", header, marker, digest, text)))
 		if err != nil {
@@ -58,18 +81,15 @@ func Generate(configPath string, check bool) error {
 	for i, file := range sqlFiles {
 		files[filepath.Join(sqlDir, file.stem+sqlSuffix)] = renderSQL(m.Templates[i], file, digest)
 	}
-	if err := collectStaleSQL(sqlDir, files); err != nil {
-		return err
-	}
 	if err := render(filepath.Join(out, fileName), "", emitClient(m, sqlFiles)); err != nil {
 		return err
 	}
-	if cfg.Go.EmitTestFake {
+	if cfg.EmitTestFake {
 		pkg, err := importPath(dir, out)
 		if err != nil {
 			return err
 		}
-		if err := render(filepath.Join(out, cfg.Go.TestPackage, fileName), fakeMarker, emitFake(m, pkg)); err != nil {
+		if err := render(filepath.Join(out, cfg.TestPackage, fileName), fakeMarker, emitFake(m, pkg)); err != nil {
 			return err
 		}
 	}
@@ -93,7 +113,7 @@ func Generate(configPath string, check bool) error {
 			files[path] = nil
 		}
 	}
-	return updateFiles(files, check)
+	return nil
 }
 
 func collectStaleSQL(dir string, files map[string][]byte) error {
@@ -113,7 +133,7 @@ func collectStaleSQL(dir string, files map[string][]byte) error {
 		if err != nil {
 			return err
 		}
-		if bytes.HasPrefix(content, []byte(sqlHeader)) {
+		if bytes.HasPrefix(content, []byte(sqlHeader)) && sqlOwner(content) == "" {
 			files[path] = nil
 		}
 	}
@@ -211,6 +231,9 @@ func updateFiles(files map[string][]byte, check bool) (err error) {
 			continue
 		}
 		sql := strings.HasSuffix(path, sqlSuffix)
+		if sql && before != nil && after != nil && sqlOwner(before) != sqlOwner(after) {
+			return fmt.Errorf("%s: generated SQL is owned by a different target", path)
+		}
 		if check {
 			kind := "Go source"
 			if sql {
