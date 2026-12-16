@@ -151,18 +151,23 @@ func formatSQL(sql string) string {
 	var out strings.Builder
 	end, depth := 0, 0
 	var prev string
+	var afterLineComment bool
 	subquery := make(map[int]bool)
 	for token := range sqllex.Tokens(sql) {
 		text := sql[token.Start:token.End]
 		gap := sql[end:token.Start]
-		line := strings.ContainsAny(gap, "\r\n")
-		if token.Kind == sqllex.Comment && strings.HasPrefix(text, "/*") {
+		line := afterLineComment || strings.ContainsAny(gap, "\r\n")
+		afterLineComment = token.Kind == sqllex.Comment && strings.HasPrefix(text, "--")
+		if token.Kind == sqllex.Comment {
 			line = true
+			if prev == "(" {
+				subquery[depth] = true
+			}
 		}
 		if token.Kind == sqllex.Word {
 			switch text {
 			case "SELECT", "WITH":
-				line = token.Start != 0 && (gap != "" || prev == "(")
+				line = line || token.Start != 0 && (gap != "" || prev == "(")
 				if prev == "(" {
 					subquery[depth] = true
 				}

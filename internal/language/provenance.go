@@ -7,6 +7,11 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
+// DeclarationProvenance describes a mapped or context producer.
+type DeclarationProvenance struct {
+	Doc, Signature, Source string
+}
+
 // RuleProvenance records the source description for one conjunctive rule arm.
 type RuleProvenance struct {
 	Doc  string
@@ -17,7 +22,7 @@ type RuleProvenance struct {
 func ruleProvenance(doc, head string, body []Goal) *RuleProvenance {
 	goals := make([]string, len(body))
 	for i, goal := range body {
-		name := goal.Atom.Name
+		name := describeCall(goal.Atom.Name, goal.Atom.Terms)
 		if goal.Comparison != "" {
 			name = DescribeTerm(goal.Left) + " " + goal.Comparison + " " + DescribeTerm(goal.Right)
 		}
@@ -26,16 +31,34 @@ func ruleProvenance(doc, head string, body []Goal) *RuleProvenance {
 		}
 		goals[i] = name
 	}
-	return &RuleProvenance{Doc: doc, head: head, body: strings.Join(goals, ", ")}
+	return &RuleProvenance{Doc: doc, head: head, body: strings.Join(goals, " and ")}
 }
 
 // Summary describes the source rule with the arguments of the emitted arm.
 func (p *RuleProvenance) Summary(head []values.Term) string {
+	return describeCall(p.head, head) + " if " + p.body
+}
+
+// Call includes the arguments that distinguish a specialized predicate.
+func (p *RuleProvenance) Call(head []values.Term) string {
+	var args []string
+	for _, term := range head {
+		if _, variable := term.(values.Variable); !variable {
+			args = append(args, DescribeTerm(term))
+		}
+	}
+	if len(args) == 0 {
+		return p.head
+	}
+	return p.head + "(" + strings.Join(args, ", ") + ")"
+}
+
+func describeCall(name string, head []values.Term) string {
 	args := make([]string, len(head))
 	for i, term := range head {
 		args[i] = DescribeTerm(term)
 	}
-	return p.head + "(" + strings.Join(args, ", ") + ") <- " + p.body
+	return name + "(" + strings.Join(args, ", ") + ")"
 }
 
 // DescribeTerm renders an argument for a human-readable rule summary.
@@ -44,6 +67,9 @@ func DescribeTerm(term values.Term) string {
 	case values.Variable:
 		if strings.HasPrefix(term.Name, "#") {
 			return "_"
+		}
+		if term.Type != "" {
+			return term.Name + ": " + term.Type
 		}
 		return term.Name
 	case values.GroundTerm:

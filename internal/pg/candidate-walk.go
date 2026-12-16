@@ -93,7 +93,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		seed = "SELECT w.node, hop.node FROM " + input + hop
 		for _, clause := range def.Clauses {
 			if !clause.Recursive {
-				seed = annotateSQL(seed, "Recursive seed · ", appendDescription(nil, clauseDescription(clause)))
+				seed = annotateSteps(seed, "Recursive seed: ", clauseSteps(clause))
 			}
 		}
 		terms[1-m] = node
@@ -107,8 +107,8 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 			"SELECT 1 FROM (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") WHERE " +
 			r.equal(physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
 	}
-	recursive := annotateSQL("SELECT w.candidate, hop.node FROM "+walk+" AS w"+hop,
-		"Recursive step · ", appendDescription(nil, clauseDescription(step.Rule)))
+	recursive := annotateSteps("SELECT w.candidate, hop.node FROM "+walk+" AS w"+hop,
+		"Recursive step: ", clauseSteps(step.Rule))
 	return "WITH RECURSIVE " + walk + "(candidate, node) AS (\n" + seed +
 		"\nUNION\n" + recursive + "\n) " + result
 }

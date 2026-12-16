@@ -91,6 +91,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 
 	var inputs, tests []string
 	var mapped []mappedCall
+	notes := ruleSteps(rule.Provenance, rule.Head.Terms, nil)
 	nonnull := make(map[string]bool)
 	skipDistinct := r.membership() || request.distinctBindings()
 	usesMapping := false
@@ -110,6 +111,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 			usesMapping = true
 		case len(target.Rules) == 0 && len(target.Sources) == 1 && len(target.Context) == 0:
 			source := target.Sources[0]
+			notes = append(notes, declarationSteps(source.Provenance)...)
 			if skipDistinct && !goal.Negated {
 				call := mappedCall{source: source, terms: goal.Atom.Terms}
 				if redundantMappedCall(mapped, call) {
@@ -121,6 +123,9 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 			usesMapping = usesMapping || !goal.Negated
 		case len(target.Rules)+len(target.Sources) == 0 && len(target.Context) != 0:
 			input = draft.scanContextJoin(target, alias, skipDistinct || goal.Negated)
+			for _, context := range target.Context {
+				notes = append(notes, declarationSteps(context.Provenance)...)
+			}
 		}
 		if input.sql == "" {
 			return "", false
@@ -147,7 +152,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 	from := " FROM " + strings.Join(inputs, "") + where(withoutNonNullGuards(tests, nonnull))
 	if r.membership() {
 		r.output = draft.output
-		return "SELECT EXISTS (SELECT 1" + from + ") AS result", true
+		return annotateSteps("SELECT EXISTS (SELECT 1"+from+") AS result", "", notes), true
 	}
 	selections := make([]string, 0, len(outputs))
 	for i, name := range outputs {
@@ -161,7 +166,7 @@ func (r *renderer) mappedJoins(definitions []*engine.Definition, root engine.Rel
 		selections = append(selections, "1 AS unit")
 	}
 	r.output = draft.output
-	return r.bindingsSQL(selections, from), true
+	return annotateSteps(r.bindingsSQL(selections, from), "", notes), true
 }
 
 // matchJoinArguments adds native filters and binds values from a positive call.
@@ -248,7 +253,7 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 		}
 		branch := "SELECT " + strings.Join(projection, ", ") + " FROM " + input.sql + where(withoutNonNullGuards(conditions, nonnull))
 		if len(definition.Rules) > 1 {
-			branch = annotateSQL(branch, "", appendDescription(nil, ruleDescription(rule.Provenance, rule.Head.Terms, nil)))
+			branch = annotateSteps(branch, "", ruleSteps(rule.Provenance, rule.Head.Terms, nil))
 		}
 		branches = append(branches, branch)
 	}

@@ -26,9 +26,7 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 		if position == len(clause.Joins) {
 			arm := r.ruleArm(relation, clause, false, chosen)
 			for _, input := range selected {
-				for _, description := range input.provenance {
-					arm.provenance = appendDescription(arm.provenance, description)
-				}
+				arm.provenance = appendInputSteps(arm.provenance, input.provenance)
 			}
 			branches = append(branches, arm)
 			return
@@ -49,7 +47,7 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 // from binding to an identically named column inside a probe.
 func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias string) string {
 	outer := r.request.Outer
-	probes := make([]string, 0, len(arms))
+	probes := make([]sqlArm, 0, len(arms))
 	for _, arm := range arms {
 		source := r.derivedInput(root, alias, arm.sql)
 		var columns []termSQL
@@ -69,10 +67,11 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 		if arm.scope == nil && filter == "" && (r.hasContext || r.correlatedRootUnit(root)) {
 			probe = arm.sql
 		}
-		probe = annotateSQL(probe, "", arm.provenance)
-		probes = append(probes, "EXISTS ("+probe+")")
+		probes = append(probes, sqlArm{sql: probe, provenance: arm.provenance})
 	}
-	predicate := strings.Join(probes, " OR ")
+	predicate := renderArms(probes, " OR ", func(arm sqlArm) string {
+		return "EXISTS (" + arm.render("") + ")"
+	})
 	if outer == nil {
 		if len(probes) > 1 || len(r.gates) == 0 {
 			predicate = "(" + predicate + ")"
@@ -155,11 +154,10 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 		}
 		conditions, _ := r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nil, nil)
 		tests = append(tests, conditions...)
-		var notes []string
-		for _, clause := range def.Clauses {
-			notes = appendDescription(notes, clauseDescription(clause))
+		probe := "SELECT 1 FROM " + source + where(tests)
+		if representative.Provenance != nil {
+			probe = annotateSQL(probe, "Actor gate: "+join.Relation.Name)
 		}
-		probe := annotateSQL("SELECT 1 FROM "+source+where(tests), "Actor gate · ", notes)
 		r.gates = append(r.gates, "EXISTS ("+probe+")")
 		return &rest
 	}

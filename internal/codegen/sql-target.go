@@ -319,9 +319,11 @@ func (t sqlTarget) expandMarkers(src, template string) (string, error) {
 			return "", fmt.Errorf("%s:%d: unknown Verdict SQL fragment %q", src, line, fields[1])
 		}
 		out.WriteString(template[last:token.Start])
-		out.WriteByte('(')
-		out.WriteString(fragment)
-		out.WriteByte(')')
+		wrapped := "(" + fragment + ")"
+		if strings.HasPrefix(fragment, "--") || strings.HasPrefix(fragment, "/*") {
+			wrapped = strings.TrimSuffix(formatSQL(wrapped), "\n")
+		}
+		out.WriteString(wrapped)
 		last = token.End
 	}
 	out.WriteString(template[last:])

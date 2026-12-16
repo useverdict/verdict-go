@@ -58,20 +58,21 @@ func Fragment(template Template, args []any, start int, physical, columnMarker, 
 
 var columnIdentifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{M}\p{N}_$]*$`)
 
-// CleanSQL removes the metadata header, block comments, and outer whitespace from embedded SQL.
+// CleanSQL removes SQL comments and outer whitespace from embedded SQL.
 func CleanSQL(sql string) string {
-	for strings.HasPrefix(sql, "--") {
-		_, sql, _ = strings.Cut(sql, "\n")
-	}
-	if !strings.Contains(sql, "/*") {
+	if !strings.Contains(sql, "--") && !strings.Contains(sql, "/*") {
 		return strings.TrimSpace(sql)
 	}
 	var out strings.Builder
 	end := 0
-	for token := range sqllex.Tokens(sql) {
-		if token.Kind != sqllex.Comment || !strings.HasPrefix(sql[token.Start:token.End], "/*") {
-			continue
+	var run sqllex.Token
+	var lineComment bool
+	flush := func() {
+		if run.End == 0 {
+			return
 		}
+		token := run
+		run = sqllex.Token{}
 		before := sql[end:token.Start]
 		after := sql[token.End:]
 		lineStart := strings.LastIndexAny(before, "\r\n") + 1
@@ -89,10 +90,14 @@ func CleanSQL(sql string) string {
 				} else if end < len(sql) {
 					end++
 				}
-				continue
+				return
 			}
 		}
-		out.WriteString(before)
+		if lineComment {
+			out.WriteString(strings.TrimRight(before, " \t\f\v"))
+		} else {
+			out.WriteString(before)
+		}
 		if token.Start > 0 && len(after) > 0 &&
 			!strings.ContainsRune(" \t\r\n\f\v", rune(sql[token.Start-1])) &&
 			!strings.ContainsRune(" \t\r\n\f\v", rune(after[0])) {
@@ -100,6 +105,21 @@ func CleanSQL(sql string) string {
 		}
 		end = token.End
 	}
+	for token := range sqllex.Tokens(sql) {
+		if token.Kind != sqllex.Comment {
+			flush()
+			continue
+		}
+		if run.End != 0 && strings.Trim(sql[run.End:token.Start], " \t\f\v") != "" {
+			flush()
+		}
+		if run.End == 0 {
+			run.Start = token.Start
+		}
+		run.End = token.End
+		lineComment = strings.HasPrefix(sql[token.Start:token.End], "--")
+	}
+	flush()
 	out.WriteString(sql[end:])
 	return strings.TrimSpace(out.String())
 }
