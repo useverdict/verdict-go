@@ -1071,7 +1071,7 @@ func (r *renderer) outerTerm() termSQL {
 		value = "CASE " + column + " WHEN TRUE THEN 'true'::text WHEN FALSE THEN 'false'::text END"
 	}
 	tag := literal(r.request.Outer.Tag)
-	if r.layouts != nil {
+	if r.layouts != nil || r.request.Outer.Physical == "uuid" {
 		term := physicalTerm(tag, column, r.request.Outer.Physical)
 		term.rawText = r.request.Outer.Physical == "text"
 		return term

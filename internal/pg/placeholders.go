@@ -12,12 +12,32 @@ import (
 var namedPlaceholder = regexp.MustCompile(`^(?:[@:][A-Za-z_][A-Za-z0-9_]*|sqlc\.(?:arg|narg)\([A-Za-z_][A-Za-z0-9_]*\))$`)
 var positionalPlaceholder = regexp.MustCompile(`^\$[1-9][0-9]{0,4}$`)
 
-// ValidatePlaceholder permits only positional and named bind syntax.
+var placeholderCast = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*(?:\[\])?`)
+
+// ValidatePlaceholder permits positional and named binds with an optional PostgreSQL type cast.
 func ValidatePlaceholder(token string) error {
-	if len(token) <= 80 && (namedPlaceholder.MatchString(token) || position(token) != 0) {
+	bind, cast, explicit := strings.Cut(token, "::")
+	if len(token) <= 80 && (namedPlaceholder.MatchString(bind) || position(bind) != 0) &&
+		(!explicit || cast != "" && placeholderCast.FindString(cast) == cast) {
 		return nil
 	}
-	return fmt.Errorf("invalid SQL placeholder %q: expected $N, @name, :name, sqlc.arg(name), or sqlc.narg(name)", token)
+	return fmt.Errorf("invalid SQL placeholder %q: expected $N, @name, :name, sqlc.arg(name), or sqlc.narg(name), optionally followed by ::type", token)
+}
+
+func canonicalCast(cast string) string {
+	name, array := strings.CutSuffix(strings.ToLower(cast), "[]")
+	switch name {
+	case "int4":
+		name = "integer"
+	case "int8":
+		name = "bigint"
+	case "bool":
+		name = "boolean"
+	}
+	if array {
+		return name + "[]"
+	}
+	return name
 }
 
 func position(token string) int {
@@ -54,7 +74,8 @@ func Placeholders(sql string, origins []string, start int, mapping map[string]st
 			return "", nil, 0, fmt.Errorf("%s: %w", origin, err)
 		}
 		tokens[i] = token
-		if n := position(token); n != 0 {
+		bind, _, _ := strings.Cut(token, "::")
+		if n := position(bind); n != 0 {
 			reserved[n] = true
 			next = max(next, n+1)
 		}
@@ -85,6 +106,13 @@ func Placeholders(sql string, origins []string, start int, mapping map[string]st
 			out.WriteString(sql[last:token.Start])
 			out.WriteString(tokens[i])
 			last = token.End
+			_, cast, explicit := strings.Cut(tokens[i], "::")
+			if explicit && strings.HasPrefix(sql[last:], "::") {
+				generated := placeholderCast.FindString(sql[last+2:])
+				if canonicalCast(cast) == canonicalCast(generated) {
+					last += 2 + len(generated)
+				}
+			}
 		}
 	}
 	out.WriteString(sql[last:])
