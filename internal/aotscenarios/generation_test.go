@@ -10,7 +10,7 @@ import (
 	"testing"
 )
 
-func TestVerdictGenGoldens(t *testing.T) {
+func TestVerdictGenSnapshots(t *testing.T) {
 	binary := filepath.Join(t.TempDir(), "verdict-gen")
 	run(t, ".", "go", "build", "-o", binary, "../../cmd/verdict-gen")
 	err := filepath.WalkDir(".", func(config string, entry fs.DirEntry, err error) error {
@@ -29,7 +29,7 @@ func TestVerdictGenGoldens(t *testing.T) {
 	}
 }
 
-func TestSQLCGoldens(t *testing.T) {
+func TestSQLCSnapshots(t *testing.T) {
 	sqlc, err := exec.LookPath("sqlc")
 	if err != nil {
 		t.Skip("sqlc is unavailable")
@@ -45,13 +45,13 @@ func TestSQLCGoldens(t *testing.T) {
 	}
 	run(t, dir, sqlc, "generate")
 
-	goldenDir := "sqlc/documents"
+	snapshotDir := "sqlc/documents"
 	generatedDir := filepath.Join(dir, "documents")
 	got, err := os.ReadDir(generatedDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	want, err := os.ReadDir(goldenDir)
+	want, err := os.ReadDir(snapshotDir)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestSQLCGoldens(t *testing.T) {
 	}
 	for _, file := range want {
 		name := file.Name()
-		if read(t, filepath.Join(generatedDir, name)) != read(t, filepath.Join(goldenDir, name)) {
+		if read(t, filepath.Join(generatedDir, name)) != read(t, filepath.Join(snapshotDir, name)) {
 			t.Errorf("sqlc output differs for %s", name)
 		}
 	}
