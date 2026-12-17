@@ -1,0 +1,33 @@
+@database("postgres")
+
+declare $org_id: Organization;
+
+@context
+declare has_session_role(User, string, Organization);
+
+@table("users", id: "uuid")
+@where(suspended == true)
+declare is_suspended(User);
+
+@table("reports", id: "uuid", organization_id: "uuid")
+declare report(Report, Organization);
+
+session_permission("org:admin");
+
+session_permission("org:member");
+
+// A session role grants access to its bound organization.
+allow(user, "access", org) if
+  has_session_role(user, role, $org_id) and
+  session_permission(role) and
+  org = $org_id;
+
+// A session role grants access to reports in its bound organization.
+allow(user, "read", id) if
+  report(id, $org_id) and
+  has_session_role(user, role, $org_id) and
+  session_permission(role);
+
+// Suspended users cannot access organizations or reports.
+deny(user: User, _, _) if
+  is_suspended(user);

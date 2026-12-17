@@ -1,0 +1,10 @@
+version: 1
+policy: policy.vd
+go:
+  package: verdictsql
+  out: internal/verdictsql
+  driver: stdsql
+  authorize:
+    Document:
+      actions: [read]
+      operations: [filter]

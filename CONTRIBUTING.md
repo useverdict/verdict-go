@@ -12,6 +12,13 @@ You must understand, review, and verify anything you submit, including AI-assist
 
 ## Agreed contributions
 
-Use Go 1.25 or later. Run `gofmt -w .`, `go vet ./...`, `CGO_ENABLED=0 go build ./...`, and `go test -race ./...` before submitting changes. Set `VERDICT_PG_TEST_URL` to a local PostgreSQL instance to run the PostgreSQL integration tests.
+Use Go 1.25 or later. Run `gofmt -w .`, `go vet ./...`, `CGO_ENABLED=0 go build ./...`, and `go test -race ./...` before submitting changes. Set `VERDICT_PG_TEST_URL` to a PostgreSQL 18 instance with a test role that can create databases to run the PostgreSQL integration tests.
+
+The tests in `internal/aotscenarios` check the committed Go clients and SQL against the current `verdict-gen` source. Install sqlc v1.31.1 to run the offline sqlc generation check. After changing a policy or the generator, refresh the fixtures and review the diff.
+
+```bash
+go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
+go generate ./internal/aotscenarios
+```
 
 Accepted contributions are licensed under the project's [Apache-2.0 license](LICENSE) (see Section 5, Submission of Contributions).

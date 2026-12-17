@@ -1,0 +1,12 @@
+version: "2"
+sql:
+  - engine: postgresql
+    schema: schema.sql
+    queries: queries
+    analyzer:
+      database: false
+    gen:
+      go:
+        package: documents
+        out: documents
+        sql_package: pgx/v5

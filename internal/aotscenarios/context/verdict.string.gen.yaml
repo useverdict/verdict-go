@@ -1,0 +1,10 @@
+version: 1
+policy: policy.vd
+go:
+  package: verdictcontextstring
+  out: ../internal/verdictcontextstring
+  uuid_type: string
+  authorize:
+    Organization:
+      actions: [access]
+      operations: [can]

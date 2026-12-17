@@ -1,0 +1,25 @@
+version: 1
+policy: policy.vd
+go:
+  package: verdictcontext
+  out: ../internal/verdictcontext
+  uuid_type: google/uuid
+  sql_comments: true
+  authorize:
+    Organization:
+      actions: [access]
+      operations: [can]
+    Report:
+      actions: [read]
+      operations: [can, sql.exists]
+sql:
+  outer_column: r.id
+  out: sql
+  sql_comments: true
+  authorize:
+    Organization:
+      actions: [access]
+      operations: [can]
+    Report:
+      actions: [read]
+      operations: [can, sql.exists, sql.exists_correlated]

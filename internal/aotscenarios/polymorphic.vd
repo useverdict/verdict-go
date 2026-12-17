@@ -1,0 +1,42 @@
+@database("postgres")
+
+@profile("authorization")
+
+@table("poly_team_grants", subject: "uuid", container: "uuid")
+declare team_grant(User, Team);
+
+@table("poly_workspace_grants", subject: "uuid", container: "text")
+declare workspace_grant(User, WorkspaceSlug);
+
+@table("poly_service_grants", subject: "text", container: "text")
+declare service_grant(ServiceAccount, WorkspaceSlug);
+
+@table("poly_team_documents", container: "uuid", document: "uuid")
+declare team_document(Team, Document);
+
+@table("poly_workspace_documents", container: "text", document: "uuid")
+declare workspace_document(WorkspaceSlug, Document);
+
+container(subject, group) if
+  team_grant(subject, group);
+
+container(subject, group) if
+  workspace_grant(subject, group);
+
+container(subject, group) if
+  service_grant(subject, group);
+
+visible(subject, document) if
+  container(subject, group) and
+  team_document(group, document);
+
+visible(subject, document) if
+  container(subject, group) and
+  workspace_document(group, document);
+
+allow(subject, "view", document) if
+  visible(subject, document);
+
+allow(subject, "edit", document) if
+  team_grant(subject, group) and
+  team_document(group, document);

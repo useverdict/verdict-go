@@ -1,0 +1,10 @@
+@database("postgres")
+
+declare $organization: Organization;
+
+@table("sqlc_document_grants", actor_id: "uuid", document_id: "uuid", organization_id: "uuid")
+declare document_grant(User, Document, Organization);
+
+// A document grant applies within its organization.
+allow(actor, "read", document) if
+  document_grant(actor, document, $organization);

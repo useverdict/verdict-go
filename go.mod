@@ -3,6 +3,7 @@ module useverdict.dev/go/verdict
 go 1.25.0
 
 require (
+	github.com/google/uuid v1.6.0
 	github.com/jackc/pgx/v5 v5.7.6
 	golang.org/x/mod v0.23.0
 	gopkg.in/yaml.v3 v3.0.1

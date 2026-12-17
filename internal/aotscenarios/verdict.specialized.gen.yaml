@@ -1,0 +1,25 @@
+version: 1
+policy: polymorphic.vd
+go:
+  package: verdictmono
+  out: internal/verdictmono
+  uuid_type: string
+  sql_variants: specialized
+  max_variants: 64
+  authorize:
+    Document:
+      actions: [view, edit]
+      operations: [can, enumerate]
+  queries:
+    - name: Documents
+      query: visible(subject, document)
+      inputs: [subject]
+      mode: query
+    - name: HasContainer
+      query: container(subject, group)
+      inputs: [subject, group]
+      mode: check
+    - name: Containers
+      query: container(subject, group)
+      inputs: [subject]
+      mode: query

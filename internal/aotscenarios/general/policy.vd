@@ -1,0 +1,6 @@
+@database("postgres")
+
+@profile("general")
+
+@table("aot_incidents", incident: "text", service: "text", tier: "bigint")
+declare incident(incident: Incident, service: Service, tier: int);
