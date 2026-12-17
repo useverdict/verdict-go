@@ -167,6 +167,9 @@ func shape(request Request) string {
 	if request.Outer != nil {
 		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
+	if actor := request.OuterActor; actor != nil {
+		fmt.Fprintf(&key, "/outer-actor:%q:%q:%q", actor.Reference, actor.Tag, actor.Physical)
+	}
 	fmt.Fprintf(&key, "/poly:%v/%d/%t/%d", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds, request.ContextIDs)
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)

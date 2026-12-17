@@ -60,7 +60,10 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 		conditions, _ := r.matchTerms(root, r.request.Query.Terms, alias, columns, bound, "query", nil, nil)
 		tests = append(tests, conditions...)
 		if outer != nil && !r.omitted(root, outer.Position) {
-			tests = r.correlate(tests, bound["value"])
+			tests = r.correlate(tests, bound["value"], outer)
+		}
+		if actor := r.request.OuterActor; actor != nil && !r.omitted(root, actor.Position) {
+			tests = r.correlate(tests, bound["actor"], actor)
 		}
 		filter := where(tests)
 		probe := "SELECT 1 FROM " + source + filter
@@ -79,15 +82,19 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 		return r.checkResult(predicate)
 	}
 	if outer.Direct {
-		return "(" + outer.Reference + " IS NOT NULL AND (" + predicate + "))"
+		nonnull := outer.Reference + " IS NOT NULL"
+		if actor := r.request.OuterActor; actor != nil {
+			nonnull = actor.Reference + " IS NOT NULL AND " + nonnull
+		}
+		return "(" + nonnull + " AND (" + predicate + "))"
 	}
 	return "(SELECT " + r.outerName + ".value IS NOT NULL AND (" + predicate +
 		") FROM (SELECT " + outer.Reference + " AS value) AS " + r.outerName + ")"
 }
 
 // A successful correlation equality already rejects a NULL mapped value.
-func (r *renderer) correlate(tests []string, value termSQL) []string {
-	outer := r.outerTerm()
+func (r *renderer) correlate(tests []string, value termSQL, column *OuterColumn) []string {
+	outer := r.outerColumnTerm(column)
 	if outer.physical == "uuid" && value.physical == "" {
 		value.physical = "text"
 	}
@@ -144,9 +151,8 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 		bound := make(map[string]termSQL)
 		for i, term := range representative.Head.Terms {
 			variable, variableHead := term.(values.Variable)
-			ground, groundInput := r.request.Query.Terms[i].(values.GroundTerm)
-			if variableHead && groundInput {
-				bound[variable.Name] = r.queryGround(i, ground)
+			if variableHead && r.hasGateArgument(i) {
+				bound[variable.Name] = r.gateArgument(i)
 			}
 		}
 		source := r.input(join.Relation, alias)
@@ -186,7 +192,7 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 		if position < 0 {
 			return nil, false
 		}
-		if _, ok := r.request.Query.Terms[position].(values.GroundTerm); !ok {
+		if !r.hasGateArgument(position) {
 			return nil, false
 		}
 		if !slices.ContainsFunc(clause.Joins, func(other engine.Join) bool {
@@ -199,6 +205,18 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 		key[i] = variable
 	}
 	return key, true
+}
+
+func (r *renderer) hasGateArgument(position int) bool {
+	_, ground := r.request.Query.Terms[position].(values.GroundTerm)
+	return ground || r.request.OuterActor != nil && position == r.request.OuterActor.Position
+}
+
+func (r *renderer) gateArgument(position int) termSQL {
+	if actor := r.request.OuterActor; actor != nil && position == actor.Position {
+		return r.outerColumnTerm(actor)
+	}
+	return r.queryGround(position, r.request.Query.Terms[position].(values.GroundTerm))
 }
 
 // recordLiteralScans tracks restrictions that every row inherited from a

@@ -728,3 +728,45 @@ func TestDirectCorrelatedOuterColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestIsAuthorizedColumnArguments(t *testing.T) {
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{
+		Authorization: true,
+		Program: `
+			@database("postgres")
+			@table("grants", actor: "uuid", resource: "uuid") declare grant(User, Document);
+			allow(u, "read", d) if grant(u, d);
+		`,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor, err := verdict.Column("u.id", "User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resource, err := verdict.Column("d.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unqualified, err := verdict.Column("id", "User")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name                    string
+		actor, action, resource verdict.EnumArg
+	}{
+		{"no column", verdict.Typed("User"), "read", verdict.Typed("Document")},
+		{"action column", actor, actor, resource},
+		{"unqualified column in pair", unqualified, "read", resource},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := compiler.SQL().IsAuthorized(tc.actor, tc.action, tc.resource, verdict.SQLOptions{})
+			var classified *verdict.EngineError
+			if !errors.As(err, &classified) || classified.Code != "invalid-column" {
+				t.Fatalf("expected invalid-column, got %v", err)
+			}
+		})
+	}
+}
