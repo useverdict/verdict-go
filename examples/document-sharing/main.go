@@ -69,7 +69,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	auth, err := client.SQL().Exists(bob, "read", col, verdict.SQLOptions{})
+	auth, err := client.SQL().IsAuthorized(bob, "read", col, verdict.SQLOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}

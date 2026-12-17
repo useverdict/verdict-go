@@ -8,4 +8,4 @@ go:
   authorize:
     Item:
       actions: "*"
-      operations: [can, filter, enumerate, sql.exists, sql.enumerate]
+      operations: [authorize, filter, authorized_ids, sql.is_authorized, sql.authorized_ids]

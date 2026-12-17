@@ -87,7 +87,7 @@ func WithOverflowTruncate() EnumerateOption {
 	return func(c *callOptions) { c.throw, c.truncate = false, true }
 }
 
-// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 // Use it when the outer query returns a small set of candidate rows.
 func WithCorrelated() CallOption {
 	return func(c *callOptions) { c.correlated = true }

@@ -20,26 +20,26 @@ func TestFakeGrantConsistency(t *testing.T) {
 	if fake.Bindings.Org != "org" || len(fake.Transactions) != 1 {
 		t.Fatal("fake did not record scope")
 	}
-	if allowed, err := document.Can(ctx, actor, action, "ok"); !allowed || err != nil {
+	if allowed, err := document.Authorize(ctx, actor, action, "ok"); !allowed || err != nil {
 		t.Fatalf("can: %v %v", allowed, err)
 	}
 	var denied *sdk.AuthorizationDeniedError
 	if err := document.Enforce(ctx, actor, action, "no"); !errors.As(err, &denied) {
 		t.Fatalf("denial: %v", err)
 	}
-	if got, _, err := document.Enumerate(ctx, actor, action); err != nil || !slices.Equal(got, []string{"ok"}) {
+	if got, _, err := document.AuthorizedIDs(ctx, actor, action); err != nil || !slices.Equal(got, []string{"ok"}) {
 		t.Fatalf("enumerate: %v %v", got, err)
 	}
 	if got, err := sdk.FilterDocuments(ctx, document, actor, action, []string{"ok", "no", "ok"}, func(s string) string { return s }); err != nil || !slices.Equal(got, []string{"ok", "ok"}) {
 		t.Fatalf("filter: %v %v", got, err)
 	}
-	if fragment, err := document.ExistsSQL(actor, action, "d.id", 4); err != nil || !strings.Contains(fragment.SQL, "$4") || fragment.NextParameter != 5 {
+	if fragment, err := document.IsAuthorizedSQL(actor, action, "d.id", 4); err != nil || !strings.Contains(fragment.SQL, "$4") || fragment.NextParameter != 5 {
 		t.Fatalf("fragment: %+v %v", fragment, err)
 	}
-	if allowed, err := fakeverdict.AllowAll().Document().Can(ctx, actor, action, "no"); !allowed || err != nil {
+	if allowed, err := fakeverdict.AllowAll().Document().Authorize(ctx, actor, action, "no"); !allowed || err != nil {
 		t.Fatalf("allow all: %v %v", allowed, err)
 	}
-	if allowed, err := fakeverdict.DenyAll().Document().Can(ctx, actor, action, "ok"); allowed || err != nil {
+	if allowed, err := fakeverdict.DenyAll().Document().Authorize(ctx, actor, action, "ok"); allowed || err != nil {
 		t.Fatalf("deny all: %v %v", allowed, err)
 	}
 	failure := errors.New("adapter failed")

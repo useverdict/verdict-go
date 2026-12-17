@@ -7,4 +7,4 @@ go:
   authorize:
     Organization:
       actions: [access]
-      operations: [can]
+      operations: [authorize]

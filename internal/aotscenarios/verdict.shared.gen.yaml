@@ -9,7 +9,7 @@ go:
   authorize:
     Document:
       actions: [view, edit]
-      operations: [can, enumerate]
+      operations: [authorize, authorized_ids]
   queries:
     - name: Documents
       query: visible(subject, document)

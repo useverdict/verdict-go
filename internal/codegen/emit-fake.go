@@ -25,7 +25,7 @@ func emitFake(m *model, path string) string {
 					fakeUUID[m.base(r.Actors[0])] = true
 				}
 				needsAOT = true
-			case "sql.exists", "sql.enumerate":
+			case "sql.is_authorized", "sql.authorized_ids":
 				fakeUUID[m.base(r.Tag)] = true
 				needsAOT = true
 			}
@@ -168,7 +168,7 @@ func emitFakeResource(p *printer, m *model, r resource) {
 		p.line(`func (f fake%s) %s {
 			if %s != nil { return %s(%sactor, action%s, opts...) }`, n, m.signature(r, op, "sdk."), hook, hook, ctx, spec.Args)
 		switch op {
-		case "can":
+		case "authorize":
 			p.line("return f.decision(actor, action, id), nil")
 		case "enforce":
 			p.line("if f.decision(actor, action, id) { return nil }")
@@ -178,13 +178,13 @@ func emitFakeResource(p *printer, m *model, r resource) {
 				p.line("kind, actorID, err := actor.Identity(); if err != nil { return err }")
 			}
 			p.line("return aot.Denied(kind, actorID, string(action), %q, %s)", entity(r.Tag), m.fakeText(r.Tag, "id"))
-		case "enumerate":
+		case "authorized_ids":
 			p.line("return f.list(actor, action, true), false, nil")
 		case "filter":
 			p.line(`result := make([]%s, 0, len(ids))
 				for _, id := range ids { if f.decision(actor, action, id) { result = append(result, id) } }
 				return result, nil`, typ)
-		case "sql.exists":
+		case "sql.is_authorized":
 			p.line(`ids := f.list(actor, action, !f.all)
 				sql := %q
 				if f.all { sql = "NOT ("+sql+")" }
@@ -193,7 +193,7 @@ func emitFakeResource(p *printer, m *model, r resource) {
 				return aot.Fragment(aot.Template{SQL: sql, ParameterOrigins: []string{"grants"}},
 					[]any{aot.EncodeArray(args)}, startParam, %q, %q, col)`,
 				outerColumn+" = ANY($1::text::"+m.physical(r.Tag)+"[])", m.fakeText(r.Tag, "id"), m.physical(r.Tag), outerColumn)
-		case "sql.enumerate":
+		case "sql.authorized_ids":
 			p.line(`ids := f.list(actor, action, true)
 				args := make([]string, len(ids))
 				for i, id := range ids { args[i] = %s }

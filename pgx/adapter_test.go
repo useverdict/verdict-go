@@ -271,7 +271,7 @@ func TestComposedTextUsesExactIdentityEquality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{
+	fragment, err := client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{
 		PhysicalType: "text",
 		ContextFacts: []verdict.Fact{{Name: "selected", Terms: []verdict.GroundTerm{doc("leaf")}}},
 	})
@@ -310,7 +310,7 @@ func TestComposedCTENamesDoNotCaptureMappedTables(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{})
+	fragment, err := client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -148,7 +148,7 @@ func TestCombinedVarcharWhereRuntimeAndTransactionRLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment, err := client.SQL().Exists(alice, "read", col, verdict.SQLOptions{
+	fragment, err := client.SQL().IsAuthorized(alice, "read", col, verdict.SQLOptions{
 		RuntimeBindings: map[string]verdict.GroundTerm{
 			"org_id": verdict.Identity("Organisation", orgA),
 		},

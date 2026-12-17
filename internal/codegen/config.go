@@ -184,7 +184,7 @@ func validateEntries(authorize map[string]resourceConfig, queries []queryConfig,
 			return err
 		}
 		for _, op := range entry.Operations {
-			if _, exists := methods[op]; !exists && !(standalone && op == "sql.exists_correlated") {
+			if _, exists := methods[op]; !exists && !(standalone && op == "sql.is_authorized_correlated") {
 				return fmt.Errorf("unknown operation %q for %s", op, name)
 			}
 		}

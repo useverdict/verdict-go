@@ -16,14 +16,14 @@ func TestExistsSelectsNativeUUIDOrCorrelatesOnRequest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{})
+	fragment, err := client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(fragment.SQL, `"d"."id" IN (SELECT DISTINCT grants_row."resource"`) || strings.Contains(fragment.SQL, "WITH ") {
 		t.Fatalf("expected native membership predicate: %s", fragment.SQL)
 	}
-	fragment, err = client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{Correlated: true})
+	fragment, err = client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{Correlated: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +34,7 @@ func TestExistsSelectsNativeUUIDOrCorrelatesOnRequest(t *testing.T) {
 
 func TestEnumerateProjectsMappedUUIDWithoutTextRoundTrip(t *testing.T) {
 	client := newDirectUUIDGrantClient(t)
-	fragment, err := client.SQL().Enumerate(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{})
+	fragment, err := client.SQL().AuthorizedIDs(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +57,7 @@ func TestFragmentsValidateInputsBeforeFoldingEmptyResults(t *testing.T) {
 		{name: "invalid action shorthand", action: "read\x00"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			_, err := client.SQL().Enumerate(actor, test.action, verdict.Typed("Document"), test.opts)
+			_, err := client.SQL().AuthorizedIDs(actor, test.action, verdict.Typed("Document"), test.opts)
 			var classified *verdict.EngineError
 			if !errors.As(err, &classified) || classified.Code != "invalid-term" {
 				t.Fatalf("expected invalid-term before folding, got %v", err)
@@ -87,10 +87,10 @@ func TestFragmentsRetainEmptyContextArrayParameters(t *testing.T) {
 		compile func(verdict.SQLOptions) (verdict.SQLFragment, error)
 	}{
 		{"enumerate", func(options verdict.SQLOptions) (verdict.SQLFragment, error) {
-			return composer.Enumerate(actor, "read", verdict.Typed("Document"), options)
+			return composer.AuthorizedIDs(actor, "read", verdict.Typed("Document"), options)
 		}},
 		{"exists", func(options verdict.SQLOptions) (verdict.SQLFragment, error) {
-			return composer.Exists(actor, "read", column, options)
+			return composer.IsAuthorized(actor, "read", column, options)
 		}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -222,11 +222,11 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exists, err := compiler.SQL().Exists(actor, "read", column, verdict.SQLOptions{StartParameter: 4})
+	exists, err := compiler.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{StartParameter: 4})
 	if err != nil {
 		t.Fatal(err)
 	}
-	enumerate, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Meeting"), verdict.SQLOptions{})
+	enumerate, err := compiler.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Meeting"), verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,7 +261,7 @@ func TestCompileSpecializesMeetingReadRoutes(t *testing.T) {
 		t.Fatalf("expected fragment to bind the actor from the caller's offset, got %+v", exists)
 	}
 	for _, id := range []string{"external-id", strings.ToUpper(actor.Text()), actor.Text()} {
-		fragment, err := compiler.SQL().Exists(verdict.Identity("User", id), "read", column, verdict.SQLOptions{StartParameter: 4})
+		fragment, err := compiler.SQL().IsAuthorized(verdict.Identity("User", id), "read", column, verdict.SQLOptions{StartParameter: 4})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -310,7 +310,7 @@ func TestCompileInlinesPolicyConstants(t *testing.T) {
 	bindings := map[string]verdict.GroundTerm{"current_unix_time": verdict.Int(42)}
 	_, err = compiler.Compile(query, verdict.CompileBindings, verdict.WithRuntimeBindings(bindings))
 	assertConstOverride(t, err)
-	_, err = compiler.SQL().Enumerate(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{RuntimeBindings: bindings})
+	_, err = compiler.SQL().AuthorizedIDs(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{RuntimeBindings: bindings})
 	assertConstOverride(t, err)
 }
 
@@ -369,7 +369,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 		}
 
 		// Inferred physical type from varchar source is canonical "text".
-		exists, err := compiler.SQL().Exists(actor, "read", col, verdict.SQLOptions{})
+		exists, err := compiler.SQL().IsAuthorized(actor, "read", col, verdict.SQLOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -378,7 +378,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 		}
 
 		// Explicit SQLOptions{PhysicalType: "varchar"} normalizes to "text".
-		enumFrag, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
+		enumFrag, err := compiler.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
 			PhysicalType: "varchar",
 		})
 		if err != nil {
@@ -422,7 +422,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 
 	t.Run("rejects SQLOptions varchar when only uuid is mapped", func(t *testing.T) {
 		client := newDirectUUIDGrantClient(t)
-		_, err := client.SQL().Enumerate(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{
+		_, err := client.SQL().AuthorizedIDs(verdict.Identity("User", "alice"), "read", verdict.Typed("Document"), verdict.SQLOptions{
 			PhysicalType: "varchar",
 		})
 		var classified *verdict.EngineError
@@ -501,7 +501,7 @@ func TestVarcharPhysicalTypeNormalizationAndFastPaths(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		existsFrag, err := existsCompiler.SQL().Exists(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
+		existsFrag, err := existsCompiler.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -570,7 +570,7 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, action := range []string{"read", "edit"} {
-		frag, err := compiler.SQL().Exists(verdict.Identity("User", "alice"), action, column, verdict.SQLOptions{})
+		frag, err := compiler.SQL().IsAuthorized(verdict.Identity("User", "alice"), action, column, verdict.SQLOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -600,7 +600,7 @@ func TestTraversalDirection(t *testing.T) {
 	}
 	actor := verdict.Identity("User", "alice")
 	for _, direction := range []verdict.TraversalDirection{verdict.TraversalAuto, verdict.TraversalFromActor, verdict.TraversalFromResource, verdict.TraversalFromActor} {
-		frag, err := c.SQL().Exists(actor, "read", column, verdict.SQLOptions{Traversal: direction, StartParameter: 7})
+		frag, err := c.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{Traversal: direction, StartParameter: 7})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -608,7 +608,7 @@ func TestTraversalDirection(t *testing.T) {
 			t.Fatalf("direction %q: %s", direction, frag.SQL)
 		}
 	}
-	_, err = c.SQL().Exists(actor, "unknown", column, verdict.SQLOptions{Traversal: "sideways"})
+	_, err = c.SQL().IsAuthorized(actor, "unknown", column, verdict.SQLOptions{Traversal: "sideways"})
 	var classified *verdict.EngineError
 	if !errors.As(err, &classified) || classified.Code != "invalid-argument" {
 		t.Fatal(err)
@@ -642,7 +642,7 @@ func TestSQLCompilerSymbolicParameters(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		got, err := compiler.SQL().Exists(actor, "read", col, opts)
+		got, err := compiler.SQL().IsAuthorized(actor, "read", col, opts)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -659,7 +659,7 @@ func TestSQLCompilerSymbolicParameters(t *testing.T) {
 			t.Errorf("symbolic bind metadata: %+v", got)
 		}
 	}
-	list, err := compiler.SQL().Enumerate(actor, "read", verdict.Typed("Document"), opts)
+	list, err := compiler.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), opts)
 	if err != nil || !strings.Contains(list.SQL, "sqlc.arg(actor_id)::uuid") {
 		t.Fatalf("Enumerate: %+v, %v", list, err)
 	}
@@ -705,7 +705,7 @@ func TestDirectCorrelatedOuterColumn(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		fragment, err := compiler.SQL().Exists(verdict.Identity("User", "11111111-1111-1111-1111-111111111111"), "read", col,
+		fragment, err := compiler.SQL().IsAuthorized(verdict.Identity("User", "11111111-1111-1111-1111-111111111111"), "read", col,
 			verdict.SQLOptions{Correlated: true, DirectOuterColumn: true})
 		if err != nil {
 			t.Fatal(err)

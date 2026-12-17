@@ -77,7 +77,7 @@ func TestEnumerateUsesUserIndexUnderRLS(t *testing.T) {
 		t.Fatal(err)
 	}
 	folder := verdict.Identity("Folder", "root")
-	fragment, err := client.SQL().Enumerate(verdict.Typed("User"), "read", folder, verdict.SQLOptions{})
+	fragment, err := client.SQL().AuthorizedIDs(verdict.Typed("User"), "read", folder, verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestExistsPullsUpFolderGrants(t *testing.T) {
 			}
 		}
 		for _, correlated := range []bool{false, true} {
-			fragment, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{RuntimeBindings: runtime, Correlated: correlated})
+			fragment, err := client.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{RuntimeBindings: runtime, Correlated: correlated})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -255,7 +255,7 @@ func TestExistsMatchesCanonicalUUIDsWithResourceExceptions(t *testing.T) {
 			facts = append(facts, verdict.Fact{Name: "exempt", Terms: []verdict.GroundTerm{doc(id)}})
 		}
 	}
-	frag, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{PhysicalType: "uuid", ContextFacts: facts})
+	frag, err := client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", column, verdict.SQLOptions{PhysicalType: "uuid", ContextFacts: facts})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -140,7 +140,7 @@ func TestMultiRoleAuthorizationSpecializesCallSites(t *testing.T) {
 			if user == "bob" {
 				want = nil
 			}
-			fragment, err := client.SQL().Exists(actor, "view", column, verdict.SQLOptions{RuntimeBindings: runtime})
+			fragment, err := client.SQL().IsAuthorized(actor, "view", column, verdict.SQLOptions{RuntimeBindings: runtime})
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -78,9 +78,9 @@ func TestGeneratedPolymorphicParity(t *testing.T) {
 			cDocs, err := compact.Documents(ctx, tc.compactActor)
 			assertIDs(t, cDocs, err, tc.want)
 
-			mList, _, err := mono.Document().Enumerate(ctx, tc.monoActor, verdictmono.DocumentView)
+			mList, _, err := mono.Document().AuthorizedIDs(ctx, tc.monoActor, verdictmono.DocumentView)
 			assertIDs(t, mList, err, tc.want)
-			cList, _, err := compact.Document().Enumerate(ctx, tc.compactActor, verdictcompact.DocumentView)
+			cList, _, err := compact.Document().AuthorizedIDs(ctx, tc.compactActor, verdictcompact.DocumentView)
 			assertIDs(t, cList, err, tc.want)
 
 			for _, id := range []string{teamDoc, workspaceDoc, serviceDoc} {
@@ -90,8 +90,8 @@ func TestGeneratedPolymorphicParity(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					gotMono, monoErr := mono.Document().Can(ctx, tc.monoActor, verdictmono.DocumentAction(action), id)
-					gotCompact, compactErr := compact.Document().Can(ctx, tc.compactActor, verdictcompact.DocumentAction(action), id)
+					gotMono, monoErr := mono.Document().Authorize(ctx, tc.monoActor, verdictmono.DocumentAction(action), id)
+					gotCompact, compactErr := compact.Document().Authorize(ctx, tc.compactActor, verdictcompact.DocumentAction(action), id)
 					if monoErr != nil || compactErr != nil || gotMono != want || gotCompact != want {
 						t.Errorf("%s %s: monomorphic %v (%v), compact %v (%v), dynamic %v", action, id, gotMono, monoErr, gotCompact, compactErr, want)
 					}

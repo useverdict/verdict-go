@@ -5,7 +5,7 @@ go:
   authorize:
     Document:
       actions: "*"
-      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+      operations: [authorize, enforce, authorized_ids, filter, sql.is_authorized, sql.authorized_ids]
     Folder:
       actions: [read]
-      operations: [can, enumerate, filter]
+      operations: [authorize, authorized_ids, filter]

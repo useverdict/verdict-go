@@ -184,7 +184,7 @@ func TestRecursiveAuthorizationPlans(t *testing.T) {
 						t.Fatalf("%s enumeration got %d, want %d", action, len(res.Values), len(expected))
 					}
 					analyzeWalk(t, pool, record.sql, record.args, 0, max(4, len(expected)*2))
-					frag, err := client.SQL().Enumerate(actor, action, resource, verdict.SQLOptions{RuntimeBindings: runtime})
+					frag, err := client.SQL().AuthorizedIDs(actor, action, resource, verdict.SQLOptions{RuntimeBindings: runtime})
 					if err != nil {
 						t.Fatal(err)
 					}
@@ -198,7 +198,7 @@ func TestRecursiveAuthorizationPlans(t *testing.T) {
 				checkEnum(verdict.Typed("User"), folder(110), actors)
 				for _, direction := range []verdict.TraversalDirection{verdict.TraversalAuto, verdict.TraversalFromResource, verdict.TraversalFromActor} {
 					for _, u := range []int{1, 2} {
-						frag, err := client.SQL().Exists(user(u), action, col, verdict.SQLOptions{RuntimeBindings: runtime, Traversal: direction})
+						frag, err := client.SQL().IsAuthorized(user(u), action, col, verdict.SQLOptions{RuntimeBindings: runtime, Traversal: direction})
 						if err != nil {
 							t.Fatal(err)
 						}

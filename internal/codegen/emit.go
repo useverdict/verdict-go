@@ -21,12 +21,12 @@ type method struct {
 }
 
 var methods = map[string]method{
-	"can":           {"Can", ", id %s", "CallOption", "(bool, error)", "false, ", ", id"},
-	"enforce":       {"Enforce", ", id %s", "EnforceOption", "error", "", ", id"},
-	"enumerate":     {"Enumerate", "", "EnumerateOption", "([]%s, bool, error)", "nil, false, ", ""},
-	"filter":        {"FilterIDs", ", ids []%s", "CallOption", "([]%s, error)", "nil, ", ", ids"},
-	"sql.exists":    {"ExistsSQL", ", col string, startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", col, startParam"},
-	"sql.enumerate": {"EnumerateSQL", ", startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", startParam"},
+	"authorize":          {"Authorize", ", id %s", "CallOption", "(bool, error)", "false, ", ", id"},
+	"enforce":            {"Enforce", ", id %s", "EnforceOption", "error", "", ", id"},
+	"authorized_ids":     {"AuthorizedIDs", "", "EnumerateOption", "([]%s, bool, error)", "nil, false, ", ""},
+	"filter":             {"FilterIDs", ", ids []%s", "CallOption", "([]%s, error)", "nil, ", ", ids"},
+	"sql.is_authorized":  {"IsAuthorizedSQL", ", col string, startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", col, startParam"},
+	"sql.authorized_ids": {"AuthorizedIDsSQL", ", startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", startParam"},
 }
 
 func (m *model) signature(r resource, op, pkg string) string {
@@ -372,7 +372,7 @@ func emitOptions(p *printer, m *model) {
 	func WithOverflowTruncate() EnumerateOption {
 		return func(c *callOptions) { c.throw, c.truncate = false, true }
 	}
-	// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+	// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 	// Use it when the outer query returns a small set of candidate rows.
 	func WithCorrelated() CallOption {
 		return func(c *callOptions) { c.correlated = true }

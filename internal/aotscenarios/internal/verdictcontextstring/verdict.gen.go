@@ -87,7 +87,7 @@ func WithOverflowTruncate() EnumerateOption {
 	return func(c *callOptions) { c.throw, c.truncate = false, true }
 }
 
-// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 // Use it when the outer query returns a small set of candidate rows.
 func WithCorrelated() CallOption {
 	return func(c *callOptions) { c.correlated = true }
@@ -203,7 +203,7 @@ func decodeScalarString(term aot.GroundTerm) (string, error) {
 	return string(term.Text()), nil
 }
 
-//go:embed sql/organization_access_can.gen.sql
+//go:embed sql/organization_access_authorize.gen.sql
 var templateSQL0 string
 var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "context-array:has_session_role:3:0:text", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:text", "runtime:org_id", "query:2"}, ComparisonValidation: false},
@@ -227,7 +227,7 @@ const (
 )
 
 type OrganizationClient interface {
-	Can(ctx context.Context, actor string, action OrganizationAction, id string, opts ...CallOption) (bool, error)
+	Authorize(ctx context.Context, actor string, action OrganizationAction, id string, opts ...CallOption) (bool, error)
 }
 type clientOrganization struct{ c client }
 
@@ -258,6 +258,6 @@ func (r clientOrganization) check(ctx context.Context, actor string, action Orga
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientOrganization) Can(ctx context.Context, actor string, action OrganizationAction, id string, opts ...CallOption) (bool, error) {
+func (r clientOrganization) Authorize(ctx context.Context, actor string, action OrganizationAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
 }

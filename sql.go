@@ -18,13 +18,13 @@ type SQLColumn struct {
 	qualifier string
 }
 
-// Column identifies an outer query column for SQLComposer.Exists.
+// Column identifies an outer query column for SQLComposer.IsAuthorized.
 func Column(reference, qualifier string) (SQLColumn, error) {
 	quoted, err := pg.FragmentIdentifier(reference, 3)
 	return SQLColumn{quoted, qualifier}, err
 }
 
-// TraversalDirection controls how SQLComposer.Exists seeds recursive hierarchies.
+// TraversalDirection controls how SQLComposer.IsAuthorized seeds recursive hierarchies.
 type TraversalDirection string
 
 const (
@@ -47,7 +47,7 @@ type SQLOptions struct {
 	RuntimeParameters map[string]string
 	// DirectOuterColumn keeps a qualified reference in the EXISTS scope when Correlated is set.
 	DirectOuterColumn bool
-	// Correlated forces Exists to use a correlated subquery. Use it when
+	// Correlated forces IsAuthorized to use a correlated subquery. Use it when
 	// PostgreSQL chooses a slower plan for the default membership predicate.
 	Correlated bool
 	// Traversal selects a direction for recursive resource checks. Use
@@ -184,13 +184,13 @@ type SQLComposer struct{ program *preparedProgram }
 // SQL returns the PostgreSQL fragment compiler for this authorization policy.
 func (c *AuthorizationClient) SQL() SQLComposer { return SQLComposer{c.preparedProgram} }
 
-// Enumerate returns a distinct one-column SELECT for one typed placeholder.
-func (c SQLComposer) Enumerate(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
+// AuthorizedIDs returns a distinct one-column SELECT for one typed placeholder.
+func (c SQLComposer) AuthorizedIDs(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
 	return c.compile([]EnumArg{actor, action, resource}, SQLColumn{}, nil, opts)
 }
 
-// Exists returns an authorization predicate for an actor or resource column.
-func (c SQLComposer) Exists(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
+// IsAuthorized returns an authorization predicate for an actor or resource column.
+func (c SQLComposer) IsAuthorized(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
 	args := []EnumArg{actor, action, resource}
 	var column SQLColumn
 	for i, arg := range args {

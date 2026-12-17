@@ -78,7 +78,7 @@ func WithOverflowTruncate() EnumerateOption {
 	return func(c *callOptions) { c.throw, c.truncate = false, true }
 }
 
-// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 // Use it when the outer query returns a small set of candidate rows.
 func WithCorrelated() CallOption {
 	return func(c *callOptions) { c.correlated = true }
@@ -195,28 +195,28 @@ func decodeIdentityWorkspaceSlug(term aot.GroundTerm) (string, error) {
 	return string(term.Text()), nil
 }
 
-//go:embed sql/document_service_account_view_can.gen.sql
+//go:embed sql/document_service_account_view_authorize.gen.sql
 var templateSQL0 string
 
-//go:embed sql/document_service_account_view_enumerate.gen.sql
+//go:embed sql/document_service_account_view_authorized_ids.gen.sql
 var templateSQL1 string
 
-//go:embed sql/document_service_account_edit_can.gen.sql
+//go:embed sql/document_service_account_edit_authorize.gen.sql
 var templateSQL2 string
 
-//go:embed sql/document_service_account_edit_enumerate.gen.sql
+//go:embed sql/document_service_account_edit_authorized_ids.gen.sql
 var templateSQL3 string
 
-//go:embed sql/document_user_view_can.gen.sql
+//go:embed sql/document_user_view_authorize.gen.sql
 var templateSQL4 string
 
-//go:embed sql/document_user_view_enumerate.gen.sql
+//go:embed sql/document_user_view_authorized_ids.gen.sql
 var templateSQL5 string
 
-//go:embed sql/document_user_edit_can.gen.sql
+//go:embed sql/document_user_edit_authorize.gen.sql
 var templateSQL6 string
 
-//go:embed sql/document_user_edit_enumerate.gen.sql
+//go:embed sql/document_user_edit_authorized_ids.gen.sql
 var templateSQL7 string
 
 //go:embed sql/query_documents_service_account.gen.sql
@@ -318,8 +318,8 @@ const (
 
 type DocumentActor = actorRef
 type DocumentClient interface {
-	Can(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
-	Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
+	Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
+	AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
 }
 type clientDocument struct{ c client }
 
@@ -362,7 +362,7 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientDocument) AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
@@ -400,7 +400,7 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 	}
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Can(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
+func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
 }
 func decodeDocumentsRow(rows aot.Rows) (string, error) {
