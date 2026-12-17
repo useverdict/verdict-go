@@ -201,29 +201,54 @@ Text equality assumes deterministic PostgreSQL collations, as checked by `Verify
 
 ### Generate SQL for sqlc
 
-Use a top-level `sql` target to emit SQL files without generating a Go SDK. A single configuration can also include a `go` target.
+Write authorization checks directly in your sqlc query templates. For example, if your policy grants users `read` and `edit` access to documents in a bound `$organization`, save this query as `queries/list.sql`.
+
+```sql
+-- name: ListReadableDocuments :many
+SELECT d.id,
+       verdict.is_authorized(User(sqlc.arg(actor_id)), 'edit', Document(d.id),
+           organization => sqlc.arg(organization_id)) AS can_edit,
+       parent.id AS readable_parent_id
+FROM documents AS d
+LEFT JOIN documents AS parent ON parent.id = d.parent_id
+    AND verdict.is_authorized(User(sqlc.arg(actor_id)), 'read', Document(parent.id),
+        organization => sqlc.arg(organization_id), correlated => true)
+WHERE verdict.is_authorized(User(sqlc.arg(actor_id)), 'read', Document(d.id),
+    organization => sqlc.arg(organization_id))
+ORDER BY d.id;
+```
+
+Configure `verdict-gen` to expand the calls into PostgreSQL expressions.
 
 ```yaml
 version: 1
 policy: policy.vd
 sql:
-  out: fragments
-  placeholder_style: sqlc
-  outer_column: d.id
-  authorize:
-    Document:
-      actions: [read]
-      operations: [sql.is_authorized, sql.is_authorized_correlated, sql.authorized_ids, filter, authorize]
-  parameters:
-    query:0: sqlc.arg(actor_id)
-    runtime:organization: sqlc.arg(organization_id)
-  templates:
-    - src: queries/*.sql.tmpl
+  inline:
+    - src: "queries/*.sql"
+      out: "gen/"
 ```
 
-Add a block comment such as `/* verdict: document_read_is_authorized_correlated */` where a template needs the named fragment. The generator wraps the expansion in parentheses and writes `list.sql.tmpl` to `list.gen.sql` beside the source. Use `out` on a template entry to put its output in a different directory or to name a single `.gen.sql` file. Point sqlc at the generated query directory. The `.sql.tmpl` sources stay outside sqlc's SQL inputs.
+Run `go tool verdict-gen`, point sqlc's `queries` setting at `gen/`, then run `sqlc generate`. This example produces `gen/list.gen.sql`. To name one output explicitly, set `out` to a `.gen.sql` file and match one source. Run `go tool verdict-gen --check` in CI to check that the generated SQL is current. A configuration can include both `sql:` and `go:` targets.
 
-The SQL target uses `sql_variants: specialized` and `max_variants: 64` by default. Shared variants use a bound action and, for polymorphic inputs, a separate logical tag such as `identity:User`. Change `placeholder_style` to `postgres` for positional binds. The optional `parameters` map overrides generated placeholders by origin, including `query:0` for an authorization actor, `runtime:<name>` for a policy binding, and `candidate-array:value` for filter IDs. The generated fragment header lists its bind origins. Set `emit_fragments: false` to write only expanded templates. Run `verdict-gen --check` to check both kinds of SQL for drift.
+`verdict.is_authorized` returns a boolean you can use in projections, `CASE` expressions, joins, recursive queries, and filters on reads or writes. With one outer column, Verdict defaults to a set-based membership check. Set `correlated => true` to use an `EXISTS` check against the current row. Two outer columns use correlation automatically.
+
+`verdict.authorized_ids` returns a one-column subquery of distinct IDs. Use a bare entity type in the slot to project. For example, use the subquery with `IN` or join to it as `permitted(id)`.
+
+```sql
+SELECT d.id
+FROM documents AS d
+JOIN verdict.authorized_ids(User(sqlc.arg(actor_id)), 'read', Document,
+    organization => sqlc.arg(organization_id)) AS permitted(id) ON permitted.id = d.id;
+```
+
+Use `JOIN LATERAL` when a call argument references a preceding table alias in the join.
+
+Wrap bound values as `Type(expression)` and write the action in single quotes. Expressions can be PostgreSQL positional parameters such as `$1`, named parameters such as `:actor_id` or `@actor_id`, `sqlc.arg` or `sqlc.narg` calls, or qualified columns such as `d.id`. Specify the PostgreSQL type with `Document(d.id::uuid)` when the rules reached by the call map the entity to columns with different storage types. In a correlated or set-based check, this declares the type of the outer column so Verdict can compare it directly.
+
+Bind policy globals with `name => expression` at each call that uses them. Any call that reaches an `@context` relation fails generation with a source location. To let query-local CTEs supply unqualified `@table` names, set `sql.use_search_path: true`.
+
+For a custom build pipeline, create a generator with `sqlgen.New(sqlgen.Config{Policy: policySource})` and call `InlineSQL(filename, sqlText)` on your query text. The generator also exposes `IsAuthorized`, `AuthorizedIDs`, and `FilterIDs` for composing SQL in Go. Generated SQL includes policy constants as literals and preserves your query parameters.
 
 ### Compile SQL with caller-supplied parameters
 
@@ -276,6 +301,7 @@ result, err := general.Query(ctx, verdict.Query{
 | Package | Role |
 | :------ | :--- |
 | [`useverdict.dev/go/verdict`](.) | Authorization and general program clients (`Authorize`, `Enforce`, `Enumerate`, `Filter`, `Check`, `Query`, `Prove`, `SQL`) |
+| [`useverdict.dev/go/verdict/sqlgen`](sqlgen) | Build-time PostgreSQL generation and SQL template expansion |
 | [`useverdict.dev/go/verdict/postgres`](postgres) | Driver-neutral PostgreSQL backend (`NewBackend`, `NewSQLCompiler`) |
 | [`useverdict.dev/go/verdict/pgx`](pgx) | `pgx/v5` adapter (`NewBackend`, `WithPool`, `WithConn`, `WithTx`) |
 | [`useverdict.dev/go/verdict/stdsql`](stdsql) | `database/sql` PostgreSQL adapter (`NewBackend`, `WithDB`, `WithConn`, `WithTx`) |

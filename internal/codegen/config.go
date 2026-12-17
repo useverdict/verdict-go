@@ -36,7 +36,30 @@ type goConfig struct {
 	TestPackage        string                    `yaml:"test_package"`
 	Authorize          map[string]resourceConfig `yaml:"authorize"`
 	Queries            []queryConfig             `yaml:"queries"`
-	sqlOuter           string
+}
+
+type sqlConfig struct {
+	SQLComments        bool              `yaml:"sql_comments"`
+	DefensiveCollation bool              `yaml:"defensive_collation"`
+	UseSearchPath      bool              `yaml:"use_search_path"`
+	Inline             []sqlInlineConfig `yaml:"inline"`
+}
+
+type sqlInlineConfig struct {
+	Src string `yaml:"src"`
+	Out string `yaml:"out"`
+}
+
+func (c sqlConfig) validate() error {
+	if len(c.Inline) == 0 {
+		return fmt.Errorf("sql.inline requires at least one template")
+	}
+	for i, entry := range c.Inline {
+		if strings.TrimSpace(entry.Src) == "" || strings.TrimSpace(entry.Out) == "" {
+			return fmt.Errorf("sql.inline[%d] requires src and out paths", i)
+		}
+	}
+	return nil
 }
 
 type resourceConfig struct {
@@ -94,8 +117,6 @@ func readConfig(source []byte) (config, error) {
 					Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5",
 					UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
 				}
-			case "sql":
-				c.SQL = &sqlConfig{Out: "sql", PlaceholderStyle: "postgres", EmitFragments: true, SQLVariants: "specialized", MaxVariants: defaultMaxVariants}
 			}
 		}
 	}
@@ -167,7 +188,7 @@ func (c config) validate() error {
 			}
 		}
 	}
-	return validateEntries(g.Authorize, g.Queries, false)
+	return validateEntries(g.Authorize, g.Queries)
 }
 
 func validateVariants(target, mode string, limit int) error {
@@ -180,7 +201,7 @@ func validateVariants(target, mode string, limit int) error {
 	return nil
 }
 
-func validateEntries(authorize map[string]resourceConfig, queries []queryConfig, standalone bool) error {
+func validateEntries(authorize map[string]resourceConfig, queries []queryConfig) error {
 	if len(authorize)+len(queries) == 0 {
 		return fmt.Errorf("declare at least one authorization resource or query")
 	}
@@ -196,13 +217,13 @@ func validateEntries(authorize map[string]resourceConfig, queries []queryConfig,
 			return err
 		}
 		for _, op := range entry.Operations {
-			if _, exists := methods[op]; !exists && !(standalone && op == "sql.is_authorized_correlated") {
+			if _, exists := methods[op]; !exists {
 				return fmt.Errorf("unknown operation %q for %s", op, name)
 			}
 		}
 	}
 	for _, q := range queries {
-		if !identifier.MatchString(q.Name) || !standalone && !token.IsExported(q.Name) || q.Query == "" ||
+		if !identifier.MatchString(q.Name) || !token.IsExported(q.Name) || q.Query == "" ||
 			(q.Mode != "check" && q.Mode != "query") {
 			return fmt.Errorf("invalid query entry %q", q.Name)
 		}

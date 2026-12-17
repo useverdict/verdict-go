@@ -11,14 +11,111 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const listAuditable = `-- name: ListAuditable :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  "d"."id" IN (
+    SELECT DISTINCT CASE WHEN (allow_row."document") COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (allow_row."document")::uuid END
+    FROM (
+      -- Via: allow("audit") -> document_grant
+      SELECT (sqlc_document_grants_row."document_id")::text COLLATE "C"
+      FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+      WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+      AND sqlc_document_grants_row."document_id" IS NOT NULL
+      AND sqlc_document_grants_row."organization_id" = $2::uuid
+      UNION ALL
+      -- Via: allow("audit") -> legacy_grant
+      SELECT sqlc_legacy_grants_row."document_id"::text COLLATE "C"
+      FROM "public"."sqlc_legacy_grants" AS sqlc_legacy_grants_row
+      WHERE sqlc_legacy_grants_row."actor_id" = $1::uuid
+      AND sqlc_legacy_grants_row."document_id" IS NOT NULL
+      AND sqlc_legacy_grants_row."organization_id" = $2::uuid
+    ) AS allow_row("document")
+    WHERE (CASE WHEN (allow_row."document") COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (allow_row."document")::uuid END) IS NOT NULL
+  )
+)
+ORDER BY d.id
+`
+
+type ListAuditableParams struct {
+	ActorID        pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+func (q *Queries) ListAuditable(ctx context.Context, arg ListAuditableParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listAuditable, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReadFanout = `-- name: ListReadFanout :many
+SELECT u.id AS actor_id, d.id AS document_id
+FROM sqlc_users AS u
+CROSS JOIN sqlc_documents AS d
+WHERE (
+  ("u"."id" IS NOT NULL
+    AND "d"."id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."organization_id" = $1::uuid
+        AND sqlc_document_grants_row."document_id" = "d"."id"
+        AND sqlc_document_grants_row."actor_id" = "u"."id"
+      )))
+)
+ORDER BY u.id, d.id
+`
+
+type ListReadFanoutRow struct {
+	ActorID    pgtype.UUID
+	DocumentID pgtype.UUID
+}
+
+func (q *Queries) ListReadFanout(ctx context.Context, organizationID pgtype.UUID) ([]ListReadFanoutRow, error) {
+	rows, err := q.db.Query(ctx, listReadFanout, organizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReadFanoutRow
+	for rows.Next() {
+		var i ListReadFanoutRow
+		if err := rows.Scan(&i.ActorID, &i.DocumentID); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listReadable = `-- name: ListReadable :many
 
-SELECT m.id
-FROM sqlc_documents AS m
+SELECT d.id
+FROM sqlc_documents AS d
 WHERE (
   -- Via: allow("read") -> document_grant
   -- A document grant applies within its organization.
-  "m"."id" IN (
+  "d"."id" IN (
     SELECT DISTINCT sqlc_document_grants_row."document_id"
     FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
     WHERE sqlc_document_grants_row."actor_id" = $1::uuid
@@ -26,7 +123,7 @@ WHERE (
     AND sqlc_document_grants_row."organization_id" = $2::uuid
   )
 )
-ORDER BY m.id
+ORDER BY d.id
 `
 
 type ListReadableParams struct {
@@ -57,19 +154,21 @@ func (q *Queries) ListReadable(ctx context.Context, arg ListReadableParams) ([]p
 }
 
 const listReadableCorrelated = `-- name: ListReadableCorrelated :many
-SELECT m.id
-FROM sqlc_documents AS m
-WHERE (("m"."id" IS NOT NULL
-  AND (EXISTS (
-      -- Via: allow("read") -> document_grant
-      -- A document grant applies within its organization.
-      SELECT 1
-      FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
-      WHERE sqlc_document_grants_row."actor_id" = $1::uuid
-      AND sqlc_document_grants_row."organization_id" = $2::uuid
-      AND sqlc_document_grants_row."document_id" = "m"."id"
-    ))))
-ORDER BY m.id
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  ("d"."id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+        AND sqlc_document_grants_row."organization_id" = $2::uuid
+        AND sqlc_document_grants_row."document_id" = "d"."id"
+      )))
+)
+ORDER BY d.id
 `
 
 type ListReadableCorrelatedParams struct {
@@ -79,6 +178,321 @@ type ListReadableCorrelatedParams struct {
 
 func (q *Queries) ListReadableCorrelated(ctx context.Context, arg ListReadableCorrelatedParams) ([]pgtype.UUID, error) {
 	rows, err := q.db.Query(ctx, listReadableCorrelated, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReadableDetails = `-- name: ListReadableDetails :many
+SELECT d.id,
+    (
+      -- Via: allow("edit") -> document_edit
+      "d"."id" IN (
+        SELECT DISTINCT sqlc_document_edits_row."document_id"
+        FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
+        WHERE sqlc_document_edits_row."actor_id" = $1::uuid
+        AND sqlc_document_edits_row."document_id" IS NOT NULL
+        AND sqlc_document_edits_row."organization_id" = $2::uuid
+      )
+    )::boolean AS can_edit,
+    CASE WHEN (
+      -- Via: allow("describe") -> document_grant
+      "d"."id" IN (
+        SELECT DISTINCT sqlc_document_grants_row."document_id"
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+        AND sqlc_document_grants_row."document_id" IS NOT NULL
+        AND sqlc_document_grants_row."organization_id" IS NOT NULL
+      )
+    )
+        THEN true ELSE false END AS can_describe,
+    parent.id AS readable_parent_id
+FROM sqlc_documents AS d
+LEFT JOIN sqlc_documents AS parent ON parent.id = d.parent_id
+    AND (
+      ("parent"."id" IS NOT NULL
+        AND (EXISTS (
+            -- Via: allow("read") -> document_grant
+            -- A document grant applies within its organization.
+            SELECT 1
+            FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+            WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+            AND sqlc_document_grants_row."organization_id" = $2::uuid
+            AND sqlc_document_grants_row."document_id" = "parent"."id"
+          )))
+    )
+WHERE (
+  -- Via: allow("read") -> document_grant
+  -- A document grant applies within its organization.
+  "d"."id" IN (
+    SELECT DISTINCT sqlc_document_grants_row."document_id"
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = $2::uuid
+  )
+)
+ORDER BY d.id
+`
+
+type ListReadableDetailsParams struct {
+	ActorID        pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+type ListReadableDetailsRow struct {
+	ID               pgtype.UUID
+	CanEdit          bool
+	CanDescribe      bool
+	ReadableParentID pgtype.UUID
+}
+
+func (q *Queries) ListReadableDetails(ctx context.Context, arg ListReadableDetailsParams) ([]ListReadableDetailsRow, error) {
+	rows, err := q.db.Query(ctx, listReadableDetails, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListReadableDetailsRow
+	for rows.Next() {
+		var i ListReadableDetailsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.CanEdit,
+			&i.CanDescribe,
+			&i.ReadableParentID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReadableIn = `-- name: ListReadableIn :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE d.id IN (
+  SELECT allowed.value AS "value"
+  FROM (
+    -- Via: allow("read") -> document_grant
+    -- A document grant applies within its organization.
+    SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = $2::uuid
+  ) AS allowed
+)
+ORDER BY d.id
+`
+
+type ListReadableInParams struct {
+	ActorID        pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+func (q *Queries) ListReadableIn(ctx context.Context, arg ListReadableInParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReadableIn, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReadableJoin = `-- name: ListReadableJoin :many
+SELECT d.id
+FROM sqlc_documents AS d
+JOIN (
+  SELECT allowed.value AS "value"
+  FROM (
+    -- Via: allow("read") -> document_grant
+    -- A document grant applies within its organization.
+    SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = $2::uuid
+  ) AS allowed
+) AS permitted(id)
+    ON permitted.id = d.id
+ORDER BY d.id
+`
+
+type ListReadableJoinParams struct {
+	ActorID        pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+func (q *Queries) ListReadableJoin(ctx context.Context, arg ListReadableJoinParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReadableJoin, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReadableTree = `-- name: ListReadableTree :many
+WITH RECURSIVE walk(id) AS (
+    SELECT root.id
+    FROM sqlc_documents AS root
+    WHERE root.parent_id IS NULL
+      AND (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        "root"."id" IN (
+          SELECT DISTINCT sqlc_document_grants_row."document_id"
+          FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+          WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+          AND sqlc_document_grants_row."document_id" IS NOT NULL
+          AND sqlc_document_grants_row."organization_id" = $2::uuid
+        )
+      )
+    UNION
+    SELECT child.id
+    FROM sqlc_documents AS child
+    JOIN walk ON walk.id = child.parent_id
+    WHERE (
+      -- Via: allow("read") -> document_grant
+      -- A document grant applies within its organization.
+      "child"."id" IN (
+        SELECT DISTINCT sqlc_document_grants_row."document_id"
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = $1::uuid
+        AND sqlc_document_grants_row."document_id" IS NOT NULL
+        AND sqlc_document_grants_row."organization_id" = $2::uuid
+      )
+    )
+)
+SELECT id FROM walk ORDER BY id
+`
+
+type ListReadableTreeParams struct {
+	ActorID        pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+func (q *Queries) ListReadableTree(ctx context.Context, arg ListReadableTreeParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReadableTree, arg.ActorID, arg.OrganizationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listReaders = `-- name: ListReaders :many
+SELECT DISTINCT g.actor_id
+FROM sqlc_document_grants AS g
+WHERE (
+  ("g"."actor_id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."document_id" = $1::uuid
+        AND sqlc_document_grants_row."organization_id" = "g"."organization_id"
+        AND sqlc_document_grants_row."actor_id" = "g"."actor_id"
+      )))
+)
+ORDER BY g.actor_id
+`
+
+func (q *Queries) ListReaders(ctx context.Context, documentID pgtype.UUID) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listReaders, documentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []pgtype.UUID
+	for rows.Next() {
+		var actor_id pgtype.UUID
+		if err := rows.Scan(&actor_id); err != nil {
+			return nil, err
+		}
+		items = append(items, actor_id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listServiceReadable = `-- name: ListServiceReadable :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  -- Via: allow("read") -> service_grant
+  "d"."id" IN (
+    SELECT DISTINCT sqlc_service_grants_row."document_id"
+    FROM "public"."sqlc_service_grants" AS sqlc_service_grants_row
+    WHERE sqlc_service_grants_row."service_id" = $1::uuid
+    AND sqlc_service_grants_row."document_id" IS NOT NULL
+    AND sqlc_service_grants_row."organization_id" = $2::uuid
+  )
+)
+ORDER BY d.id
+`
+
+type ListServiceReadableParams struct {
+	ServiceID      pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+func (q *Queries) ListServiceReadable(ctx context.Context, arg ListServiceReadableParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listServiceReadable, arg.ServiceID, arg.OrganizationID)
 	if err != nil {
 		return nil, err
 	}

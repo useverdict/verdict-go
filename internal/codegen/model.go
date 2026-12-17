@@ -191,10 +191,8 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 	if err := unique(names, "client method"); err != nil {
 		return nil, err
 	}
-	if cfg.sqlOuter == "" {
-		if err := b.validateNames(); err != nil {
-			return nil, err
-		}
+	if err := b.validateNames(); err != nil {
+		return nil, err
 	}
 	return b.model, nil
 }
@@ -327,7 +325,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
 		}},
 		Mode: pg.Bindings, Distinct: true, Runtime: b.runtime, Parameterized: []int{0},
-		ContextIDs: b.contextIDMode(), NativeArrayBinds: b.Config.sqlOuter != "",
+		ContextIDs: b.contextIDMode(),
 	}
 	queryTags := make(map[int]string)
 	if b.Config.SQLVariants == "shared" {
@@ -354,11 +352,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	case "sql.is_authorized":
 		req.Fragment = true
 		req.Distinct = false
-		outer := outerColumn
-		if b.Config.sqlOuter != "" {
-			outer = b.Config.sqlOuter
-		}
-		req.Outer = &pg.OuterColumn{Reference: outer, Direct: b.Config.sqlOuter != "" && correlated, TypedColumn: column}
+		req.Outer = &pg.OuterColumn{Reference: outerColumn, TypedColumn: column}
 		req.Correlated = correlated
 	case "sql.authorized_ids":
 		req.Fragment = true
@@ -498,7 +492,6 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 			Query: values.Atom{Name: atom.Name, Terms: slices.Clone(atom.Terms)}, Mode: mode,
 			Distinct: true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
 			MaxStorageVariants: limit, ContextIDs: b.contextIDMode(),
-			NativeArrayBinds: b.Config.sqlOuter != "",
 		}
 		positions, queryTags := make(map[int]string), make(map[int]string)
 		labels := make(map[int]string)
@@ -559,11 +552,7 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 }
 
 func (b *builder) variantLimitError(name string) error {
-	target := "go"
-	if b.Config.sqlOuter != "" {
-		target = "sql"
-	}
-	return fmt.Errorf("%s exceeds %s.max_variants (%d), increase the limit or use sql_variants: shared", name, target, b.Config.storageVariantLimit())
+	return fmt.Errorf("%s exceeds go.max_variants (%d), increase the limit or use sql_variants: shared", name, b.Config.storageVariantLimit())
 }
 
 func parameterNames(params []parameter) []string {

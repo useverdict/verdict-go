@@ -9,11 +9,35 @@ import (
 )
 
 type SqlcDocument struct {
-	ID pgtype.UUID
+	ID       pgtype.UUID
+	ParentID pgtype.UUID
+	Title    string
+}
+
+type SqlcDocumentEdit struct {
+	ActorID        pgtype.UUID
+	DocumentID     pgtype.UUID
+	OrganizationID pgtype.UUID
 }
 
 type SqlcDocumentGrant struct {
 	ActorID        pgtype.UUID
 	DocumentID     pgtype.UUID
 	OrganizationID pgtype.UUID
+}
+
+type SqlcLegacyGrant struct {
+	ActorID        pgtype.UUID
+	DocumentID     string
+	OrganizationID pgtype.UUID
+}
+
+type SqlcServiceGrant struct {
+	ServiceID      pgtype.UUID
+	DocumentID     pgtype.UUID
+	OrganizationID pgtype.UUID
+}
+
+type SqlcUser struct {
+	ID pgtype.UUID
 }

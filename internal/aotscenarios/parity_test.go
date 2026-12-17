@@ -688,7 +688,7 @@ func (tr *sqlTrace) take(t *testing.T) string {
 var sqlToken = regexp.MustCompile(`(?i:E)'(?:\\[\s\S]|''|[^'\\])*'|'(?:''|[^'])*'|"(?:""|[^"])*"|\$[0-9]+|[\p{L}_][\p{L}\p{M}\p{N}_$]*|[0-9]+(?:\.[0-9]+)?|[-+*/<>=~!@#%^&|?` + "`" + `:]+|\S`)
 
 func TestGeneratedSQLFiles(t *testing.T) {
-	for _, dir := range []string{"internal/verdict", "internal/verdictrecursive", "internal/verdictroles", "internal/verdictsql", "internal/verdictmono", "internal/verdictcompact", "internal/verdictcontext", "internal/verdictcontextstring", "general/sdk"} {
+	for _, dir := range []string{"internal/verdict", "internal/verdictrecursive", "internal/verdictroles", "internal/verdictsql", "internal/verdictmono", "internal/verdictcompact", "internal/verdictcontext", "internal/verdictcontextstring", "general/sdk", "invoice-approval", "item-role-lineage"} {
 		t.Run(dir, func(t *testing.T) {
 			files, err := filepath.Glob(filepath.Join(dir, "sql", "*.gen.sql"))
 			if err != nil || len(files) == 0 {
@@ -741,9 +741,10 @@ func TestGeneratedSQLFiles(t *testing.T) {
 	if count := strings.Count(filterSQL, `belongs_to_row."id" = filter_candidates.native`); count != 1 {
 		t.Errorf("Filter has %d candidate probes on the same mapped column, want one", count)
 	}
-	correlatedSQL := read(t, "sqlc/fragments/document_read_is_authorized_correlated.gen.sql")
-	if strings.Contains(correlatedSQL, `."document_id" IS NOT NULL`) ||
-		!strings.Contains(correlatedSQL, `."document_id" = "m"."id"`) {
+	_, correlatedSQL, found := strings.Cut(read(t, "sqlc/queries/list.gen.sql"), "-- name: ListReadableCorrelated :many\n")
+	correlatedSQL, _, _ = strings.Cut(correlatedSQL, "\n-- name:")
+	if !found || strings.Contains(correlatedSQL, `."document_id" IS NOT NULL`) ||
+		!strings.Contains(correlatedSQL, `."document_id" = "d"."id"`) {
 		t.Error("direct correlation should replace the mapped column null guard")
 	}
 
@@ -755,6 +756,34 @@ func TestGeneratedSQLFiles(t *testing.T) {
 	compact := read(t, "internal/verdictcompact/sql/query_documents.gen.sql")
 	if !strings.Contains(compact, "t1_tag") || !strings.Contains(compact, "subject (ServiceAccount or User) type") {
 		t.Fatalf("expected a tagged shared template:\n%s", compact)
+	}
+}
+
+func TestSQLCInlinePredicates(t *testing.T) {
+	// Match both symbolic binds and qualified columns so they cannot
+	// reappear as tautological comparisons after static specialization.
+	expression := `(sqlc\.(?:n?arg)\([a-z_]+\)(?:::[a-z]+)?|"[^"]+"\."[^"]+")`
+	equality := regexp.MustCompile(expression + `[ \t]*=[ \t]*` + expression)
+	for _, name := range []string{"list", "mutate"} {
+		sql := read(t, "sqlc/queries/"+name+".gen.sql")
+		for _, match := range equality.FindAllStringSubmatch(sql, -1) {
+			if match[1] == match[2] {
+				t.Errorf("%s contains redundant equality %s", name, match[0])
+			}
+		}
+	}
+	sql := read(t, "sqlc/queries/list.gen.sql")
+	_, fanout, _ := strings.Cut(sql, "-- name: ListReadFanout :many\n")
+	fanout, mixed, _ := strings.Cut(fanout, "-- name: ListAuditable :many\n")
+	for _, want := range []string{`EXISTS (`, `."actor_id" = "u"."id"`, `."document_id" = "d"."id"`} {
+		if !strings.Contains(fanout, want) {
+			t.Errorf("fan-out should correlate both columns directly, missing %q", want)
+		}
+	}
+	if !strings.Contains(mixed, `"d"."id" IN (`) ||
+		!strings.Contains(mixed, `"sqlc_legacy_grants"`) ||
+		strings.Contains(mixed, `"d"."id"::`) {
+		t.Errorf("mixed storage should preserve UUID membership on the outer column:\n%s", mixed)
 	}
 }
 
@@ -797,12 +826,9 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 	check("internal/verdictcontext/sql/organization_access_authorize.gen.sql",
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
-	check("context/sql/organization_access_authorize.gen.sql",
-		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
-	)
 	check("sqlc/queries/list.gen.sql",
-		`(?m)^WHERE \(\n  -- Via: `,
-		`-- A document grant applies within its organization\.\n +SELECT`,
+		`(?m)^WHERE \(\n {2}-- Via: allow\("read"\) -> document_grant\s*\n`,
+		`-- A document grant applies within its organization\.\n {2}"d"\."id" IN \(\n {4}SELECT`,
 	)
 }
 

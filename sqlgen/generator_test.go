@@ -1,0 +1,110 @@
+package sqlgen_test
+
+import (
+	"strings"
+	"testing"
+
+	"useverdict.dev/go/verdict/sqlgen"
+)
+
+const policy = `
+@database("postgres")
+@profile("authorization")
+declare $org: Organization;
+declare $correlated: Organization;
+@table("grants", actor_id: "uuid", document_id: "uuid", organization_id: "uuid")
+declare grant(User, Document, Organization);
+@context declare session(User, Document);
+allow(user, "view", document) if grant(user, document, organization);
+allow(user, "edit", document) if grant(user, document, $org);
+allow(user, "push", document) if grant(user, document, $correlated);
+allow(user, "context", document) if session(user, document);
+`
+
+func TestInlinePolicyDependencies(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, call, want, err string
+	}{
+		{"independent", "User($7), 'view', Document(d.id)", " IN (\n      SELECT DISTINCT", ""},
+		{"correlated", "User($7), 'view', Document(d.id), correlated => true", "EXISTS (", ""},
+		{"bound", "User($7), 'view', Document($9)", "$9::uuid", ""},
+		{"global", "User($7), 'edit', Document(d.id), org => d.organization_id", `"d"."organization_id"`, ""},
+		{"global and option", "User($7), 'push', Document(d.id), $correlated => $8, correlated => true", "$8::uuid", ""},
+		{"typed option name", "User($7), 'push', Document(d.id), correlated => Organization(:org)", ":org::uuid", ""},
+		{"missing global", "User($7), 'edit', Document(d.id)", "", "missing runtime binding $org"},
+		{"context", "User($7), 'context', Document(d.id)", "", "@context relation session/2"},
+		{"unknown type", "Unknown($7), 'view', Document(d.id)", "", "unknown concrete policy type"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			sql, err := g.InlineSQL("queries.sql", "SELECT\n  verdict.is_authorized("+tc.call+")")
+			if tc.err != "" {
+				if err == nil || !strings.HasPrefix(err.Error(), "queries.sql:2:3: ") || !strings.Contains(err.Error(), tc.err) {
+					t.Fatalf("expected diagnostic %q, got %v", tc.err, err)
+				}
+				return
+			}
+			if err != nil || !strings.Contains(sql, tc.want) || strings.Contains(sql, "verdict_outer") ||
+				!strings.Contains(sql, "$7::uuid") || strings.Contains(sql, " ~ ") || strings.Contains(sql, "$1") {
+				t.Fatalf("expected native static SQL containing %q, got %s, %v", tc.want, sql, err)
+			}
+		})
+	}
+}
+
+func TestStaticSQLUsesEscapedLiteralsAndCallerBinds(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: `
+		@database("postgres")
+		@table("grants", actor: "uuid", document: "uuid", role: "text", action: "text")
+		declare grant(User, Document, string, string);
+		allow(user, action, document) if grant(user, document, "owner's\\role $19", action);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := sqlgen.Input{Type: "User", Expr: "sqlc.arg(actor)::uuid"}
+	candidates := sqlgen.Input{Type: "Document", Expr: "$9::uuid[]"}
+	sql, err := g.FilterIDs(actor, "it's\\valid", candidates, sqlgen.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"sqlc.arg(actor)::uuid", "$9::uuid[]", "E'owner''s\\\\role $19'", "E'it''s\\\\valid'"} {
+		if !strings.Contains(sql, want) {
+			t.Errorf("missing %q in %s", want, sql)
+		}
+	}
+	if strings.Contains(sql, "sqlc.arg(actor)::uuid::") || strings.Contains(sql, "$1::") {
+		t.Fatalf("unexpected bind or cast in %s", sql)
+	}
+}
+
+func TestMixedPhysicalTypeRequiresExplicitCast(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: policy + `
+		@table("legacy_grants", actor_id: "uuid", document_id: "text")
+		declare legacy_grant(User, Document);
+		allow(user, "audit", document) if legacy_grant(user, document);
+		allow(user, "audit", document) if grant(user, document, organization);
+	`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	view := "SELECT verdict.is_authorized(User($1), 'view', Document(d.id))"
+	if got, err := g.InlineSQL("view.sql", view); err != nil || !strings.Contains(got, `"d"."id" IN (`) || strings.Contains(got, "legacy_grants") {
+		t.Fatalf("expected native UUID membership on the reachable mapping, got %s, %v", got, err)
+	}
+	sql := strings.Replace(view, "'view'", "'audit'", 1)
+	if _, err := g.InlineSQL("mixed.sql", sql); err == nil || !strings.Contains(err.Error(), "mixed.sql:1:8: resource: policy type Document has mixed PostgreSQL storage") {
+		t.Fatalf("expected mixed storage diagnostic, got %v", err)
+	}
+	got, err := g.InlineSQL("mixed.sql", strings.Replace(sql, "d.id", "d.id::uuid", 1))
+	if err != nil || !strings.Contains(got, `"d"."id" IN (`) || strings.Contains(got, `"d"."id"::`) {
+		t.Fatalf("expected the UUID hint to preserve the bare outer column, got %s, %v", got, err)
+	}
+	got, err = g.InlineSQL("mixed.sql", strings.Replace(sql, "d.id", "d.id::text", 1))
+	if err != nil || !strings.Contains(got, `"d"."id"::text COLLATE "C" IN (`) {
+		t.Fatalf("expected text membership, got %s, %v", got, err)
+	}
+}
