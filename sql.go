@@ -14,14 +14,21 @@ import (
 
 // SQLColumn is a validated reference to a caller-owned outer query column.
 type SQLColumn struct {
-	reference string
-	qualifier string
+	reference    string
+	qualifier    string
+	physicalType string
 }
 
 // Column identifies an outer query column for SQLComposer.IsAuthorized.
 func Column(reference, qualifier string) (SQLColumn, error) {
 	quoted, err := pg.FragmentIdentifier(reference, 3)
-	return SQLColumn{quoted, qualifier}, err
+	return SQLColumn{reference: quoted, qualifier: qualifier}, err
+}
+
+// WithPhysicalType supplies the PostgreSQL type of this column.
+func (c SQLColumn) WithPhysicalType(physicalType string) SQLColumn {
+	c.physicalType = physicalType
+	return c
 }
 
 // TraversalDirection controls how SQLComposer.IsAuthorized seeds recursive hierarchies.
@@ -38,7 +45,9 @@ const (
 
 // SQLOptions supplies the caller's bind offset and captured inputs for a fragment.
 type SQLOptions struct {
-	StartParameter  int
+	StartParameter int
+	// PhysicalType sets the output type or the type of a single outer column.
+	// SQLColumn.WithPhysicalType takes precedence for an outer column.
 	PhysicalType    string
 	Column          string
 	ContextFacts    []Fact
@@ -186,26 +195,35 @@ func (c *AuthorizationClient) SQL() SQLComposer { return SQLComposer{c.preparedP
 
 // AuthorizedIDs returns a distinct one-column SELECT for one typed placeholder.
 func (c SQLComposer) AuthorizedIDs(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
-	return c.compile([]EnumArg{actor, action, resource}, SQLColumn{}, nil, opts)
+	return c.compile([]EnumArg{actor, action, resource}, [3]SQLColumn{}, nil, opts)
 }
 
-// IsAuthorized returns an authorization predicate for an actor or resource column.
+// IsAuthorized returns an authorization predicate for outer actor and resource columns.
+// At least one argument must be an outer column. Two outer columns are correlated directly.
 func (c SQLComposer) IsAuthorized(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
 	args := []EnumArg{actor, action, resource}
-	var column SQLColumn
+	var columns [3]SQLColumn
 	for i, arg := range args {
 		if reference, ok := arg.(SQLColumn); ok {
-			if i == 1 || reference.reference == "" || column.reference != "" {
-				return SQLFragment{}, engine.Invalid("invalid-column", "exists requires one actor or resource column")
+			if i == 1 || reference.reference == "" {
+				return SQLFragment{}, engine.Invalid("invalid-column", "IsAuthorized requires a valid actor or resource column")
 			}
-			column = reference
+			columns[i] = reference
 			args[i] = Typed(reference.qualifier)
 		}
 	}
-	if column.reference == "" {
-		return SQLFragment{}, engine.Invalid("invalid-column", "exists requires one actor or resource column")
+	if columns[0].reference == "" && columns[2].reference == "" {
+		return SQLFragment{}, engine.Invalid("invalid-column", "IsAuthorized requires an actor or resource column")
 	}
-	return c.compile(args, column, nil, opts)
+	if columns[0].reference != "" && columns[2].reference != "" {
+		if opts.PhysicalType != "" {
+			return SQLFragment{}, engine.Invalid("invalid-physical-type", "specify physical types on each SQLColumn when correlating two columns")
+		}
+		if !strings.Contains(columns[0].reference, ".") || !strings.Contains(columns[2].reference, ".") {
+			return SQLFragment{}, engine.Invalid("invalid-column", "direct correlated SQL requires qualified outer columns")
+		}
+	}
+	return c.compile(args, columns, nil, opts)
 }
 
 // Filter returns a one-column SELECT for the candidate IDs that pass authorization.
@@ -214,10 +232,10 @@ func (c SQLComposer) Filter(actor, action EnumArg, candidates SQLParameter, opts
 	if candidates.Qualifier() == "" {
 		return SQLFragment{}, engine.Invalid("invalid-parameter", "uninitialized candidate parameter")
 	}
-	return c.compile([]EnumArg{actor, action, Typed(candidates.Qualifier())}, SQLColumn{}, &candidates, opts)
+	return c.compile([]EnumArg{actor, action, Typed(candidates.Qualifier())}, [3]SQLColumn{}, &candidates, opts)
 }
 
-func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQLParameter, opts SQLOptions) (SQLFragment, error) {
+func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates *SQLParameter, opts SQLOptions) (SQLFragment, error) {
 	switch opts.Traversal {
 	case TraversalAuto, TraversalFromResource, TraversalFromActor:
 	default:
@@ -226,13 +244,24 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQ
 	if !c.program.authorization {
 		return SQLFragment{}, engine.Invalid("invalid-argument", "SQL fragments require the authorization profile")
 	}
-	terms, qualifier, position, err := fragmentQuery(args)
+	both := references[0].reference != "" && references[2].reference != ""
+	terms, qualifier, position, err := fragmentQuery(args, both)
 	if err != nil {
 		return SQLFragment{}, err
 	}
+	reference := references[position]
+	relation := engine.Relation{Name: "authorize", Arity: 3}
 	if qualifier == "" && reference.reference != "" {
-		qualifier = c.program.plan.InferQualifier(engine.Relation{Name: "authorize", Arity: 3}, position)
+		qualifier = c.program.plan.InferQualifier(relation, position)
 		terms[position] = TypedVar(qualifier, "value")
+	}
+	actorQualifier := references[0].qualifier
+	if both && actorQualifier == "" {
+		actorQualifier = c.program.plan.InferQualifier(relation, 0)
+		if actorQualifier == "" {
+			return SQLFragment{}, engine.Invalid("invalid-column", "SQL fragments require a logical type qualifier for the actor column")
+		}
+		terms[0] = TypedVar(actorQualifier, "actor")
 	}
 	if qualifier == "" {
 		return SQLFragment{}, engine.Invalid("invalid-column", "SQL fragments require a logical type qualifier")
@@ -247,9 +276,23 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQ
 	if err := c.program.validateRequest(request); err != nil {
 		return SQLFragment{}, err
 	}
-	physical, err := c.physicalType(request, language.Tag(qualifier), opts.PhysicalType)
+	requestedPhysical := reference.physicalType
+	if requestedPhysical == "" {
+		requestedPhysical = opts.PhysicalType
+	}
+	physical, err := c.physicalType(request, language.Tag(qualifier), requestedPhysical)
 	if err != nil {
 		return SQLFragment{}, err
+	}
+	if both {
+		actor := references[0]
+		tag := language.Tag(actorQualifier)
+		actorPhysical, err := c.physicalType(request, tag, actor.physicalType)
+		if err != nil {
+			return SQLFragment{}, err
+		}
+		request.OuterActor = &pg.OuterColumn{Reference: actor.reference, Direct: true,
+			TypedColumn: pg.TypedColumn{Position: 0, Tag: tag, Physical: actorPhysical}}
 	}
 	start := opts.StartParameter
 	if start == 0 {
@@ -281,10 +324,10 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQ
 	request.Distinct, request.Fragment, request.Start = !exists, true, start
 	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
 	if exists {
-		request.Correlated = opts.Correlated
+		request.Correlated = opts.Correlated || both
 		request.Traversal = string(opts.Traversal)
-		direct := opts.DirectOuterColumn || len(mapping) != 0 && opts.Correlated && strings.Contains(reference.reference, ".")
-		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: direct && opts.Correlated, TypedColumn: typed}
+		direct := both || opts.DirectOuterColumn || len(mapping) != 0 && opts.Correlated && strings.Contains(reference.reference, ".")
+		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: direct && request.Correlated, TypedColumn: typed}
 	} else {
 		request.Projection = &typed
 		if candidates != nil {
@@ -340,12 +383,16 @@ func (c SQLComposer) verify(fragment SQLFragment) (SQLFragment, error) {
 	return fragment, nil
 }
 
-func fragmentQuery(args []EnumArg) ([]Term, string, int, error) {
+func fragmentQuery(args []EnumArg, bothColumns bool) ([]Term, string, int, error) {
 	terms := make([]Term, len(args))
 	qualifier, position := "", -1
 	for i, argument := range args {
 		switch term := argument.(type) {
 		case placeholder:
+			if bothColumns && i == 0 {
+				terms[i] = TypedVar(string(term), "actor")
+				continue
+			}
 			if position >= 0 {
 				return nil, "", 0, engine.Invalid("invalid-argument", "SQL fragment requires exactly one placeholder")
 			}

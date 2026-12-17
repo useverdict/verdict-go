@@ -2,6 +2,7 @@ package pg
 
 import (
 	"fmt"
+	"maps"
 	"strconv"
 	"strings"
 
@@ -18,10 +19,10 @@ func allocateName(reserved map[string]bool, name string) string {
 	return name
 }
 
-// Only the caller's qualifier can be shadowed across the correlation.
+// Correlated references must resolve to the caller's qualifiers.
 func (r *renderer) alias(name string) string {
-	if name == r.outerQualifier {
-		return "verdict_local_" + name[:min(len(name), 49)]
+	if r.outerQualifiers[name] {
+		return allocateName(maps.Clone(r.outerQualifiers), "verdict_local_"+name[:min(len(name), 49)])
 	}
 	return name
 }

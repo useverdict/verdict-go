@@ -53,6 +53,7 @@ type Request struct {
 	Start            int
 	Fragment         bool
 	Outer            *OuterColumn
+	OuterActor       *OuterColumn // Optional second column for direct actor and resource correlation.
 	Correlated       bool
 	Traversal        string
 	Projection       *TypedColumn
@@ -112,7 +113,7 @@ type renderer struct {
 	gateInput          *TypedColumn
 	candidateNeedsText bool
 	outerName          string
-	outerQualifier     string
+	outerQualifiers    map[string]bool
 	gates              []string
 	deduplicateSeeds   map[engine.Relation]bool
 	outerSources       map[engine.Relation]int
@@ -153,19 +154,22 @@ func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) 
 func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, scopeProof, inlineMembership, nativeCandidates bool) (Statement, error) {
 	r := renderer{plan: plan, request: request, names: make(map[engine.Relation]string), proof: request.Mode == Proof}
 	reserved := make(map[string]bool)
-	if outer := request.Outer; outer != nil && outer.Direct {
+	r.outerQualifiers = make(map[string]bool, 2)
+	for _, outer := range []*OuterColumn{request.Outer, request.OuterActor} {
+		if outer == nil || !outer.Direct {
+			continue
+		}
 		parts := strings.Split(outer.Reference, ".")
 		if len(parts) < 2 {
 			return Statement{}, engine.Invalid("invalid-column", "direct correlated SQL requires a qualified outer column")
 		}
-		r.outerQualifier = strings.Trim(parts[len(parts)-2], `"`)
-		reserved[r.outerQualifier] = true
+		qualifier := strings.Trim(parts[len(parts)-2], `"`)
+		r.outerQualifiers[qualifier] = true
+		reserved[qualifier] = true
 	}
 	r.candidateTag = candidateTag(request.Candidates)
 	r.scanAliases = map[string]bool{r.alias("recursive_row"): true, r.alias(allowedRow): true}
-	if r.outerQualifier != "" {
-		r.scanAliases[r.outerQualifier] = true
-	}
+	maps.Copy(r.scanAliases, r.outerQualifiers)
 	root := engine.Of(request.Query)
 	definitions := plan.Reachable(root)
 	if scopeProof && r.proof {
@@ -203,7 +207,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	}
 	if optimize {
 		input := queryDemands(request)
-		r.actorWalk = request.Outer != nil && request.Outer.Position == 2 && request.Traversal == "actor" &&
+		r.actorWalk = request.OuterActor == nil && request.Outer != nil && request.Outer.Position == 2 && request.Traversal == "actor" &&
 			slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.Recursive })
 		if r.actorWalk {
 			input[2].Query = 0
@@ -525,8 +529,9 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 		body = r.forwardSeeds(definition.Relation, walk.LinearStep, body)
 	}
 	if len(steps) != 0 {
-		body = "(" + body + ")\nUNION\nSELECT step.* FROM " + name + " AS " + r.alias("recursive_row") + " CROSS JOIN LATERAL (" +
-			strings.Join(steps, "\nUNION ALL\n") + ") AS step"
+		step := r.alias("step")
+		body = "(" + body + ")\nUNION\nSELECT " + step + ".* FROM " + name + " AS " + r.alias("recursive_row") + " CROSS JOIN LATERAL (" +
+			strings.Join(steps, "\nUNION ALL\n") + ") AS " + step
 	}
 	columns := r.relationColumns(definition.Relation)
 	if _, native := r.nativePositions[definition.Relation]; native {
@@ -547,7 +552,7 @@ func (r *renderer) definition(definition *engine.Definition) (string, []string, 
 
 func (r *renderer) source(relation engine.Relation, source language.Source) sqlArm {
 	alias := ""
-	if r.layouts != nil || r.outerQualifier != "" {
+	if r.layouts != nil || len(r.outerQualifiers) != 0 {
 		alias = r.scanAlias(source.Table)
 	}
 	table, terms, tests := r.sourceScan(relation, source, alias)
@@ -803,7 +808,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			tests = append(tests, r.equal(head[i], r.queryGround(input, r.request.Query.Terms[input].(values.GroundTerm))))
 		}
 		if gate && !r.clauseEnforces(clause, term, engine.Demand{Query: i + 1}) {
-			tests = append(tests, r.equal(head[i], r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))))
+			tests = append(tests, r.equal(head[i], r.gateArgument(i)))
 		}
 		if variable, ok := term.(values.Variable); ok && variable.Type != "" {
 			tests = checkTag(tests, head[i], variable.Type)
@@ -881,7 +886,7 @@ func (r *renderer) bindHeadDemand(clause engine.Clause, bound map[string]termSQL
 		}
 		if gate {
 			if i != r.gateInput.Position {
-				bound[variable.Name] = r.queryGround(i, r.request.Query.Terms[i].(values.GroundTerm))
+				bound[variable.Name] = r.gateArgument(i)
 			}
 			continue
 		}
@@ -1024,10 +1029,13 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 	}
 	if r.request.Outer != nil {
 		if r.request.Outer.Direct {
-			tests = r.correlate(tests, bound["value"])
+			tests = r.correlate(tests, bound["value"], r.request.Outer)
+			if actor := r.request.OuterActor; actor != nil {
+				tests = r.correlate(tests, bound["actor"], actor)
+			}
 			return "SELECT 1 FROM " + from + where(tests)
 		}
-		tests = r.correlate(append(tests, r.outerName+".value IS NOT NULL"), bound["value"])
+		tests = r.correlate(append(tests, r.outerName+".value IS NOT NULL"), bound["value"], r.request.Outer)
 		return "SELECT 1 FROM " + from + " CROSS JOIN " + r.outerName + where(tests)
 	}
 	if r.request.Mode == Bindings && len(r.gates) != 0 {
@@ -1061,22 +1069,24 @@ func (r *renderer) query(root engine.Relation, prefix string) string {
 	}
 }
 
-func (r *renderer) outerTerm() termSQL {
+func (r *renderer) outerTerm() termSQL { return r.outerColumnTerm(r.request.Outer) }
+
+func (r *renderer) outerColumnTerm(outer *OuterColumn) termSQL {
 	column := r.outerName + ".value"
-	if r.request.Outer.Direct {
-		column = r.request.Outer.Reference
+	if outer.Direct {
+		column = outer.Reference
 	}
 	value := column + "::text COLLATE \"C\""
-	if r.request.Outer.Physical == "boolean" {
+	if outer.Physical == "boolean" {
 		value = "CASE " + column + " WHEN TRUE THEN 'true'::text WHEN FALSE THEN 'false'::text END"
 	}
-	tag := literal(r.request.Outer.Tag)
-	if r.layouts != nil || r.request.Outer.Physical == "uuid" {
-		term := physicalTerm(tag, column, r.request.Outer.Physical)
-		term.rawText = r.request.Outer.Physical == "text"
+	tag := literal(outer.Tag)
+	if r.layouts != nil || outer.Physical == "uuid" {
+		term := physicalTerm(tag, column, outer.Physical)
+		term.rawText = outer.Physical == "text"
 		return term
 	}
-	return termSQL{tag: tag, value: value, rawText: r.request.Outer.Physical == "text"}
+	return termSQL{tag: tag, value: value, rawText: outer.Physical == "text"}
 }
 
 func (r *renderer) conditions(relation engine.Relation, terms []values.Term, alias string, bound map[string]termSQL, origin string) []string {
