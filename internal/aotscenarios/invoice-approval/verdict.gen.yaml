@@ -1,7 +1,8 @@
 version: 1
 policy: policy.vd
-sql:
-  out: sql
+go:
+  package: invoiceapproval
+  out: .
   queries:
     - name: MatchesBigint
       query: "approval_amount(user: User, invoice: Invoice, amount: int)"

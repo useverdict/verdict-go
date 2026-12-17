@@ -104,11 +104,9 @@ go:
       actions: "*"
       operations: [authorize, sql.is_authorized, sql.authorized_ids]
 sql:
-  out: fragments
-  authorize:
-    Folder:
-      actions: "*"
-      operations: [sql.is_authorized, sql.authorized_ids]
+  inline:
+    - src: folders.sql
+      out: queries/
 `
 	write := func(path, contents string) {
 		t.Helper()
@@ -119,7 +117,7 @@ sql:
 	readSQL := func() map[string][]byte {
 		t.Helper()
 		files := make(map[string][]byte)
-		for _, subdir := range []string{"internal/verdict/sql", "fragments"} {
+		for _, subdir := range []string{"internal/verdict/sql", "queries"} {
 			paths, err := filepath.Glob(filepath.Join(dir, subdir, "*.gen.sql"))
 			if err != nil || len(paths) == 0 {
 				t.Fatalf("no SQL files in %s: %v", subdir, err)
@@ -135,6 +133,7 @@ sql:
 	}
 	write(config, yaml)
 	write(policyPath, policy)
+	write(filepath.Join(dir, "folders.sql"), `SELECT f.id FROM folders AS f WHERE verdict.is_authorized(User($1), 'read', Folder(f.id));`)
 	if err := Generate(config, false); err != nil {
 		t.Fatal(err)
 	}
@@ -373,7 +372,7 @@ go:
 	}
 }
 
-func TestStandaloneSQLTarget(t *testing.T) {
+func TestSQLInlineOutputOwnership(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) {
 		t.Helper()
@@ -386,65 +385,59 @@ declare $org: Organization;
 @table("grants", actor: "uuid", document: "uuid", org: "uuid") declare grant(User, Document, Organization);
 allow(u, "read", d) if grant(u, d, $org);
 `)
-	write("list.sql.tmpl", `-- name: ListDocuments :many
-SELECT m.id FROM documents AS m WHERE /* verdict: document_read_is_authorized_correlated */;
+	write("list.sql", `-- name: ListDocuments :many
+SELECT m.id FROM documents AS m
+WHERE verdict.is_authorized(User(sqlc.arg(actor_id)), 'read', Document(m.id),
+                            org => sqlc.narg(org_id), correlated => true);
 `)
 	const yaml = `version: 1
 policy: policy.vd
 sql:
-  out: fragments
-  placeholder_style: sqlc
-  outer_column: m.id
-  parameters:
-    runtime:org: sqlc.narg(org_id)
-  authorize:
-    Document:
-      actions: [read]
-      operations: [sql.is_authorized, filter, authorize, sql.authorized_ids]
-  templates:
-    - src: list.sql.tmpl
+  inline:
+    - src: "*.sql"
+      out: "./"
 `
 	configPath := filepath.Join(dir, "verdict.gen.yaml")
 	write("verdict.gen.yaml", yaml)
 	if err := Generate(configPath, false); err != nil {
 		t.Fatal(err)
 	}
-	list, err := os.ReadFile(filepath.Join(dir, "list.gen.sql"))
+	outputPath := filepath.Join(dir, "list.gen.sql")
+	list, err := os.ReadFile(outputPath)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, expected := range []string{"-- name: ListDocuments :many", "WHERE (", "sqlc.arg(actor_id)::uuid", "sqlc.narg(org_id)::uuid", `"m"."id"`} {
+	for _, expected := range []string{sqlHeader, `-- Verdict config: "verdict.gen.yaml"`, "-- name: ListDocuments :many", "WHERE (", "sqlc.arg(actor_id)::uuid", "sqlc.narg(org_id)::uuid", `"m"."id"`} {
 		if !bytes.Contains(list, []byte(expected)) {
 			t.Errorf("missing %q in %s", expected, list)
 		}
 	}
-	if bytes.Contains(list, []byte("AS verdict_outer")) {
-		t.Fatalf("correlated SQL uses an outer wrapper: %s", list)
-	}
-	filter, err := os.ReadFile(filepath.Join(dir, "fragments", "document_read_filter.gen.sql"))
-	if err != nil || !bytes.Contains(filter, []byte("sqlc.arg(ids)::uuid[]")) {
-		t.Fatalf("candidate bind: %s, %v", filter, err)
-	}
-	if goFiles, _ := filepath.Glob(filepath.Join(dir, "*.go")); len(goFiles) != 0 {
-		t.Fatalf("standalone SQL generated Go files: %v", goFiles)
-	}
 	if err := Generate(configPath, true); err != nil {
 		t.Fatal(err)
 	}
-	write("list.sql.tmpl", "SELECT 1\nWHERE /* verdict: unknown */;\n")
-	if err := Generate(configPath, false); err == nil || !strings.Contains(err.Error(), "list.sql.tmpl:2:") {
-		t.Fatalf("expected a marker error with file and line, got %v", err)
+	write("other.gen.yaml", yaml)
+	if err := Generate(filepath.Join(dir, "other.gen.yaml"), false); err == nil || !strings.Contains(err.Error(), "owned by a different target") {
+		t.Fatalf("expected an output ownership error, got %v", err)
 	}
-	write("list.sql.tmpl", "SELECT 1 WHERE /* verdict: document_read_is_authorized */;\n")
-	write("verdict.gen.yaml", strings.Replace(yaml, "sql.is_authorized, filter, authorize, sql.authorized_ids", "sql.is_authorized", 1))
-	if err := Generate(configPath, true); err == nil {
-		t.Fatal("check accepted stale SQL")
+	write("list.sql", "SELECT 1\nWHERE verdict.unknown();\n")
+	if err := Generate(configPath, false); err == nil || !strings.HasPrefix(err.Error(), filepath.Join(dir, "list.sql")+":2:7:") {
+		t.Fatalf("expected a call error with file, line, and column, got %v", err)
+	}
+	if err := os.Remove(filepath.Join(dir, "list.sql")); err != nil {
+		t.Fatal(err)
+	}
+	write("other.gen.sql", sqlHeader+sqlOwnerPrefix+`"other.gen.yaml"`+"\n\nSELECT 2;\n")
+	if err := Generate(configPath, true); err == nil || !strings.Contains(err.Error(), "list.gen.sql: generated SQL differs") {
+		t.Fatalf("check accepted stale SQL: %v", err)
 	}
 	if err := Generate(configPath, false); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, "fragments", "document_read_filter.gen.sql")); !errors.Is(err, fs.ErrNotExist) {
-		t.Fatalf("stale filter remains: %v", err)
+	if _, err := os.Stat(outputPath); !errors.Is(err, fs.ErrNotExist) {
+		t.Fatalf("stale SQL remains: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "other.gen.sql")); err != nil {
+		t.Fatalf("output belonging to another config was removed: %v", err)
 	}
 }
 
@@ -476,7 +469,10 @@ allow(u, "read", d) if granted(u, d);
 // Suspended users cannot read.
 deny(u: User, _, _) if suspended(u);
 `, "{control}", "\r\x00\u2028"))
-	write("list.sql.tmpl", "-- name: List :many\nSELECT m.id FROM documents AS m WHERE /* verdict: document_read_is_authorized_correlated */;\n")
+	write("list.sql", `-- name: List :many
+SELECT m.id FROM documents AS m
+WHERE verdict.is_authorized(User(sqlc.arg(actor_id)), 'read', Document(m.id), correlated => true);
+`)
 	const yaml = `version: 1
 policy: policy.vd
 go:
@@ -486,15 +482,9 @@ go:
       actions: [read]
       operations: [authorize, sql.is_authorized]
 sql:
-  out: fragments
-  placeholder_style: sqlc
-  outer_column: m.id
-  authorize:
-    Document:
-      actions: [read]
-      operations: [sql.is_authorized_correlated]
-  templates:
-    - src: list.sql.tmpl
+  inline:
+    - src: list.sql
+      out: list.gen.sql
 `
 	generate := func(yaml string) {
 		t.Helper()
@@ -530,11 +520,8 @@ sql:
 	if read(can) != plainCan {
 		t.Fatal("sql.sql_comments also annotated the Go target")
 	}
-	for _, path := range []string{"list.gen.sql", "fragments/document_read_is_authorized_correlated.gen.sql"} {
-		body := read(path)
-		if !strings.Contains(body, "Suspended users cannot read.") || !strings.Contains(body, "sqlc.arg(actor_id)") {
-			t.Errorf("missing gate provenance or sqlc parameter in %s:\n%s", path, body)
-		}
+	if body := read("list.gen.sql"); !strings.Contains(body, "Suspended users cannot read.") || !strings.Contains(body, "sqlc.arg(actor_id)") {
+		t.Errorf("missing gate provenance or sqlc parameter in inlined SQL:\n%s", body)
 	}
 }
 

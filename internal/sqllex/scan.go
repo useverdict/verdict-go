@@ -1,4 +1,4 @@
-// Package sqllex scans the PostgreSQL SQL emitted by the compiler.
+// Package sqllex scans PostgreSQL SQL.
 package sqllex
 
 import (
@@ -24,13 +24,22 @@ type Token struct {
 
 // Tokens leaves whitespace between tokens and keeps quoted values and comments whole.
 func Tokens(sql string) iter.Seq[Token] {
+	return tokens(sql, true)
+}
+
+// TemplateTokens scans each component of a qualified quoted identifier separately.
+func TemplateTokens(sql string) iter.Seq[Token] {
+	return tokens(sql, false)
+}
+
+func tokens(sql string, groupIdentifiers bool) iter.Seq[Token] {
 	return func(yield func(Token) bool) {
 		for i := 0; i < len(sql); {
 			if strings.ContainsRune(" \t\r\n\f\v", rune(sql[i])) {
 				i++
 				continue
 			}
-			end, kind := scan(sql, i)
+			end, kind := scan(sql, i, groupIdentifiers)
 			if !yield(Token{i, end, kind}) {
 				return
 			}
@@ -39,7 +48,7 @@ func Tokens(sql string) iter.Seq[Token] {
 	}
 }
 
-func scan(sql string, i int) (int, Kind) {
+func scan(sql string, i int, groupIdentifiers bool) (int, Kind) {
 	switch c := sql[i]; {
 	case strings.HasPrefix(sql[i:], "--"):
 		end := strings.IndexAny(sql[i+2:], "\r\n")
@@ -55,7 +64,7 @@ func scan(sql string, i int) (int, Kind) {
 		return quoteEnd(sql, i+1, c, false), Literal
 	case c == '"':
 		end := quoteEnd(sql, i+1, c, false)
-		for strings.HasPrefix(sql[end:], `."`) {
+		for groupIdentifiers && strings.HasPrefix(sql[end:], `."`) {
 			end = quoteEnd(sql, end+2, c, false)
 		}
 		return end, Identifier

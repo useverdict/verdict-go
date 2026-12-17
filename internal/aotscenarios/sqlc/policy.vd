@@ -5,6 +5,35 @@ declare $organization: Organization;
 @table("sqlc_document_grants", actor_id: "uuid", document_id: "uuid", organization_id: "uuid")
 declare document_grant(User, Document, Organization);
 
+@table("sqlc_document_edits", actor_id: "uuid", document_id: "uuid", organization_id: "uuid")
+declare document_edit(User, Document, Organization);
+
+@table("sqlc_service_grants", service_id: "uuid", document_id: "uuid", organization_id: "uuid")
+declare service_grant(ServiceAccount, Document, Organization);
+
+@context
+declare temporary_grant(User, Document);
+
 // A document grant applies within its organization.
 allow(actor, "read", document) if
   document_grant(actor, document, $organization);
+
+allow(service, "read", document) if
+  service_grant(service, document, $organization);
+
+allow(actor, "edit", document) if
+  document_edit(actor, document, $organization);
+
+allow(actor, "describe", document) if
+  document_grant(actor, document, organization);
+
+allow(actor, "preview", document) if
+  temporary_grant(actor, document);
+
+@table("sqlc_legacy_grants", actor_id: "uuid", document_id: "text", organization_id: "uuid")
+declare legacy_grant(User, Document, Organization);
+
+allow(actor, "audit", document) if
+  document_grant(actor, document, $organization);
+allow(actor, "audit", document) if
+  legacy_grant(actor, document, $organization);

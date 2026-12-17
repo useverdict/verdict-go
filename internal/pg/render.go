@@ -43,6 +43,7 @@ type Request struct {
 	MaxStorageVariants int
 	// PolicyLiterals identifies fixed arguments from a generated query definition.
 	PolicyLiterals   []int
+	StaticInputs     StaticInputs
 	Query            values.Atom
 	Context          []values.Fact
 	Runtime          map[string]values.GroundTerm
@@ -89,6 +90,7 @@ type termSQL struct {
 	uuidInput        bool
 	column           string
 	input            string
+	staticOrigin     string
 }
 
 // TypedColumn describes a native position in the logical query.
@@ -154,9 +156,10 @@ func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) 
 func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, scopeProof, inlineMembership, nativeCandidates bool) (Statement, error) {
 	r := renderer{plan: plan, request: request, names: make(map[engine.Relation]string), proof: request.Mode == Proof}
 	reserved := make(map[string]bool)
-	r.outerQualifiers = make(map[string]bool, 2)
+	r.outerQualifiers = request.StaticInputs.qualifiers()
+	maps.Copy(reserved, r.outerQualifiers)
 	for _, outer := range []*OuterColumn{request.Outer, request.OuterActor} {
-		if outer == nil || !outer.Direct {
+		if request.StaticInputs != nil || outer == nil || !outer.Direct {
 			continue
 		}
 		parts := strings.Split(outer.Reference, ".")
@@ -295,7 +298,8 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	if bounded && inline {
 		r.boundArms = make(map[engine.Relation][]sqlArm, len(definitions))
 	}
-	r.output.Predicate = r.actorWalk || request.Outer != nil && inline && (!request.Outer.Direct || r.boundArms != nil)
+	r.output.Predicate = r.actorWalk || request.Outer != nil &&
+		(inline && (!request.Outer.Direct || r.boundArms != nil) || request.StaticInputs != nil && !request.Correlated)
 	if request.Outer != nil && !request.Outer.Direct && !r.output.Predicate {
 		ctes = append(ctes, r.outerName+"(value) AS (SELECT "+request.Outer.Reference+")")
 	}
@@ -946,6 +950,12 @@ func (r *renderer) candidateRelation() string {
 }
 
 func (r *renderer) arrayParameter(value any, origin, physical string) string {
+	if input, ok := r.request.StaticInputs[origin]; ok {
+		if input.Physical == physical {
+			return input.SQL
+		}
+		return "(" + input.SQL + ")::" + physical + "[]"
+	}
 	return r.bindParameter(value, origin) + "::" + physical + "[]"
 }
 
@@ -1254,6 +1264,9 @@ func (r *renderer) expression(term values.Term, bound map[string]termSQL, origin
 }
 
 func (r *renderer) ground(value values.GroundTerm, origin string) termSQL {
+	if term, ok := r.staticInput(origin, value); ok {
+		return term
+	}
 	if err := value.Validate(); err != nil {
 		r.err = engine.Invalid("invalid-term", "%v", err)
 	}
@@ -1396,6 +1409,9 @@ func checkTag(tests []string, term termSQL, typ string) []string {
 }
 
 func (r *renderer) equal(a, b termSQL) string {
+	if a.staticOrigin != "" && a.staticOrigin == b.staticOrigin && a.tag == b.tag && a.value == b.value {
+		return "TRUE"
+	}
 	// The non-direct bound predicate rejects a NULL outer value before any
 	// probe can authorize it. Virtual columns can both refer to that value.
 	if outer := r.request.Outer; outer != nil && !outer.Direct && r.boundArms != nil &&

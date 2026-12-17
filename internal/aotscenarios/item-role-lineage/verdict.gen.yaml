@@ -1,7 +1,8 @@
 version: 1
 policy: policy.vd
-sql:
-  out: sql
+go:
+  package: itemrolelineage
+  out: .
   queries:
     - name: SameKeyFolder
       query: "known_folder(item: Item)"

@@ -2,14 +2,6 @@ version: 1
 policy: policy.vd
 sql:
   sql_comments: true
-  out: fragments
-  placeholder_style: sqlc
-  outer_column: m.id
-  parameters:
-    runtime:organization: sqlc.arg(organization_id)
-  authorize:
-    Document:
-      actions: [read]
-      operations: [sql.is_authorized, sql.is_authorized_correlated, sql.authorized_ids, filter, authorize]
-  templates:
-    - src: queries/*.sql.tmpl
+  inline:
+    - src: templates/*.sql
+      out: queries/

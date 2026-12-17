@@ -50,8 +50,8 @@ func Generate(configPath string, check bool) error {
 		}
 	}
 	if cfg.SQL != nil {
-		if err := generateSQL(configPath, *cfg.SQL, source, files); err != nil {
-			return fmt.Errorf("%s: %w", configPath, err)
+		if err := generateSQL(configPath, path, *cfg.SQL, source, files); err != nil {
+			return err
 		}
 	}
 	if cfg.Go != nil {

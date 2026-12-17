@@ -17,7 +17,7 @@ func TestFormatSQLPreservesQuotedContentAndCommentBoundaries(t *testing.T) {
 	sql := "SELECT " + escape + "::text COLLATE \"C\", " + dollar + ", " + identifier +
 		" FROM docs " + block + " WHERE id = $1 -- keep\r\n AND name IN (SELECT name FROM available)" +
 		" AND note = 'first'\n'second'"
-	formatted := formatSQL(sql)
+	formatted := sqllex.Format(sql)
 	tokens := func(sql string) []string {
 		var result []string
 		for token := range sqllex.Tokens(sql) {
@@ -33,20 +33,8 @@ func TestFormatSQLPreservesQuotedContentAndCommentBoundaries(t *testing.T) {
 			t.Errorf("missing %q in formatted SQL:\n%s", want, formatted)
 		}
 	}
-	if formatSQL(formatted) != formatted {
+	if sqllex.Format(formatted) != formatted {
 		t.Fatal("formatting the result again changed the SQL")
-	}
-}
-
-func TestExpandMarkersIndentsLeadingProvenance(t *testing.T) {
-	target := sqlTarget{fragments: map[string]string{
-		"readable": "-- Via: readable -> grant\nm.id IN (\n  SELECT grant.id\n  FROM grant\n)",
-	}}
-	const template = "SELECT m.id FROM documents AS m\nWHERE /* verdict: readable */\nORDER BY m.id;"
-	want := "SELECT m.id FROM documents AS m\nWHERE (\n  -- Via: readable -> grant\n  m.id IN (\n    SELECT grant.id\n    FROM grant\n  )\n)\nORDER BY m.id;"
-	got, err := target.expandMarkers("list.sql.tmpl", template)
-	if err != nil || got != want {
-		t.Fatalf("expanded SQL = %q, %v; want %q", got, err, want)
 	}
 }
 

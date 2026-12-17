@@ -20,15 +20,14 @@ type sqlFile struct {
 }
 
 type templateEntry struct {
-	index    int
-	file     sqlFile
-	resource bool
+	index int
+	file  sqlFile
 }
 
 func templateEntries(m *model) []templateEntry {
 	var entries []templateEntry
-	record := func(c call, stem, caller string, exists, resource bool) {
-		entries = append(entries, templateEntry{c.Index, sqlFile{stem, caller, exists, c.ParameterLabels}, resource})
+	record := func(c call, stem, caller string, exists bool) {
+		entries = append(entries, templateEntry{c.Index, sqlFile{stem, caller, exists, c.ParameterLabels}})
 	}
 	for _, resource := range m.Resources {
 		for _, variant := range resource.Variants {
@@ -47,10 +46,10 @@ func templateEntries(m *model) []templateEntry {
 				if op == "sql.authorized_ids" {
 					name = "authorized_ids_sql"
 				}
-				record(c, base+"_"+name, caller+op, op == "sql.is_authorized", true)
+				record(c, base+"_"+name, caller+op, op == "sql.is_authorized")
 			}
 			if _, exists := variant.Calls["sql.is_authorized"]; exists {
-				record(variant.CorrelatedExists, base+"_is_authorized_correlated", caller+"sql.is_authorized.correlated", true, true)
+				record(variant.CorrelatedExists, base+"_is_authorized_correlated", caller+"sql.is_authorized.correlated", true)
 			}
 		}
 	}
@@ -63,7 +62,7 @@ func templateEntries(m *model) []templateEntry {
 			for _, tag := range variant.Tags {
 				base += "_" + sqlSlug(entity(tag))
 			}
-			record(variant.Call, base[:min(len(base), 220)], query.Name+"\x00"+strings.Join(variant.Tags, "\x00"), false, false)
+			record(variant.Call, base[:min(len(base), 220)], query.Name+"\x00"+strings.Join(variant.Tags, "\x00"), false)
 		}
 	}
 
@@ -141,64 +140,6 @@ func renderSQL(template aot.Template, file sqlFile) []byte {
 		fmt.Fprintf(&out, "-- Outer column: %s\n", outerColumn)
 	}
 	out.WriteByte('\n')
-	out.WriteString(formatSQL(template.SQL))
+	out.WriteString(sqllex.Format(template.SQL))
 	return []byte(out.String())
-}
-
-// formatSQL changes whitespace at token boundaries. Existing newlines remain
-// significant after line comments and between adjacent string literals.
-func formatSQL(sql string) string {
-	var out strings.Builder
-	end, depth := 0, 0
-	var prev string
-	var afterLineComment bool
-	subquery := make(map[int]bool)
-	for token := range sqllex.Tokens(sql) {
-		text := sql[token.Start:token.End]
-		gap := sql[end:token.Start]
-		line := afterLineComment || strings.ContainsAny(gap, "\r\n")
-		afterLineComment = token.Kind == sqllex.Comment && strings.HasPrefix(text, "--")
-		if token.Kind == sqllex.Comment {
-			line = true
-			if prev == "(" {
-				subquery[depth] = true
-			}
-		}
-		if token.Kind == sqllex.Word {
-			switch text {
-			case "SELECT", "WITH":
-				line = line || token.Start != 0 && (gap != "" || prev == "(")
-				if prev == "(" {
-					subquery[depth] = true
-				}
-			case "JOIN":
-				line = line || gap != "" && prev != "CROSS" && prev != "LEFT" && prev != "INNER"
-			case "CROSS", "LEFT", "INNER", "FROM", "WHERE", "AND", "OR", "UNION", "HAVING", "LIMIT", "OFFSET":
-				line = line || gap != ""
-			}
-		}
-		if text == ")" {
-			line = line || subquery[depth]
-			delete(subquery, depth)
-			depth--
-		}
-		if out.Len() != 0 {
-			if line {
-				out.WriteByte('\n')
-				out.WriteString(strings.Repeat("  ", max(0, depth)))
-			} else if gap != "" {
-				out.WriteByte(' ')
-			}
-		}
-		out.WriteString(text)
-		if text == "(" {
-			depth++
-		}
-		end = token.End
-		if token.Kind != sqllex.Comment {
-			prev = text
-		}
-	}
-	out.WriteByte('\n')
-	return out.String()
 }

@@ -2,12 +2,12 @@
 -- Verdict config: "../verdict.gen.yaml"
 
 -- name: ListReadable :many
-SELECT m.id
-FROM sqlc_documents AS m
+SELECT d.id
+FROM sqlc_documents AS d
 WHERE (
   -- Via: allow("read") -> document_grant
   -- A document grant applies within its organization.
-  "m"."id" IN (
+  "d"."id" IN (
     SELECT DISTINCT sqlc_document_grants_row."document_id"
     FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
     WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
@@ -15,19 +15,218 @@ WHERE (
     AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
   )
 )
-ORDER BY m.id;
+ORDER BY d.id;
 
 -- name: ListReadableCorrelated :many
-SELECT m.id
-FROM sqlc_documents AS m
-WHERE (("m"."id" IS NOT NULL
-  AND (EXISTS (
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  ("d"."id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+        AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+        AND sqlc_document_grants_row."document_id" = "d"."id"
+      )))
+)
+ORDER BY d.id;
+
+-- name: ListReadableIn :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE d.id IN (
+  SELECT allowed.value AS "value"
+  FROM (
+    -- Via: allow("read") -> document_grant
+    -- A document grant applies within its organization.
+    SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+  ) AS allowed
+)
+ORDER BY d.id;
+
+-- name: ListReadableJoin :many
+SELECT d.id
+FROM sqlc_documents AS d
+JOIN (
+  SELECT allowed.value AS "value"
+  FROM (
+    -- Via: allow("read") -> document_grant
+    -- A document grant applies within its organization.
+    SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+  ) AS allowed
+) AS permitted(id)
+    ON permitted.id = d.id
+ORDER BY d.id;
+
+-- name: ListReadableDetails :many
+SELECT d.id,
+    (
+      -- Via: allow("edit") -> document_edit
+      "d"."id" IN (
+        SELECT DISTINCT sqlc_document_edits_row."document_id"
+        FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
+        WHERE sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
+        AND sqlc_document_edits_row."document_id" IS NOT NULL
+        AND sqlc_document_edits_row."organization_id" = sqlc.arg(organization_id)::uuid
+      )
+    )::boolean AS can_edit,
+    CASE WHEN (
+      -- Via: allow("describe") -> document_grant
+      "d"."id" IN (
+        SELECT DISTINCT sqlc_document_grants_row."document_id"
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+        AND sqlc_document_grants_row."document_id" IS NOT NULL
+        AND sqlc_document_grants_row."organization_id" IS NOT NULL
+      )
+    )
+        THEN true ELSE false END AS can_describe,
+    parent.id AS readable_parent_id
+FROM sqlc_documents AS d
+LEFT JOIN sqlc_documents AS parent ON parent.id = d.parent_id
+    AND (
+      ("parent"."id" IS NOT NULL
+        AND (EXISTS (
+            -- Via: allow("read") -> document_grant
+            -- A document grant applies within its organization.
+            SELECT 1
+            FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+            WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+            AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+            AND sqlc_document_grants_row."document_id" = "parent"."id"
+          )))
+    )
+WHERE (
+  -- Via: allow("read") -> document_grant
+  -- A document grant applies within its organization.
+  "d"."id" IN (
+    SELECT DISTINCT sqlc_document_grants_row."document_id"
+    FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+    WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+    AND sqlc_document_grants_row."document_id" IS NOT NULL
+    AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+  )
+)
+ORDER BY d.id;
+
+-- name: ListReadableTree :many
+WITH RECURSIVE walk(id) AS (
+    SELECT root.id
+    FROM sqlc_documents AS root
+    WHERE root.parent_id IS NULL
+      AND (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        "root"."id" IN (
+          SELECT DISTINCT sqlc_document_grants_row."document_id"
+          FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+          WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+          AND sqlc_document_grants_row."document_id" IS NOT NULL
+          AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+        )
+      )
+    UNION
+    SELECT child.id
+    FROM sqlc_documents AS child
+    JOIN walk ON walk.id = child.parent_id
+    WHERE (
       -- Via: allow("read") -> document_grant
       -- A document grant applies within its organization.
-      SELECT 1
+      "child"."id" IN (
+        SELECT DISTINCT sqlc_document_grants_row."document_id"
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+        AND sqlc_document_grants_row."document_id" IS NOT NULL
+        AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+      )
+    )
+)
+SELECT id FROM walk ORDER BY id;
+
+-- name: ListServiceReadable :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  -- Via: allow("read") -> service_grant
+  "d"."id" IN (
+    SELECT DISTINCT sqlc_service_grants_row."document_id"
+    FROM "public"."sqlc_service_grants" AS sqlc_service_grants_row
+    WHERE sqlc_service_grants_row."service_id" = sqlc.arg(service_id)::uuid
+    AND sqlc_service_grants_row."document_id" IS NOT NULL
+    AND sqlc_service_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+  )
+)
+ORDER BY d.id;
+
+-- name: ListReaders :many
+SELECT DISTINCT g.actor_id
+FROM sqlc_document_grants AS g
+WHERE (
+  ("g"."actor_id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."document_id" = sqlc.arg(document_id)::uuid
+        AND sqlc_document_grants_row."organization_id" = "g"."organization_id"
+        AND sqlc_document_grants_row."actor_id" = "g"."actor_id"
+      )))
+)
+ORDER BY g.actor_id;
+
+-- name: ListReadFanout :many
+SELECT u.id AS actor_id, d.id AS document_id
+FROM sqlc_users AS u
+CROSS JOIN sqlc_documents AS d
+WHERE (
+  ("u"."id" IS NOT NULL
+    AND "d"."id" IS NOT NULL
+    AND (EXISTS (
+        -- Via: allow("read") -> document_grant
+        -- A document grant applies within its organization.
+        SELECT 1
+        FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
+        WHERE sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+        AND sqlc_document_grants_row."document_id" = "d"."id"
+        AND sqlc_document_grants_row."actor_id" = "u"."id"
+      )))
+)
+ORDER BY u.id, d.id;
+
+-- name: ListAuditable :many
+SELECT d.id
+FROM sqlc_documents AS d
+WHERE (
+  "d"."id" IN (
+    SELECT DISTINCT CASE WHEN (allow_row."document") COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (allow_row."document")::uuid END
+    FROM (
+      -- Via: allow("audit") -> document_grant
+      SELECT (sqlc_document_grants_row."document_id")::text COLLATE "C"
       FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
       WHERE sqlc_document_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+      AND sqlc_document_grants_row."document_id" IS NOT NULL
       AND sqlc_document_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
-      AND sqlc_document_grants_row."document_id" = "m"."id"
-    ))))
-ORDER BY m.id;
+      UNION ALL
+      -- Via: allow("audit") -> legacy_grant
+      SELECT sqlc_legacy_grants_row."document_id"::text COLLATE "C"
+      FROM "public"."sqlc_legacy_grants" AS sqlc_legacy_grants_row
+      WHERE sqlc_legacy_grants_row."actor_id" = sqlc.arg(actor_id)::uuid
+      AND sqlc_legacy_grants_row."document_id" IS NOT NULL
+      AND sqlc_legacy_grants_row."organization_id" = sqlc.arg(organization_id)::uuid
+    ) AS allow_row("document")
+    WHERE (CASE WHEN (allow_row."document") COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (allow_row."document")::uuid END) IS NOT NULL
+  )
+)
+ORDER BY d.id;
