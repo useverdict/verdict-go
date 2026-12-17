@@ -87,7 +87,11 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 
 // A successful correlation equality already rejects a NULL mapped value.
 func (r *renderer) correlate(tests []string, value termSQL) []string {
-	test := r.equal(value, r.outerTerm())
+	outer := r.outerTerm()
+	if outer.physical == "uuid" && value.physical == "" {
+		value.physical = "text"
+	}
+	test := r.equal(value, outer)
 	if test != "TRUE" && value.column != "" {
 		tests = withoutNonNullGuards(tests, map[string]bool{value.column: true})
 	}

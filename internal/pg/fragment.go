@@ -136,9 +136,10 @@ func independentDeny(clause engine.Clause, input *TypedColumn) bool {
 func (r *renderer) membershipPredicate(value termSQL, from string, tests []string, prefix string) string {
 	outer := r.request.Outer
 	left, right := outer.Reference, value.native
-	if outer.Physical == "text" || outer.Physical != value.physical {
-		// Compare canonical spellings when storage differs. Casting arbitrary
-		// text to UUID could accept a different spelling or raise an error.
+	if outer.Physical == "uuid" && value.physical != "uuid" {
+		right = nativeBound(value.value, "uuid")
+		tests = append(tests, "("+right+") IS NOT NULL")
+	} else if outer.Physical == "text" || outer.Physical != value.physical {
 		left += `::text COLLATE "C"`
 		right = value.value
 	}

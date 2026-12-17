@@ -681,10 +681,20 @@ func TestSQLCompilerSymbolicParameters(t *testing.T) {
 	if strings.Contains(stmt.SQL, "00000000-0000") {
 		t.Fatal(stmt.SQL)
 	}
+
+	q.Terms = []verdict.Term{param("User", "sqlc.arg(actor_id)::uuid"), param("string", ":action::text"), param("Document", "$8::uuid")}
+	explicit, err := compiler.Compile(q, verdict.CompileCheck, verdict.WithSQLRuntimeParameters(map[string]string{"org": "@org::uuid"}))
+	if err != nil || explicit.SQL != stmt.SQL {
+		t.Fatalf("Compile with explicit scalar casts: %s, %v; want %s", explicit.SQL, err, stmt.SQL)
+	}
+	explicitFilter, err := compiler.SQL().Filter(actor, "read", param("Document", "sqlc.arg(ids)::uuid[]"), opts)
+	if err != nil || explicitFilter.SQL != filter.SQL {
+		t.Fatalf("Filter with explicit array cast: %s, %v; want %s", explicitFilter.SQL, err, filter.SQL)
+	}
 }
 
 func TestSQLParameterRejectsNonPlaceholderTokens(t *testing.T) {
-	for _, token := range []string{"", "$0", "$65536", "actor", "@actor.id", "sqlc.arg(actor, org)", "sqlc.arg(actor) ", "sqlc.arg('actor')", "sqlc.narg(actor)::uuid"} {
+	for _, token := range []string{"", "$0", "$65536", "actor", "@actor.id", "sqlc.arg(actor, org)", "sqlc.arg(actor) ", "sqlc.arg('actor')", "sqlc.narg(actor)::uuid + 1"} {
 		if _, err := verdict.Param("User", token); err == nil {
 			t.Errorf("accepted %q", token)
 		}

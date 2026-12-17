@@ -247,7 +247,7 @@ func (c SQLComposer) compile(args []EnumArg, reference SQLColumn, candidates *SQ
 	if err := c.program.validateRequest(request); err != nil {
 		return SQLFragment{}, err
 	}
-	physical, err := c.physicalType(language.Tag(qualifier), opts.PhysicalType)
+	physical, err := c.physicalType(request, language.Tag(qualifier), opts.PhysicalType)
 	if err != nil {
 		return SQLFragment{}, err
 	}
@@ -376,7 +376,15 @@ func fragmentQuery(args []EnumArg) ([]Term, string, int, error) {
 	return terms, qualifier, position, nil
 }
 
-func (c SQLComposer) physicalType(tag, requested string) (string, error) {
+func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (string, error) {
+	if requested == "" {
+		types := pg.ReachablePhysicalTypes(c.program.plan, request)[tag]
+		if len(types) == 1 {
+			for physical := range types {
+				return physical, nil
+			}
+		}
+	}
 	var available []string
 	for _, source := range c.program.sources {
 		for _, term := range source.Terms {
