@@ -8,10 +8,10 @@ go:
   authorize:
     Organization:
       actions: [access]
-      operations: [can]
+      operations: [authorize]
     Report:
       actions: [read]
-      operations: [can, sql.exists]
+      operations: [authorize, sql.is_authorized]
 sql:
   outer_column: r.id
   out: sql
@@ -19,7 +19,7 @@ sql:
   authorize:
     Organization:
       actions: [access]
-      operations: [can]
+      operations: [authorize]
     Report:
       actions: [read]
-      operations: [can, sql.exists, sql.exists_correlated]
+      operations: [authorize, sql.is_authorized, sql.is_authorized_correlated]

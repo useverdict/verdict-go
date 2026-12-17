@@ -36,7 +36,7 @@ go:
   authorize:
     Document:
       actions: "*"
-      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+      operations: [authorize, enforce, authorized_ids, filter, sql.is_authorized, sql.authorized_ids]
 `
 	write("go.mod", "module example.test/documents\n\ngo 1.25.0\n")
 	write("policy.vd", policy)
@@ -102,13 +102,13 @@ go:
   authorize:
     Folder:
       actions: "*"
-      operations: [can, sql.exists, sql.enumerate]
+      operations: [authorize, sql.is_authorized, sql.authorized_ids]
 sql:
   out: fragments
   authorize:
     Folder:
       actions: "*"
-      operations: [sql.exists, sql.enumerate]
+      operations: [sql.is_authorized, sql.authorized_ids]
 `
 	write := func(path, contents string) {
 		t.Helper()
@@ -189,7 +189,7 @@ deny(user: User, _, _) if is_suspended(user);
 	}
 	m, err := buildModel(goConfig{
 		Authorize: map[string]resourceConfig{
-			"Document": {Actions: actions{All: true}, Operations: []string{"sql.exists"}},
+			"Document": {Actions: actions{All: true}, Operations: []string{"sql.is_authorized"}},
 		},
 	}, policy.String())
 	if err != nil {
@@ -199,7 +199,7 @@ deny(user: User, _, _) if is_suspended(user);
 		if variant.Action != "view" {
 			continue
 		}
-		template := m.Templates[variant.Calls["sql.exists"].Index]
+		template := m.Templates[variant.Calls["sql.is_authorized"].Index]
 		if !strings.Contains(template.SQL, "NOT EXISTS (") ||
 			!strings.Contains(template.SQL, outerColumn+" IN (SELECT ") ||
 			strings.Contains(template.SQL, "WITH ") {
@@ -246,13 +246,13 @@ go:
       operations: [%s]
 `
 	write(filepath.Join(dir, "policy.vd"), policy)
-	write(config, fmt.Sprintf(yaml, "can, sql.exists"))
+	write(config, fmt.Sprintf(yaml, "authorize, sql.is_authorized"))
 	if err := Generate(config, false); err != nil {
 		t.Fatal(err)
 	}
 	out := filepath.Join(dir, "sdk")
-	correlated := filepath.Join(out, "sql", "item_view_exists_correlated.gen.sql")
-	can := filepath.Join(out, "sql", "item_view_can.gen.sql")
+	correlated := filepath.Join(out, "sql", "item_view_is_authorized_correlated.gen.sql")
+	can := filepath.Join(out, "sql", "item_view_authorize.gen.sql")
 	sql := read(correlated)
 	for _, want := range []string{
 		sqlHeader,
@@ -265,24 +265,24 @@ go:
 		}
 	}
 	if !strings.HasSuffix(sql, "\n") ||
-		!strings.Contains(read(filepath.Join(out, fileName)), "//go:embed sql/item_view_exists_correlated.gen.sql") {
+		!strings.Contains(read(filepath.Join(out, fileName)), "//go:embed sql/item_view_is_authorized_correlated.gen.sql") {
 		t.Fatal("missing final newline or embed directive")
 	}
 	if err := os.Remove(can); err != nil {
 		t.Fatal(err)
 	}
 	write(correlated, sql+"\n")
-	if err := Generate(config, true); err == nil || !strings.Contains(err.Error(), "item_view_can.gen.sql") ||
-		!strings.Contains(err.Error(), "item_view_exists_correlated.gen.sql") {
+	if err := Generate(config, true); err == nil || !strings.Contains(err.Error(), "item_view_authorize.gen.sql") ||
+		!strings.Contains(err.Error(), "item_view_is_authorized_correlated.gen.sql") {
 		t.Fatalf("check did not report missing and modified SQL: %v", err)
 	}
 	if read(correlated) != sql+"\n" {
 		t.Fatal("check rewrote modified SQL")
 	}
-	write(config, fmt.Sprintf(yaml, "can"))
+	write(config, fmt.Sprintf(yaml, "authorize"))
 	unowned := filepath.Join(out, "sql", "handwritten.gen.sql")
 	write(unowned, "SELECT 42;\n")
-	if err := Generate(config, true); err == nil || !strings.Contains(err.Error(), "item_view_exists_correlated.gen.sql") {
+	if err := Generate(config, true); err == nil || !strings.Contains(err.Error(), "item_view_is_authorized_correlated.gen.sql") {
 		t.Fatalf("check did not report stale SQL: %v", err)
 	}
 	if err := Generate(config, false); err != nil {
@@ -387,7 +387,7 @@ declare $org: Organization;
 allow(u, "read", d) if grant(u, d, $org);
 `)
 	write("list.sql.tmpl", `-- name: ListDocuments :many
-SELECT m.id FROM documents AS m WHERE /* verdict: document_read_exists_correlated */;
+SELECT m.id FROM documents AS m WHERE /* verdict: document_read_is_authorized_correlated */;
 `)
 	const yaml = `version: 1
 policy: policy.vd
@@ -400,7 +400,7 @@ sql:
   authorize:
     Document:
       actions: [read]
-      operations: [sql.exists, filter, can, sql.enumerate]
+      operations: [sql.is_authorized, filter, authorize, sql.authorized_ids]
   templates:
     - src: list.sql.tmpl
 `
@@ -435,8 +435,8 @@ sql:
 	if err := Generate(configPath, false); err == nil || !strings.Contains(err.Error(), "list.sql.tmpl:2:") {
 		t.Fatalf("expected a marker error with file and line, got %v", err)
 	}
-	write("list.sql.tmpl", "SELECT 1 WHERE /* verdict: document_read_exists */;\n")
-	write("verdict.gen.yaml", strings.Replace(yaml, "sql.exists, filter, can, sql.enumerate", "sql.exists", 1))
+	write("list.sql.tmpl", "SELECT 1 WHERE /* verdict: document_read_is_authorized */;\n")
+	write("verdict.gen.yaml", strings.Replace(yaml, "sql.is_authorized, filter, authorize, sql.authorized_ids", "sql.is_authorized", 1))
 	if err := Generate(configPath, true); err == nil {
 		t.Fatal("check accepted stale SQL")
 	}
@@ -476,7 +476,7 @@ allow(u, "read", d) if granted(u, d);
 // Suspended users cannot read.
 deny(u: User, _, _) if suspended(u);
 `, "{control}", "\r\x00\u2028"))
-	write("list.sql.tmpl", "-- name: List :many\nSELECT m.id FROM documents AS m WHERE /* verdict: document_read_exists_correlated */;\n")
+	write("list.sql.tmpl", "-- name: List :many\nSELECT m.id FROM documents AS m WHERE /* verdict: document_read_is_authorized_correlated */;\n")
 	const yaml = `version: 1
 policy: policy.vd
 go:
@@ -484,7 +484,7 @@ go:
   authorize:
     Document:
       actions: [read]
-      operations: [can, sql.exists]
+      operations: [authorize, sql.is_authorized]
 sql:
   out: fragments
   placeholder_style: sqlc
@@ -492,7 +492,7 @@ sql:
   authorize:
     Document:
       actions: [read]
-      operations: [sql.exists_correlated]
+      operations: [sql.is_authorized_correlated]
   templates:
     - src: list.sql.tmpl
 `
@@ -504,12 +504,12 @@ sql:
 			t.Fatal(err)
 		}
 	}
-	const can = "sdk/sql/document_read_can.gen.sql"
-	const exists = "sdk/sql/document_read_exists.gen.sql"
+	const can = "sdk/sql/document_read_authorize.gen.sql"
+	const exists = "sdk/sql/document_read_is_authorized.gen.sql"
 	generate(yaml)
 	plainCan, plainExists := read(can), read(exists)
 	if !strings.Contains(plainCan, "\nSELECT (NOT EXISTS") {
-		t.Fatalf("expected a top-level deny gate in Can SQL:\n%s", plainCan)
+		t.Fatalf("expected a top-level deny gate in Authorize SQL:\n%s", plainCan)
 	}
 	generate(strings.Replace(yaml, "go:\n", "go:\n  sql_comments: true\n", 1))
 	for path, plain := range map[string]string{can: plainCan, exists: plainExists} {
@@ -530,7 +530,7 @@ sql:
 	if read(can) != plainCan {
 		t.Fatal("sql.sql_comments also annotated the Go target")
 	}
-	for _, path := range []string{"list.gen.sql", "fragments/document_read_exists_correlated.gen.sql"} {
+	for _, path := range []string{"list.gen.sql", "fragments/document_read_is_authorized_correlated.gen.sql"} {
 		body := read(path)
 		if !strings.Contains(body, "Suspended users cannot read.") || !strings.Contains(body, "sqlc.arg(actor_id)") {
 			t.Errorf("missing gate provenance or sqlc parameter in %s:\n%s", path, body)
@@ -560,14 +560,14 @@ deny(user: User, _, _) if suspended(user);
 			cfg := goConfig{
 				UUIDType: tc.uuidType, SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
 				Authorize: map[string]resourceConfig{"Document": {
-					Actions: actions{Explicit: []string{"read"}}, Operations: []string{"can"},
+					Actions: actions{Explicit: []string{"read"}}, Operations: []string{"authorize"},
 				}},
 			}
 			model, err := buildModel(cfg, policy+tc.extraPolicy)
 			if err != nil {
 				t.Fatal(err)
 			}
-			call := model.Resources[0].Variants[0].Calls["can"]
+			call := model.Resources[0].Variants[0].Calls["authorize"]
 			sql := model.Templates[call.Index].SQL
 			if strings.Count(sql, "::uuid[]") != tc.uuidArrays || strings.Contains(sql, "::text[]::uuid[]") ||
 				strings.Count(strings.Join(call.Args, " "), "aot.EncodeUUIDArray") != tc.uuidArrays {

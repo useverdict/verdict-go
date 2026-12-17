@@ -65,11 +65,11 @@ func TestWhereWithContextArraysAndVarchar(t *testing.T) {
 		t.Fatal(err)
 	}
 	options := verdict.SQLOptions{PhysicalType: "varchar", ContextFacts: facts}
-	exists, err := client.SQL().Exists(actor, "read", column, options)
+	exists, err := client.SQL().IsAuthorized(actor, "read", column, options)
 	if err != nil {
 		t.Fatal(err)
 	}
-	enumerate, err := client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), options)
+	enumerate, err := client.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), options)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,11 +173,11 @@ func TestWhereAuthorization(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	exists, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	exists, err := client.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	enumerate, err := client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{})
+	enumerate, err := client.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestDefensiveCollationPreservesByteEquality(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	predicate, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	predicate, err := client.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}

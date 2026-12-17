@@ -291,7 +291,7 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 			v := variant{Actor: actor, Action: action, Calls: make(map[string]call)}
 			for _, op := range r.Operations {
 				if op == "enforce" {
-					op = "can"
+					op = "authorize"
 				}
 				if _, exists := v.Calls[op]; exists {
 					continue
@@ -301,7 +301,7 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 					return r, fmt.Errorf("%s %s %s: %w", name, action, op, err)
 				}
 				v.Calls[op] = c
-				if op == "sql.exists" {
+				if op == "sql.is_authorized" {
 					v.CorrelatedExists, err = b.resourceCall(r, v, op, true)
 					if err != nil {
 						return r, fmt.Errorf("%s %s correlated %s: %w", name, action, op, err)
@@ -339,7 +339,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	}
 	column := pg.TypedColumn{Position: 2, Tag: tag, Physical: physical}
 	switch op {
-	case "can":
+	case "authorize":
 		req.Mode = pg.Check
 		req.Query.Terms[2] = b.sample(tag)
 		req.Parameterized = append(req.Parameterized, 2)
@@ -351,7 +351,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 			req.NativeArrayBinds = true
 			req.Projection = &column
 		}
-	case "sql.exists":
+	case "sql.is_authorized":
 		req.Fragment = true
 		req.Distinct = false
 		outer := outerColumn
@@ -360,7 +360,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 		}
 		req.Outer = &pg.OuterColumn{Reference: outer, Direct: b.Config.sqlOuter != "" && correlated, TypedColumn: column}
 		req.Correlated = correlated
-	case "sql.enumerate":
+	case "sql.authorized_ids":
 		req.Fragment = true
 		req.Projection = &column
 	}
@@ -369,13 +369,13 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 		return call{}, err
 	}
 	switch op {
-	case "sql.exists":
+	case "sql.is_authorized":
 		if stmt.StaticFalse {
 			stmt.SQL = "FALSE"
 		} else if !stmt.Predicate {
 			stmt.SQL = "EXISTS (" + stmt.SQL + ")"
 		}
-	case "sql.enumerate":
+	case "sql.authorized_ids":
 		if stmt.StaticFalse {
 			stmt.SQL = "SELECT NULL::" + physical + ` AS "value" WHERE FALSE`
 		} else {

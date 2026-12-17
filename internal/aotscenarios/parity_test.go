@@ -71,7 +71,7 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 				opts = append(opts, emergency)
 				dynamicOpts = append(dynamicOpts, facts)
 			}
-			got, err := doc.Can(ctx, tc.actor, action, tc.id, opts...)
+			got, err := doc.Authorize(ctx, tc.actor, action, tc.id, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -86,14 +86,14 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 		t.Fatalf("denial: %v", err)
 	}
 	folder := uuid.MustParse("cd0607bd-bbfb-4780-b2aa-cbadf2612b54")
-	if got, err := client.Folder().Can(ctx, "alice", sdk.FolderRead, folder); err != nil || !got {
+	if got, err := client.Folder().Authorize(ctx, "alice", sdk.FolderRead, folder); err != nil || !got {
 		t.Fatalf("uuid authorization: %v %v", got, err)
 	}
-	folders, _, err := client.Folder().Enumerate(ctx, "alice", sdk.FolderRead)
+	folders, _, err := client.Folder().AuthorizedIDs(ctx, "alice", sdk.FolderRead)
 	if err != nil || !slices.Equal(folders, []uuid.UUID{folder}) {
 		t.Fatalf("uuid results: %v %v", folders, err)
 	}
-	listed, _, err := doc.Enumerate(ctx, user, action, emergency)
+	listed, _, err := doc.AuthorizedIDs(ctx, user, action, emergency)
 	slices.Sort(listed)
 	if err != nil || !slices.Equal(listed, []string{"alpha", "emergency"}) {
 		t.Fatalf("enumerate: %v %v", listed, err)
@@ -123,7 +123,7 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 		t.Fatalf("filter differs from dynamic: %v vs %v, error=%v", filtered, baselineFilter, err)
 	}
 
-	fragment, err := doc.ExistsSQL(user, action, "d.id", 2, emergency)
+	fragment, err := doc.IsAuthorizedSQL(user, action, "d.id", 2, emergency)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 	if err != nil || !exists {
 		t.Fatalf("exists fragment: %v %v", exists, err)
 	}
-	list, err := doc.EnumerateSQL(user, action, 2, emergency)
+	list, err := doc.AuthorizedIDsSQL(user, action, 2, emergency)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,7 +171,7 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 	if err := tx.Rollback(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := doc.Can(ctx, user, action, "tx"); got || err != nil {
+	if got, err := doc.Authorize(ctx, user, action, "tx"); got || err != nil {
 		t.Fatalf("transaction leaked: %v %v", got, err)
 	}
 }
@@ -213,9 +213,9 @@ func TestGeneratedMixedUUIDAndTextDenyParity(t *testing.T) {
 		{"unknown", false},
 	} {
 		t.Run(tc.actor, func(t *testing.T) {
-			got, err := client.Can(ctx, tc.actor, sdk.FolderRead, folder)
+			got, err := client.Authorize(ctx, tc.actor, sdk.FolderRead, folder)
 			if err != nil || got != tc.want {
-				t.Fatalf("Can = %v, %v, want %v", got, err, tc.want)
+				t.Fatalf("Authorize = %v, %v, want %v", got, err, tc.want)
 			}
 			got, err = dynamic.Authorize(ctx, verdict.Identity("User", tc.actor), "read",
 				verdict.Identity("Folder", canonical), runtime)
@@ -383,16 +383,16 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 		t.Run(string(tc.action), func(t *testing.T) {
 			action := string(tc.action)
 			trace.sql = nil
-			allowed, err := generated.Can(ctx, user.String(), tc.action, id(4).String())
+			allowed, err := generated.Authorize(ctx, user.String(), tc.action, id(4).String())
 			if err != nil || !allowed {
-				t.Fatalf("generated Can = %v, %v", allowed, err)
+				t.Fatalf("generated Authorize = %v, %v", allowed, err)
 			}
 			generatedCan := trace.take(t)
 			allowed, err = dynamic.Authorize(ctx, actor, action, item(id(4)), runtime)
 			if err != nil || !allowed {
 				t.Fatalf("dynamic Authorize = %v, %v", allowed, err)
 			}
-			expectRoleSQL(t, "Can", generatedCan, trace.take(t))
+			expectRoleSQL(t, "Authorize", generatedCan, trace.take(t))
 
 			filtered, err := generated.FilterIDs(ctx, user.String(), tc.action, uuidStrings(ids))
 			if err != nil || !slices.Equal(filtered, uuidStrings(tc.ids)) {
@@ -419,7 +419,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				}
 			}
 
-			listed, _, err := generated.Enumerate(ctx, user.String(), tc.action)
+			listed, _, err := generated.AuthorizedIDs(ctx, user.String(), tc.action)
 			slices.Sort(listed)
 			if err != nil || !slices.Equal(listed, uuidStrings(tc.ids)) {
 				t.Fatalf("generated Enumerate = %v, %v, want %v", listed, err, tc.ids)
@@ -444,21 +444,21 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				if correlated {
 					options = append(options, verdictroles.WithCorrelated())
 				}
-				fragment, err := generated.ExistsSQL(user.String(), tc.action, "i.id", 2, options...)
+				fragment, err := generated.IsAuthorizedSQL(user.String(), tc.action, "i.id", 2, options...)
 				if err != nil {
 					t.Fatal(err)
 				}
-				baseline, err := dynamic.SQL().Exists(actor, action, column, verdict.SQLOptions{
+				baseline, err := dynamic.SQL().IsAuthorized(actor, action, column, verdict.SQLOptions{
 					RuntimeBindings: bindings, StartParameter: 2, Correlated: correlated,
 				})
 				if err != nil {
 					t.Fatal(err)
 				}
-				expectRoleSQL(t, "ExistsSQL", fragment.SQL, baseline.SQL)
+				expectRoleSQL(t, "IsAuthorizedSQL", fragment.SQL, baseline.SQL)
 				if !roleBindsMatch(fragment, user.String(), org.String()) ||
 					!slices.Equal(fragment.ParameterOrigins, baseline.ParameterOrigins) ||
 					!slices.Equal(fragment.Parameters, baseline.Parameters) || fragment.NextParameter != 4 {
-					t.Fatalf("unexpected ExistsSQL binds: %v %v", fragment.ParameterOrigins, fragment.Parameters)
+					t.Fatalf("unexpected IsAuthorizedSQL binds: %v %v", fragment.ParameterOrigins, fragment.Parameters)
 				}
 				if fragment.PhysicalType != "uuid" ||
 					!strings.Contains(baseline.SQL, " AND NOT EXISTS (") ||
@@ -481,7 +481,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					if tc.action == verdictroles.ItemView {
 						for _, table := range []string{"item_lineage", "item_shares", "team_shares", "group_shares"} {
 							if count := strings.Count(baseline.SQL, `"`+table+`"`); count != 1 {
-								t.Errorf("%s appears %d times in ExistsSQL, want one scan", table, count)
+								t.Errorf("%s appears %d times in IsAuthorizedSQL, want one scan", table, count)
 							}
 						}
 					}
@@ -496,9 +496,9 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				}
 				got, err := pgx.CollectRows(rows, pgx.RowTo[uuid.UUID])
 				if err != nil || !slices.Equal(got, tc.ids) {
-					t.Fatalf("correlated=%t ExistsSQL returned %v, %v, want %v", correlated, got, err, tc.ids)
+					t.Fatalf("correlated=%t IsAuthorizedSQL returned %v, %v, want %v", correlated, got, err, tc.ids)
 				}
-				expectWireSQL(t, "composed ExistsSQL", trace.take(t), queryPrefix+baseline.SQL+querySuffix)
+				expectWireSQL(t, "composed IsAuthorizedSQL", trace.take(t), queryPrefix+baseline.SQL+querySuffix)
 			}
 
 		})
@@ -546,9 +546,9 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				}
 				for _, input := range []string{candidate, strings.ToUpper(itemID), malformed} {
 					want := slices.Contains(tc.want, input)
-					got, err := generated.Can(ctx, tc.actor, verdictroles.ItemView, input)
+					got, err := generated.Authorize(ctx, tc.actor, verdictroles.ItemView, input)
 					if err != nil || got != want {
-						t.Fatalf("Can(%q) = %v, %v, want %v", input, got, err, want)
+						t.Fatalf("Authorize(%q) = %v, %v, want %v", input, got, err, want)
 					}
 					got, err = dynamic.Authorize(ctx, actor, "view", verdict.Identity("Item", input), runtime)
 					if err != nil || got != want {
@@ -568,23 +568,23 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					t.Fatalf("Filter = %v, %v, want %v", filtered, err, tc.want)
 				}
 
-				listed, _, err := generated.Enumerate(ctx, tc.actor, verdictroles.ItemView)
+				listed, _, err := generated.AuthorizedIDs(ctx, tc.actor, verdictroles.ItemView)
 				if err != nil || !slices.Equal(listed, tc.want) {
 					t.Fatalf("Enumerate = %v, %v, want %v", listed, err, tc.want)
 				}
-				list, err := generated.EnumerateSQL(tc.actor, verdictroles.ItemView, 1)
+				list, err := generated.AuthorizedIDsSQL(tc.actor, verdictroles.ItemView, 1)
 				if err != nil {
 					t.Fatal(err)
 				}
-				baselineList, err := dynamic.SQL().Enumerate(actor, "view", verdict.Typed("Item"), verdict.SQLOptions{RuntimeBindings: bindings})
+				baselineList, err := dynamic.SQL().AuthorizedIDs(actor, "view", verdict.Typed("Item"), verdict.SQLOptions{RuntimeBindings: bindings})
 				if err != nil {
 					t.Fatal(err)
 				}
-				expectRoleSQL(t, "EnumerateSQL", list.SQL, baselineList.SQL)
+				expectRoleSQL(t, "AuthorizedIDsSQL", list.SQL, baselineList.SQL)
 				if !roleBindsMatch(list, tc.actorBind, tc.orgBind) ||
 					!slices.Equal(list.ParameterOrigins, baselineList.ParameterOrigins) ||
 					!slices.Equal(list.Parameters, baselineList.Parameters) {
-					t.Fatalf("EnumerateSQL binds %v = %v, dynamic %v, want actor %v and organization %v",
+					t.Fatalf("AuthorizedIDsSQL binds %v = %v, dynamic %v, want actor %v and organization %v",
 						list.ParameterOrigins, list.Parameters, baselineList.Parameters, tc.actorBind, tc.orgBind)
 				}
 				rows, err := conn.Query(ctx, list.SQL, list.Parameters...)
@@ -593,7 +593,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				}
 				listed, err = pgx.CollectRows(rows, pgx.RowTo[string])
 				if err != nil || !slices.Equal(listed, tc.want) {
-					t.Fatalf("EnumerateSQL = %v, %v, want %v", listed, err, tc.want)
+					t.Fatalf("AuthorizedIDsSQL = %v, %v, want %v", listed, err, tc.want)
 				}
 
 				for _, correlated := range []bool{false, true} {
@@ -601,21 +601,21 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					if correlated {
 						options = append(options, verdictroles.WithCorrelated())
 					}
-					fragment, err := generated.ExistsSQL(tc.actor, verdictroles.ItemView, "i.id", 1, options...)
+					fragment, err := generated.IsAuthorizedSQL(tc.actor, verdictroles.ItemView, "i.id", 1, options...)
 					if err != nil {
 						t.Fatal(err)
 					}
-					baseline, err := dynamic.SQL().Exists(actor, "view", column, verdict.SQLOptions{
+					baseline, err := dynamic.SQL().IsAuthorized(actor, "view", column, verdict.SQLOptions{
 						RuntimeBindings: bindings, Correlated: correlated,
 					})
 					if err != nil {
 						t.Fatal(err)
 					}
-					expectRoleSQL(t, "ExistsSQL", fragment.SQL, baseline.SQL)
+					expectRoleSQL(t, "IsAuthorizedSQL", fragment.SQL, baseline.SQL)
 					if !roleBindsMatch(fragment, tc.actorBind, tc.orgBind) ||
 						!slices.Equal(fragment.ParameterOrigins, baseline.ParameterOrigins) ||
 						!slices.Equal(fragment.Parameters, baseline.Parameters) {
-						t.Fatalf("ExistsSQL correlated=%t binds %v = %v, dynamic %v, want actor %v and organization %v",
+						t.Fatalf("IsAuthorizedSQL correlated=%t binds %v = %v, dynamic %v, want actor %v and organization %v",
 							correlated, fragment.ParameterOrigins, fragment.Parameters, baseline.Parameters, tc.actorBind, tc.orgBind)
 					}
 					rows, err := conn.Query(ctx, "SELECT i.id FROM items i WHERE "+fragment.SQL, fragment.Parameters...)
@@ -624,7 +624,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					}
 					got, err := pgx.CollectRows(rows, pgx.RowTo[string])
 					if err != nil || !slices.Equal(got, tc.want) {
-						t.Fatalf("ExistsSQL correlated=%t = %v, %v, want %v", correlated, got, err, tc.want)
+						t.Fatalf("IsAuthorizedSQL correlated=%t = %v, %v, want %v", correlated, got, err, tc.want)
 					}
 				}
 			})
@@ -711,19 +711,19 @@ func TestGeneratedSQLFiles(t *testing.T) {
 			}
 		})
 	}
-	roleSQL := read(t, "internal/verdictroles/sql/item_view_exists_correlated.gen.sql")
+	roleSQL := read(t, "internal/verdictroles/sql/item_view_is_authorized_correlated.gen.sql")
 	if !strings.Contains(roleSQL, "-- Outer column: ") ||
 		!strings.Contains(roleSQL, "= actor (User)") || !strings.Contains(roleSQL, "= $org_id (Organization)") {
 		t.Fatal("correlated SQL is missing column or bind metadata")
 	}
-	canSQL := read(t, "internal/verdictroles/sql/item_view_can.gen.sql")
+	canSQL := read(t, "internal/verdictroles/sql/item_view_authorize.gen.sql")
 	wrapper := regexp.MustCompile(`(?m)\) AS (?:root|allow_row|allowed_row|deny_row|actor_gate)\b`)
 	for _, sql := range []string{canSQL, roleSQL} {
 		if wrapper.MatchString(sql) {
 			t.Fatalf("unexpected pass-through wrapper in gated authorization SQL:\n%s", sql)
 		}
 	}
-	contextSQL := read(t, "internal/verdictcontext/sql/organization_access_can.gen.sql")
+	contextSQL := read(t, "internal/verdictcontext/sql/organization_access_authorize.gen.sql")
 	for _, label := range []string{"has_session_role argument 1 (User) [uuid[]]", "has_session_role argument 2 (string) [text[]]"} {
 		if !strings.Contains(contextSQL, label) {
 			t.Errorf("missing context bind label %q", label)
@@ -741,7 +741,7 @@ func TestGeneratedSQLFiles(t *testing.T) {
 	if count := strings.Count(filterSQL, `belongs_to_row."id" = filter_candidates.native`); count != 1 {
 		t.Errorf("Filter has %d candidate probes on the same mapped column, want one", count)
 	}
-	correlatedSQL := read(t, "sqlc/fragments/document_read_exists_correlated.gen.sql")
+	correlatedSQL := read(t, "sqlc/fragments/document_read_is_authorized_correlated.gen.sql")
 	if strings.Contains(correlatedSQL, `."document_id" IS NOT NULL`) ||
 		!strings.Contains(correlatedSQL, `."document_id" = "m"."id"`) {
 		t.Error("direct correlation should replace the mapped column null guard")
@@ -771,12 +771,12 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		}
 	}
 	const roles = "internal/verdictroles/sql/item_view_"
-	check(roles+"exists.gen.sql",
+	check(roles+"is_authorized.gen.sql",
 		`(?m)^ {4}-- Actor gate: is_active\n {4}SELECT`,
 		`(?m)^ {4}-- Actor gate: deny[^\n]+\n {4}-- Suspended users[^\n]+\n {4}-- Actor gate: @table\("suspended_users"\) declare is_suspended\(User\)\n {4}SELECT`,
 		`UNION ALL\n +-- Via: has_role[^\n]+\[member_role: "lead" \| "member"\]\n +-- Team shares[^\n]+\n +SELECT`,
 	)
-	for _, file := range []string{roles + "can.gen.sql", roles + "exists_correlated.gen.sql"} {
+	for _, file := range []string{roles + "authorize.gen.sql", roles + "is_authorized_correlated.gen.sql"} {
 		check(file,
 			`-- Shared: has_permission\([^\n]+ if is_within\(`,
 			`OR EXISTS \(\n +-- Via: has_role -> \(shared_with_team and has_team_role\) [^\n]+\n +-- Team shares[^\n]+\n +SELECT`,
@@ -786,7 +786,7 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 			t.Errorf("%s repeats the shared allow or lineage rule", file)
 		}
 	}
-	check(roles+"enumerate.gen.sql",
+	check(roles+"authorized_ids.gen.sql",
 		`(?m)^-- CTE: has_team_role/3\n"?\w+"?\([^\n]+\n +-- @table\("team_roles"\) declare has_team_role\(User, string, Team\)\n +SELECT`,
 	)
 	check("internal/verdictrecursive/sql/folder_descend_filter.gen.sql",
@@ -794,10 +794,10 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		`-- Recursive seed: folder_access[^\n]+\n +-- Recursive seed: @table\("aot_folders"\) declare folder_grant[^\n]+\n +SELECT`,
 		`-- Recursive step: folder_access[^\n]+\n +SELECT`,
 	)
-	check("internal/verdictcontext/sql/organization_access_can.gen.sql",
+	check("internal/verdictcontext/sql/organization_access_authorize.gen.sql",
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
-	check("context/sql/organization_access_can.gen.sql",
+	check("context/sql/organization_access_authorize.gen.sql",
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
 	check("sqlc/queries/list.gen.sql",

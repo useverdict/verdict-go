@@ -84,12 +84,12 @@ func generateSQL(configPath string, cfg sqlConfig, source []byte, files map[stri
 	correlatedOnly := make(map[string]bool)
 	for name, resource := range cfg.Authorize {
 		resource.Operations = append([]string(nil), resource.Operations...)
-		if slices.Contains(resource.Operations, "sql.exists_correlated") {
-			if !slices.Contains(resource.Operations, "sql.exists") {
+		if slices.Contains(resource.Operations, "sql.is_authorized_correlated") {
+			if !slices.Contains(resource.Operations, "sql.is_authorized") {
 				correlatedOnly[goName(name)] = true
-				resource.Operations = append(resource.Operations, "sql.exists")
+				resource.Operations = append(resource.Operations, "sql.is_authorized")
 			}
-			resource.Operations = slices.DeleteFunc(resource.Operations, func(op string) bool { return op == "sql.exists_correlated" })
+			resource.Operations = slices.DeleteFunc(resource.Operations, func(op string) bool { return op == "sql.is_authorized_correlated" })
 		}
 		resources[name] = resource
 	}
@@ -107,7 +107,7 @@ func generateSQL(configPath string, cfg sqlConfig, source []byte, files map[stri
 	var fragmentFiles []sqlFile
 	for _, entry := range templateEntries(m) {
 		resource, _, _ := strings.Cut(entry.file.caller, "\x00")
-		if correlatedOnly[resource] && strings.HasSuffix(entry.file.caller, "\x00sql.exists") {
+		if correlatedOnly[resource] && strings.HasSuffix(entry.file.caller, "\x00sql.is_authorized") {
 			continue
 		}
 		locators = append(locators, entry)

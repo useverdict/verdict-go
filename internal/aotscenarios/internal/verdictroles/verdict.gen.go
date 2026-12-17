@@ -86,7 +86,7 @@ func WithOverflowTruncate() EnumerateOption {
 	return func(c *callOptions) { c.throw, c.truncate = false, true }
 }
 
-// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 // Use it when the outer query returns a small set of candidate rows.
 func WithCorrelated() CallOption {
 	return func(c *callOptions) { c.correlated = true }
@@ -169,58 +169,58 @@ func decodeIdentityUser(term aot.GroundTerm) (string, error) {
 	return string(term.Text()), nil
 }
 
-//go:embed sql/item_edit_can.gen.sql
+//go:embed sql/item_edit_authorize.gen.sql
 var templateSQL0 string
 
 //go:embed sql/item_edit_filter.gen.sql
 var templateSQL1 string
 
-//go:embed sql/item_edit_enumerate.gen.sql
+//go:embed sql/item_edit_authorized_ids.gen.sql
 var templateSQL2 string
 
-//go:embed sql/item_edit_exists.gen.sql
+//go:embed sql/item_edit_is_authorized.gen.sql
 var templateSQL3 string
 
-//go:embed sql/item_edit_exists_correlated.gen.sql
+//go:embed sql/item_edit_is_authorized_correlated.gen.sql
 var templateSQL4 string
 
-//go:embed sql/item_edit_enumerate_sql.gen.sql
+//go:embed sql/item_edit_authorized_ids_sql.gen.sql
 var templateSQL5 string
 
-//go:embed sql/item_share_can.gen.sql
+//go:embed sql/item_share_authorize.gen.sql
 var templateSQL6 string
 
 //go:embed sql/item_share_filter.gen.sql
 var templateSQL7 string
 
-//go:embed sql/item_share_enumerate.gen.sql
+//go:embed sql/item_share_authorized_ids.gen.sql
 var templateSQL8 string
 
-//go:embed sql/item_share_exists.gen.sql
+//go:embed sql/item_share_is_authorized.gen.sql
 var templateSQL9 string
 
-//go:embed sql/item_share_exists_correlated.gen.sql
+//go:embed sql/item_share_is_authorized_correlated.gen.sql
 var templateSQL10 string
 
-//go:embed sql/item_share_enumerate_sql.gen.sql
+//go:embed sql/item_share_authorized_ids_sql.gen.sql
 var templateSQL11 string
 
-//go:embed sql/item_view_can.gen.sql
+//go:embed sql/item_view_authorize.gen.sql
 var templateSQL12 string
 
 //go:embed sql/item_view_filter.gen.sql
 var templateSQL13 string
 
-//go:embed sql/item_view_enumerate.gen.sql
+//go:embed sql/item_view_authorized_ids.gen.sql
 var templateSQL14 string
 
-//go:embed sql/item_view_exists.gen.sql
+//go:embed sql/item_view_is_authorized.gen.sql
 var templateSQL15 string
 
-//go:embed sql/item_view_exists_correlated.gen.sql
+//go:embed sql/item_view_is_authorized_correlated.gen.sql
 var templateSQL16 string
 
-//go:embed sql/item_view_enumerate_sql.gen.sql
+//go:embed sql/item_view_authorized_ids_sql.gen.sql
 var templateSQL17 string
 var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:2", "runtime:org_id", "query:0"}, ComparisonValidation: false},
@@ -340,11 +340,11 @@ const (
 )
 
 type ItemClient interface {
-	Can(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error)
+	Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error)
 	FilterIDs(ctx context.Context, actor string, action ItemAction, ids []string, opts ...CallOption) ([]string, error)
-	Enumerate(ctx context.Context, actor string, action ItemAction, opts ...EnumerateOption) ([]string, bool, error)
-	ExistsSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
-	EnumerateSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error)
+	AuthorizedIDs(ctx context.Context, actor string, action ItemAction, opts ...EnumerateOption) ([]string, bool, error)
+	IsAuthorizedSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	AuthorizedIDsSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error)
 }
 type ItemFilterer interface {
 	FilterIDs(ctx context.Context, actor string, action ItemAction, ids []string, opts ...CallOption) ([]string, error)
@@ -492,7 +492,7 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientItem) AuthorizedIDs(ctx context.Context, actor string, action ItemAction, opts ...EnumerateOption) ([]string, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
@@ -530,7 +530,7 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 	}
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientItem) ExistsSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+func (r clientItem) IsAuthorizedSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return SQLFragment{}, call.err
@@ -565,7 +565,7 @@ func (r clientItem) ExistsSQL(actor string, action ItemAction, col string, start
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientItem) EnumerateSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error) {
+func (r clientItem) AuthorizedIDsSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return SQLFragment{}, call.err
@@ -603,6 +603,6 @@ func (r clientItem) EnumerateSQL(actor string, action ItemAction, startParam int
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientItem) Can(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error) {
+func (r clientItem) Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
 }

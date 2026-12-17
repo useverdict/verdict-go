@@ -119,7 +119,7 @@ func TestVarcharColumnsEndToEnd(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			existsFrag, err := client.SQL().Exists(actor, "read", col, verdict.SQLOptions{PhysicalType: mappingType})
+			existsFrag, err := client.SQL().IsAuthorized(actor, "read", col, verdict.SQLOptions{PhysicalType: mappingType})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -136,7 +136,7 @@ func TestVarcharColumnsEndToEnd(t *testing.T) {
 			}
 
 			// SQL().Enumerate
-			enumFrag, err := client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{PhysicalType: mappingType})
+			enumFrag, err := client.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{PhysicalType: mappingType})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -177,7 +177,7 @@ func TestVarcharColumnsEndToEnd(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		frag, err := client.SQL().Exists(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
+		frag, err := client.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
 		if err != nil {
 			t.Fatal(err)
 		}

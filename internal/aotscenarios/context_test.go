@@ -72,9 +72,9 @@ INSERT INTO reports VALUES
 		t.Run(tc.name, func(t *testing.T) {
 			rows := sdk.WithHasSessionRole([]sdk.HasSessionRoleContextRow{{Value1: tc.actor, Value2: tc.role, Value3: org}})
 			trace.sql = nil
-			got, err := generated.Organization().Can(ctx, tc.actor, sdk.OrganizationAccess, tc.org, rows)
+			got, err := generated.Organization().Authorize(ctx, tc.actor, sdk.OrganizationAccess, tc.org, rows)
 			if err != nil || got != tc.allowed {
-				t.Fatalf("generated organization Can = %v, %v; want %t", got, err, tc.allowed)
+				t.Fatalf("generated organization Authorize = %v, %v; want %t", got, err, tc.allowed)
 			}
 			sql := trace.take(t)
 			if !strings.HasPrefix(sql, "SELECT (NOT EXISTS") || strings.Count(sql, "::uuid[]") != 2 ||
@@ -94,7 +94,7 @@ INSERT INTO reports VALUES
 			if err != nil || got != tc.allowed {
 				t.Fatalf("dynamic organization Authorize = %v, %v; want %t", got, err, tc.allowed)
 			}
-			expectRoleSQL(t, "Organization.Can", sql, nativeContextCasts(trace.take(t)))
+			expectRoleSQL(t, "Organization.Authorize", sql, nativeContextCasts(trace.take(t)))
 		})
 	}
 
@@ -103,9 +103,9 @@ INSERT INTO reports VALUES
 		for _, actor := range []string{"admin", "ADMIN"} {
 			want := actor == "admin"
 			rows := stringsdk.WithHasSessionRole([]stringsdk.HasSessionRoleContextRow{{Value1: "admin", Value2: "org:admin", Value3: "acme"}})
-			got, err := stringsClient.Organization().Can(ctx, actor, stringsdk.OrganizationAccess, "acme", rows)
+			got, err := stringsClient.Organization().Authorize(ctx, actor, stringsdk.OrganizationAccess, "acme", rows)
 			if err != nil || got != want {
-				t.Fatalf("generated string Can(%q) = %v, %v; want %t", actor, got, err, want)
+				t.Fatalf("generated string Authorize(%q) = %v, %v; want %t", actor, got, err, want)
 			}
 			got, err = dynamic.Authorize(ctx, verdict.Identity("User", actor), "access", verdict.Identity("Organization", "acme"),
 				verdict.WithRuntimeBindings(bindings("acme")),
@@ -120,9 +120,9 @@ INSERT INTO reports VALUES
 	facts := []verdict.Fact{roleFact(active.String(), "org:admin", org.String())}
 	for _, id := range []uuid.UUID{report, otherReport} {
 		want := id == report
-		got, err := generated.Report().Can(ctx, active, sdk.ReportRead, id, rows)
+		got, err := generated.Report().Authorize(ctx, active, sdk.ReportRead, id, rows)
 		if err != nil || got != want {
-			t.Fatalf("generated Report.Can(%s) = %v, %v; want %t", id, got, err, want)
+			t.Fatalf("generated Report.Authorize(%s) = %v, %v; want %t", id, got, err, want)
 		}
 		got, err = dynamic.Authorize(ctx, verdict.Identity("User", active.String()), "read", verdict.Identity("Report", id.String()),
 			verdict.WithRuntimeBindings(bindings(org.String())), verdict.WithContextFacts(facts))
@@ -139,20 +139,20 @@ INSERT INTO reports VALUES
 		if correlated {
 			opts = append(opts, sdk.WithCorrelated())
 		}
-		fragment, err := generated.Report().ExistsSQL(active, sdk.ReportRead, "r.id", 2, opts...)
+		fragment, err := generated.Report().IsAuthorizedSQL(active, sdk.ReportRead, "r.id", 2, opts...)
 		if err != nil {
 			t.Fatal(err)
 		}
-		baseline, err := dynamic.SQL().Exists(verdict.Identity("User", active.String()), "read", column, verdict.SQLOptions{
+		baseline, err := dynamic.SQL().IsAuthorized(verdict.Identity("User", active.String()), "read", column, verdict.SQLOptions{
 			ContextFacts: facts, RuntimeBindings: bindings(org.String()), StartParameter: 2, Correlated: correlated,
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
-		expectRoleSQL(t, "Report.ExistsSQL", fragment.SQL, nativeContextCasts(baseline.SQL))
+		expectRoleSQL(t, "Report.IsAuthorizedSQL", fragment.SQL, nativeContextCasts(baseline.SQL))
 		if strings.Count(fragment.SQL, "::uuid[]") != 2 || strings.Contains(fragment.SQL, "::text[]::uuid[]") ||
 			correlated && !strings.Contains(fragment.SQL, "= verdict_outer.value") {
-			t.Fatalf("unexpected Report.ExistsSQL (correlated=%t):\n%s", correlated, fragment.SQL)
+			t.Fatalf("unexpected Report.IsAuthorizedSQL (correlated=%t):\n%s", correlated, fragment.SQL)
 		}
 		for _, query := range []struct {
 			sql  string

@@ -55,10 +55,10 @@ func TestTemplateFilesChooseStableNamesForSharedAndCollidingTemplates(t *testing
 		Templates: make([]aot.Template, 4),
 		Queries:   []customQuery{{Name: "FindURLTargets", Variants: []queryVariant{{Call: call{Index: 3}}}}},
 		Resources: []resource{{Name: "Item", Variants: []variant{
-			{Actor: "User", Action: "view", Calls: map[string]call{"can": {Index: 1}}},
-			{Actor: "Service", Action: "view", Calls: map[string]call{"can": {Index: 0}}},
-			{Actor: "Service", Action: "archive", Calls: map[string]call{"can": {Index: 0}}},
-			{Actor: "Worker", Action: "view", Calls: map[string]call{"can": {Index: 2}}},
+			{Actor: "User", Action: "view", Calls: map[string]call{"authorize": {Index: 1}}},
+			{Actor: "Service", Action: "view", Calls: map[string]call{"authorize": {Index: 0}}},
+			{Actor: "Service", Action: "archive", Calls: map[string]call{"authorize": {Index: 0}}},
+			{Actor: "Worker", Action: "view", Calls: map[string]call{"authorize": {Index: 2}}},
 		}}},
 	}
 	names := func() []string {
@@ -68,7 +68,7 @@ func TestTemplateFilesChooseStableNamesForSharedAndCollidingTemplates(t *testing
 		}
 		return stems
 	}
-	want := []string{"item_archive_can", "item_view_can", "item_view_can_2", "query_find_url_targets"}
+	want := []string{"item_archive_authorize", "item_view_authorize", "item_view_authorize_2", "query_find_url_targets"}
 	if got := names(); !slices.Equal(got, want) {
 		t.Fatalf("file stems = %v, want %v", got, want)
 	}
@@ -83,20 +83,20 @@ func TestTemplateFilesNamePolymorphicActorTemplates(t *testing.T) {
 		Templates: make([]aot.Template, 4),
 		Resources: []resource{
 			{Name: "Document", Actors: []string{"identity:ServiceAccount", "identity:User"}, Variants: []variant{
-				{Actor: "identity:ServiceAccount", Action: "read", Calls: map[string]call{"can": {Index: 0}}},
-				{Actor: "identity:User", Action: "read", Calls: map[string]call{"can": {Index: 1}}},
+				{Actor: "identity:ServiceAccount", Action: "read", Calls: map[string]call{"authorize": {Index: 0}}},
+				{Actor: "identity:User", Action: "read", Calls: map[string]call{"authorize": {Index: 1}}},
 			}},
 			{Name: "Item", Actors: []string{"identity:User"}, Variants: []variant{
-				{Actor: "identity:User", Action: "edit", Calls: map[string]call{"can": {Index: 2}}},
+				{Actor: "identity:User", Action: "edit", Calls: map[string]call{"authorize": {Index: 2}}},
 			}},
 		},
 	}
 	document := &m.Resources[0]
 	document.Actors = append([]string{"identity:Automation"}, document.Actors...)
 	document.Variants = append([]variant{
-		{Actor: "identity:Automation", Action: "read", Calls: map[string]call{"can": {Index: 3}}},
+		{Actor: "identity:Automation", Action: "read", Calls: map[string]call{"authorize": {Index: 3}}},
 	}, document.Variants...)
-	want := []string{"document_service_account_read_can", "document_user_read_can", "item_edit_can", "document_automation_read_can"}
+	want := []string{"document_service_account_read_authorize", "document_user_read_authorize", "item_edit_authorize", "document_automation_read_authorize"}
 	for i, file := range templateFiles(m) {
 		if file.stem != want[i] {
 			t.Errorf("template %d = %q, want %q", i, file.stem, want[i])

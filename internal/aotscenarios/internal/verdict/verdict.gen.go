@@ -89,7 +89,7 @@ func WithOverflowTruncate() EnumerateOption {
 	return func(c *callOptions) { c.throw, c.truncate = false, true }
 }
 
-// WithCorrelated makes ExistsSQL probe the policy for each outer row.
+// WithCorrelated makes IsAuthorizedSQL probe the policy for each outer row.
 // Use it when the outer query returns a small set of candidate rows.
 func WithCorrelated() CallOption {
 	return func(c *callOptions) { c.correlated = true }
@@ -230,46 +230,46 @@ func decodeIdentityUser(term aot.GroundTerm) (string, error) {
 	return string(term.Text()), nil
 }
 
-//go:embed sql/document_service_account_read_can.gen.sql
+//go:embed sql/document_service_account_read_authorize.gen.sql
 var templateSQL0 string
 
-//go:embed sql/document_service_account_read_enumerate.gen.sql
+//go:embed sql/document_service_account_read_authorized_ids.gen.sql
 var templateSQL1 string
 
 //go:embed sql/document_service_account_read_filter.gen.sql
 var templateSQL2 string
 
-//go:embed sql/document_service_account_read_exists.gen.sql
+//go:embed sql/document_service_account_read_is_authorized.gen.sql
 var templateSQL3 string
 
-//go:embed sql/document_service_account_read_exists_correlated.gen.sql
+//go:embed sql/document_service_account_read_is_authorized_correlated.gen.sql
 var templateSQL4 string
 
-//go:embed sql/document_service_account_read_enumerate_sql.gen.sql
+//go:embed sql/document_service_account_read_authorized_ids_sql.gen.sql
 var templateSQL5 string
 
-//go:embed sql/document_user_read_can.gen.sql
+//go:embed sql/document_user_read_authorize.gen.sql
 var templateSQL6 string
 
-//go:embed sql/document_user_read_enumerate.gen.sql
+//go:embed sql/document_user_read_authorized_ids.gen.sql
 var templateSQL7 string
 
 //go:embed sql/document_user_read_filter.gen.sql
 var templateSQL8 string
 
-//go:embed sql/document_user_read_exists.gen.sql
+//go:embed sql/document_user_read_is_authorized.gen.sql
 var templateSQL9 string
 
-//go:embed sql/document_user_read_exists_correlated.gen.sql
+//go:embed sql/document_user_read_is_authorized_correlated.gen.sql
 var templateSQL10 string
 
-//go:embed sql/document_user_read_enumerate_sql.gen.sql
+//go:embed sql/document_user_read_authorized_ids_sql.gen.sql
 var templateSQL11 string
 
-//go:embed sql/folder_read_can.gen.sql
+//go:embed sql/folder_read_authorize.gen.sql
 var templateSQL12 string
 
-//go:embed sql/folder_read_enumerate.gen.sql
+//go:embed sql/folder_read_authorized_ids.gen.sql
 var templateSQL13 string
 
 //go:embed sql/folder_read_filter.gen.sql
@@ -349,12 +349,12 @@ const (
 
 type DocumentActor = actorRef
 type DocumentClient interface {
-	Can(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
+	Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
 	Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) error
-	Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
+	AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
 	FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) ([]string, error)
-	ExistsSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
-	EnumerateSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error)
+	IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error)
 }
 type DocumentFilterer interface {
 	FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) ([]string, error)
@@ -424,7 +424,7 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientDocument) AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
@@ -508,7 +508,7 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) ExistsSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+func (r clientDocument) IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return SQLFragment{}, call.err
@@ -537,7 +537,7 @@ func (r clientDocument) ExistsSQL(actor DocumentActor, action DocumentAction, co
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) EnumerateSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error) {
+func (r clientDocument) AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return SQLFragment{}, call.err
@@ -568,7 +568,7 @@ func (r clientDocument) EnumerateSQL(actor DocumentActor, action DocumentAction,
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Can(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
+func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
 }
 func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) error {
@@ -595,8 +595,8 @@ const (
 )
 
 type FolderClient interface {
-	Can(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error)
-	Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error)
+	Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error)
+	AuthorizedIDs(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error)
 	FilterIDs(ctx context.Context, actor string, action FolderAction, ids []uuid.UUID, opts ...CallOption) ([]uuid.UUID, error)
 }
 type FolderFilterer interface {
@@ -674,7 +674,7 @@ func (r clientFolder) check(ctx context.Context, actor string, action FolderActi
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error) {
+func (r clientFolder) AuthorizedIDs(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
@@ -741,6 +741,6 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) Can(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error) {
+func (r clientFolder) Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
 }

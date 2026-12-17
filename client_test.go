@@ -183,7 +183,7 @@ func TestFragmentsRejectDynamicComparisonAndFinalBindOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
+	_, err = client.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{
 		ContextFacts: []verdict.Fact{{Name: "signal", Terms: []verdict.GroundTerm{actor}}},
 	})
 	var classified *verdict.EngineError
@@ -205,11 +205,11 @@ func TestFragmentsRejectDynamicComparisonAndFinalBindOverflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment, err := client.SQL().Exists(actor, "read", column, verdict.SQLOptions{})
+	fragment, err := client.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{})
 	if err != nil || fragment.PhysicalType != "text" {
 		t.Fatalf("unique output qualifier was not inferred: %v, %v", fragment.PhysicalType, err)
 	}
-	_, err = client.SQL().Enumerate(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{StartParameter: 5})
+	_, err = client.SQL().AuthorizedIDs(actor, "read", verdict.Typed("Document"), verdict.SQLOptions{StartParameter: 5})
 	if !errors.As(err, &classified) || classified.Code != "parameter-limit-exceeded" {
 		t.Fatalf("final shifted bind limit enforced incorrectly: %v", err)
 	}

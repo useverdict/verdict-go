@@ -42,7 +42,7 @@ func emitResource(p *printer, m *model, r resource) {
 		c, exists := v.Calls["filter"]
 		return exists && !c.NativeProjection
 	})
-	if slices.Contains(r.Operations, "enumerate") || taggedFilter {
+	if slices.Contains(r.Operations, "authorized_ids") || taggedFilter {
 		emitDecoder(p, m, "decode"+name+"Resource", typ, []parameter{{Tag: r.Tag}})
 	}
 	if slices.ContainsFunc(r.Variants, func(v variant) bool { return v.Calls["filter"].NativeProjection }) {
@@ -55,17 +55,17 @@ func emitResource(p *printer, m *model, r resource) {
 	selected := make(map[string]bool)
 	for _, op := range r.Operations {
 		if op == "enforce" {
-			op = "can"
+			op = "authorize"
 		}
 		if !selected[op] {
 			emitOperation(p, m, r, op)
 			selected[op] = true
 		}
 	}
-	if slices.Contains(r.Operations, "can") {
+	if slices.Contains(r.Operations, "authorize") {
 		p.line(`func (r client%s) %s {
 			return r.check(ctx, actor, action, id, collectOptions(opts))
-		}`, name, m.signature(r, "can", ""))
+		}`, name, m.signature(r, "authorize", ""))
 	}
 	if slices.Contains(r.Operations, "enforce") {
 		p.line(`func (r client%s) %s {
@@ -87,8 +87,8 @@ func emitResource(p *printer, m *model, r resource) {
 
 func emitOperation(p *printer, m *model, r resource, op string) {
 	sig := m.signature(r, op, "")
-	if op == "can" {
-		sig = strings.Replace(sig, "Can(", "check(", 1)
+	if op == "authorize" {
+		sig = strings.Replace(sig, "Authorize(", "check(", 1)
 		sig = strings.Replace(sig, "opts ...CallOption", "call callOptions", 1)
 	}
 	zero := methods[op].Zero
@@ -99,7 +99,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	if op == "filter" {
 		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
-	if op != "can" {
+	if op != "authorize" {
 		p.line("call := collectOptions(opts)")
 	}
 	p.line("if call.err != nil { return %scall.err }", zero)
@@ -112,7 +112,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	for _, field := range m.Bindings {
 		emitBinding(p, field, zero, "r.c.bindings."+field.Name)
 	}
-	if op == "can" {
+	if op == "authorize" {
 		p.line(`resourceID, err := encode%s(id)
 			if err != nil { return false, err }; _ = resourceID`, codec(r.Tag))
 	}
@@ -142,9 +142,9 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 			p.line("case kind == %q && action == %s%s:", entity(v.Actor), r.Name, goName(v.Action))
 		}
 		switch op {
-		case "can":
+		case "authorize":
 			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)
-		case "enumerate":
+		case "authorized_ids":
 			p.line(`result, truncated, err := aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
 				if err == nil && truncated && call.throw {
 					return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
@@ -165,12 +165,12 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 				result, _, err := aot.Read(ctx, db, %s, %s, 0, %s)
 				return result, err
 			})`, m.goType(r.Tag, ""), m.goType(r.Tag, ""), codec(r.Tag), template, args, decoder)
-		case "sql.exists":
+		case "sql.is_authorized":
 			correlatedTemplate, correlatedArgs := callArgs(v.CorrelatedExists)
 			p.line("if call.correlated { return aot.Fragment(%s, %s, startParam, %q, %q, col) }",
 				correlatedTemplate, correlatedArgs, m.physical(r.Tag), outerColumn)
 			p.line("return aot.Fragment(%s, %s, startParam, %q, %q, col)", template, args, m.physical(r.Tag), outerColumn)
-		case "sql.enumerate":
+		case "sql.authorized_ids":
 			p.line(`fragment, err := aot.Fragment(%s, %s, startParam, %q, "", "")
 				if err == nil { fragment.Column = "value" }
 				return fragment, err`, template, args, m.physical(r.Tag))

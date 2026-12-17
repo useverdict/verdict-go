@@ -10,6 +10,6 @@ sql:
   authorize:
     Document:
       actions: [read]
-      operations: [sql.exists, sql.exists_correlated, sql.enumerate, filter, can]
+      operations: [sql.is_authorized, sql.is_authorized_correlated, sql.authorized_ids, filter, authorize]
   templates:
     - src: queries/*.sql.tmpl

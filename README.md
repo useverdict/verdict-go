@@ -117,7 +117,7 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	auth, err := client.SQL().Exists(alice, "read", col, verdict.SQLOptions{})
+	auth, err := client.SQL().IsAuthorized(alice, "read", col, verdict.SQLOptions{})
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -174,7 +174,7 @@ go:
   authorize:
     Document:
       actions: [read]
-      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+      operations: [authorize, enforce, authorized_ids, filter, sql.is_authorized, sql.authorized_ids]
 ```
 
 Add a generation directive to a Go file in the same directory:
@@ -183,7 +183,7 @@ Add a generation directive to a Go file in the same directory:
 //go:generate go tool verdict-gen
 ```
 
-Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Can(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction. In tests, import the generated `internal/verdict/fakeverdict` package to supply decisions without opening a database connection.
+Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Authorize(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction. In tests, import the generated `internal/verdict/fakeverdict` package to supply decisions without opening a database connection.
 
 Run `go tool verdict-gen --check` in CI to verify that the committed Go files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration. Paths in the YAML file resolve relative to that file.
 
@@ -211,7 +211,7 @@ sql:
   authorize:
     Document:
       actions: [read]
-      operations: [sql.exists, sql.exists_correlated, sql.enumerate, filter, can]
+      operations: [sql.is_authorized, sql.is_authorized_correlated, sql.authorized_ids, filter, authorize]
   parameters:
     query:0: sqlc.arg(actor_id)
     runtime:organization: sqlc.arg(organization_id)
@@ -219,13 +219,13 @@ sql:
     - src: queries/*.sql.tmpl
 ```
 
-Add a block comment such as `/* verdict: document_read_exists_correlated */` where a template needs the named fragment. The generator wraps the expansion in parentheses and writes `list.sql.tmpl` to `list.gen.sql` beside the source. Use `out` on a template entry to put its output in a different directory or to name a single `.gen.sql` file. Point sqlc at the generated query directory. The `.sql.tmpl` sources stay outside sqlc's SQL inputs.
+Add a block comment such as `/* verdict: document_read_is_authorized_correlated */` where a template needs the named fragment. The generator wraps the expansion in parentheses and writes `list.sql.tmpl` to `list.gen.sql` beside the source. Use `out` on a template entry to put its output in a different directory or to name a single `.gen.sql` file. Point sqlc at the generated query directory. The `.sql.tmpl` sources stay outside sqlc's SQL inputs.
 
 The SQL target uses `sql_variants: specialized` and `max_variants: 64` by default. Shared variants use a bound action and, for polymorphic inputs, a separate logical tag such as `identity:User`. Change `placeholder_style` to `postgres` for positional binds. The optional `parameters` map overrides generated placeholders by origin, including `query:0` for an authorization actor, `runtime:<name>` for a policy binding, and `candidate-array:value` for filter IDs. The generated fragment header lists its bind origins. Set `emit_fragments: false` to write only expanded templates. Run `verdict-gen --check` to check both kinds of SQL for drift.
 
 ### Compile SQL with caller-supplied parameters
 
-Pass `Param("User", "sqlc.arg(actor_id)")` to `SQLCompiler.SQL().Exists`, `Enumerate`, or `Filter`, or as a term in `SQLCompiler.Compile`. `Filter` takes a typed candidate parameter for the array of resource IDs. Omit the token to allocate a positional bind. Supply runtime placeholders with `SQLOptions.RuntimeParameters` for fragments or `WithSQLRuntimeParameters` for `Compile`.
+Pass `Param("User", "sqlc.arg(actor_id)")` to `SQLCompiler.SQL().IsAuthorized`, `AuthorizedIDs`, or `Filter`, or as a term in `SQLCompiler.Compile`. `Filter` takes a typed candidate parameter for the array of resource IDs. Omit the token to allocate a positional bind. Supply runtime placeholders with `SQLOptions.RuntimeParameters` for fragments or `WithSQLRuntimeParameters` for `Compile`.
 
 Each symbolic result lists the token and origin for each parameter slot. A symbolic slot has a nil value until the caller binds it. Use a qualified column with `Correlated: true` when composing SQL for static analysis. Symbolic fragments use that column directly, and concrete fragments can select the same behavior with `DirectOuterColumn: true`.
 
