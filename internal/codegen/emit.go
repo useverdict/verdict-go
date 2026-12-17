@@ -29,6 +29,14 @@ var methods = map[string]method{
 	"sql.authorized_ids": {"AuthorizedIDsSQL", ", startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", startParam"},
 }
 
+func sqlOperation(op string) bool {
+	return op == "sql.is_authorized" || op == "sql.authorized_ids"
+}
+
+func (r resource) hasSQL() bool {
+	return slices.ContainsFunc(r.Operations, sqlOperation)
+}
+
 func (m *model) signature(r resource, op, pkg string) string {
 	spec := methods[op]
 	id := m.goType(r.Tag, pkg)
@@ -170,7 +178,7 @@ func (m *model) polymorphicEntities() []string {
 }
 
 func (m *model) validateNames() error {
-	names := []string{"New", "DBTX", "Tx", "Root", "Client", "SQLFragment", "Bindings",
+	names := []string{"New", "DBTX", "Tx", "Root", "Client", "NewSQL", "SQLRoot", "SQLClient", "SQLFragment", "Bindings",
 		"CallOption", "EnforceOption", "EnumerateOption", "Option", "WithLimit", "WithOverflowThrow",
 		"WithOverflowTruncate", "WithChunkSize", "WithCorrelated", "WithDenied", "WithDenialError",
 		"AuthorizationDeniedError", "PostgresBackendError", "EnumerationLimitExceededError",
@@ -197,7 +205,13 @@ func (m *model) validateNames() error {
 		}
 	}
 	for _, r := range m.Resources {
-		names = append(names, r.Name+"Action", r.Name+"Client")
+		names = append(names, r.Name+"Action")
+		if m.Config.Driver != "none" {
+			names = append(names, r.Name+"Client")
+		}
+		if r.hasSQL() {
+			names = append(names, r.Name+"SQLClient")
+		}
 		for _, action := range r.Actions {
 			names = append(names, r.Name+goName(action))
 		}
@@ -223,7 +237,9 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 	var p printer
 	p.line("package %s", m.Config.Package)
 	p.line("import (")
-	p.line(`"context"`)
+	if m.Config.Driver != "none" {
+		p.line(`"context"`)
+	}
 	if len(sqlFiles) != 0 {
 		p.line(`_ "embed"`)
 	}
@@ -241,8 +257,10 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 	}
 	emitUUIDImports(&p, m, tags)
 	p.line(")")
-	p.line("type DBTX = %s", driver.db)
-	p.line("type Tx = %s", driver.tx)
+	if m.Config.Driver != "none" {
+		p.line("type DBTX = %s", driver.db)
+		p.line("type Tx = %s", driver.tx)
+	}
 	p.line(`type SQLFragment = aot.SQLFragment
 type AuthorizationDeniedError = aot.AuthorizationDeniedError
 type PostgresBackendError = aot.PostgresBackendError
@@ -296,6 +314,12 @@ func emitInterfaces(p *printer, m *model, d driver) {
 		p.line("%s %s", b.Name, m.goType(b.Tag, ""))
 	}
 	p.line("}")
+	if slices.ContainsFunc(m.Resources, resource.hasSQL) {
+		emitSQLInterfaces(p, m)
+	}
+	if m.Config.Driver == "none" {
+		return
+	}
 	root := "Client"
 	if len(m.Bindings) > 0 {
 		root = "Root"
@@ -348,6 +372,25 @@ func emitInterfaces(p *printer, m *model, d driver) {
 	func (c client) VerifyTables(ctx context.Context) error {
 		return aot.VerifyTables(ctx, c.db, tables)
 	}`, d.wrapTx)
+}
+
+func emitSQLInterfaces(p *printer, m *model) {
+	root := "SQLClient"
+	if len(m.Bindings) > 0 {
+		root = "SQLRoot"
+		p.line("type SQLRoot interface { Bind(Bindings) SQLClient }")
+		p.line("func (c sqlClient) Bind(bindings Bindings) SQLClient { c.bindings = bindings; return c }")
+	}
+	p.line("// NewSQL creates a client that builds SQL fragments without a database connection.")
+	p.line("func NewSQL() %s { return sqlClient{} }", root)
+	p.line("type sqlClient struct { bindings Bindings }")
+	p.line("type SQLClient interface {")
+	for _, r := range m.Resources {
+		if r.hasSQL() {
+			p.line("%s() %sSQLClient", r.Name, r.Name)
+		}
+	}
+	p.line("}")
 }
 
 func emitOptions(p *printer, m *model) {
@@ -503,6 +546,9 @@ func emitTables(p *printer, m *model, sqlFiles []sqlFile) {
 		p.line("{SQL: aot.CleanSQL(templateSQL%d), ParameterOrigins: %s, ComparisonValidation: %t},", i, stringSlice(t.ParameterOrigins), t.ComparisonValidation)
 	}
 	p.line("}")
+	if m.Config.Driver == "none" {
+		return
+	}
 	p.line("var tables = []aot.Table{")
 	for _, t := range m.Tables {
 		p.line("{Schema: %q, Table: %q, WhereSQL: %q, Columns: []aot.Column{", t.Schema, t.Table, t.WhereSQL)

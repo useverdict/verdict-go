@@ -17,6 +17,25 @@ func emitResource(p *printer, m *model, r resource) {
 	if len(r.Actors) > 1 {
 		p.line("type %sActor = actorRef", name)
 	}
+	if r.hasSQL() {
+		p.line("type %sSQLClient interface {", name)
+		for _, op := range r.Operations {
+			if sqlOperation(op) {
+				p.line("%s", m.signature(r, op, ""))
+			}
+		}
+		p.line("}")
+		p.line("type sqlClient%s struct { bindings Bindings }", name)
+		p.line("func (c sqlClient) %s() %sSQLClient { return sqlClient%s{bindings: c.bindings} }", name, name, name)
+		for _, op := range r.Operations {
+			if sqlOperation(op) {
+				emitOperation(p, m, r, op)
+			}
+		}
+	}
+	if m.Config.Driver == "none" {
+		return
+	}
 	p.line("type %sClient interface {", name)
 	for _, op := range r.Operations {
 		p.line("%s", m.signature(r, op, ""))
@@ -36,8 +55,13 @@ func emitResource(p *printer, m *model, r resource) {
 			return result, nil
 		}`, name, name, m.actorType(r, ""), name, typ, typ, typ)
 	}
-	p.line("type client%s struct { c client }", name)
-	p.line("func (c client) %s() %sClient { return client%s{c: c} }", name, name, name)
+	if r.hasSQL() {
+		p.line("type client%s struct { c client; sqlClient%s }", name, name)
+		p.line("func (c client) %s() %sClient { return client%s{c: c, sqlClient%s: sqlClient%s{bindings: c.bindings}} }", name, name, name, name, name)
+	} else {
+		p.line("type client%s struct { c client }", name)
+		p.line("func (c client) %s() %sClient { return client%s{c: c} }", name, name, name)
+	}
 	taggedFilter := slices.ContainsFunc(r.Variants, func(v variant) bool {
 		c, exists := v.Calls["filter"]
 		return exists && !c.NativeProjection
@@ -57,7 +81,7 @@ func emitResource(p *printer, m *model, r resource) {
 		if op == "enforce" {
 			op = "authorize"
 		}
-		if !selected[op] {
+		if !selected[op] && !sqlOperation(op) {
 			emitOperation(p, m, r, op)
 			selected[op] = true
 		}
@@ -95,7 +119,11 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	if strings.HasPrefix(op, "sql.") {
 		zero = fmt.Sprintf(zero, "")
 	}
-	p.line("func (r client%s) %s {", r.Name, sig)
+	receiver, bindings := "client", "r.c.bindings."
+	if sqlOperation(op) {
+		receiver, bindings = "sqlClient", "r.bindings."
+	}
+	p.line("func (r %s%s) %s {", receiver, r.Name, sig)
 	if op == "filter" {
 		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
@@ -110,7 +138,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	}
 	p.line("if err != nil { return %serr }; _ = actorID", zero)
 	for _, field := range m.Bindings {
-		emitBinding(p, field, zero, "r.c.bindings."+field.Name)
+		emitBinding(p, field, zero, bindings+field.Name)
 	}
 	if op == "authorize" {
 		p.line(`resourceID, err := encode%s(id)

@@ -1,0 +1,13 @@
+version: 1
+policy: polymorphic.vd
+go:
+  sql_comments: true
+  package: verdictconnectionless
+  uuid_type: string
+  driver: none
+  out: internal/verdictconnectionless
+  emit_test_fake: true
+  authorize:
+    Document:
+      actions: [view]
+      operations: [sql.is_authorized, sql.authorized_ids]

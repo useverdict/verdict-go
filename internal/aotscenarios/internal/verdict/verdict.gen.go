@@ -27,6 +27,17 @@ type TableMismatchIssue = aot.TableMismatchIssue
 type Bindings struct {
 	Org string
 }
+type SQLRoot interface{ Bind(Bindings) SQLClient }
+
+func (c sqlClient) Bind(bindings Bindings) SQLClient { c.bindings = bindings; return c }
+
+// NewSQL creates a client that builds SQL fragments without a database connection.
+func NewSQL() SQLRoot { return sqlClient{} }
+
+type sqlClient struct{ bindings Bindings }
+type SQLClient interface {
+	Document() DocumentSQLClient
+}
 type Root interface {
 	Bind(Bindings) Client
 	VerifyTables(context.Context) error
@@ -348,6 +359,74 @@ const (
 )
 
 type DocumentActor = actorRef
+type DocumentSQLClient interface {
+	IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error)
+}
+type sqlClientDocument struct{ bindings Bindings }
+
+func (c sqlClient) Document() DocumentSQLClient { return sqlClientDocument{bindings: c.bindings} }
+func (r sqlClientDocument) IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+	call := collectOptions(opts)
+	if call.err != nil {
+		return SQLFragment{}, call.err
+	}
+	kind, actorID, err := actor.Identity()
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = actorID
+	valueOrg, err := encodeIdentityOrg(r.bindings.Org)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = valueOrg
+	switch {
+	case kind == "ServiceAccount" && action == DocumentRead:
+		if call.correlated {
+			return aot.Fragment(templates[4], []any{actorID, valueOrg}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[3], []any{actorID, valueOrg}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	case kind == "User" && action == DocumentRead:
+		if call.correlated {
+			return aot.Fragment(templates[10], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[9], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	}
+	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
+}
+func (r sqlClientDocument) AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error) {
+	call := collectOptions(opts)
+	if call.err != nil {
+		return SQLFragment{}, call.err
+	}
+	kind, actorID, err := actor.Identity()
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = actorID
+	valueOrg, err := encodeIdentityOrg(r.bindings.Org)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = valueOrg
+	switch {
+	case kind == "ServiceAccount" && action == DocumentRead:
+		fragment, err := aot.Fragment(templates[5], []any{actorID, valueOrg}, startParam, "text", "", "")
+		if err == nil {
+			fragment.Column = "value"
+		}
+		return fragment, err
+	case kind == "User" && action == DocumentRead:
+		fragment, err := aot.Fragment(templates[11], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "", "")
+		if err == nil {
+			fragment.Column = "value"
+		}
+		return fragment, err
+	}
+	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
+}
+
 type DocumentClient interface {
 	Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
 	Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) error
@@ -382,9 +461,14 @@ func FilterDocuments[T any](ctx context.Context, c DocumentFilterer, actor Docum
 	return result, nil
 }
 
-type clientDocument struct{ c client }
+type clientDocument struct {
+	c client
+	sqlClientDocument
+}
 
-func (c client) Document() DocumentClient { return clientDocument{c: c} }
+func (c client) Document() DocumentClient {
+	return clientDocument{c: c, sqlClientDocument: sqlClientDocument{bindings: c.bindings}}
+}
 func decodeDocumentResource(rows aot.Rows) (string, error) {
 	var zero string
 	terms, err := aot.DecodeTerms(rows, 1)
@@ -507,66 +591,6 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 		})
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
-}
-func (r clientDocument) IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
-	call := collectOptions(opts)
-	if call.err != nil {
-		return SQLFragment{}, call.err
-	}
-	kind, actorID, err := actor.Identity()
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = actorID
-	valueOrg, err := encodeIdentityOrg(r.c.bindings.Org)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = valueOrg
-	switch {
-	case kind == "ServiceAccount" && action == DocumentRead:
-		if call.correlated {
-			return aot.Fragment(templates[4], []any{actorID, valueOrg}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[3], []any{actorID, valueOrg}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	case kind == "User" && action == DocumentRead:
-		if call.correlated {
-			return aot.Fragment(templates[10], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[9], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	}
-	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
-}
-func (r clientDocument) AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error) {
-	call := collectOptions(opts)
-	if call.err != nil {
-		return SQLFragment{}, call.err
-	}
-	kind, actorID, err := actor.Identity()
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = actorID
-	valueOrg, err := encodeIdentityOrg(r.c.bindings.Org)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = valueOrg
-	switch {
-	case kind == "ServiceAccount" && action == DocumentRead:
-		fragment, err := aot.Fragment(templates[5], []any{actorID, valueOrg}, startParam, "text", "", "")
-		if err == nil {
-			fragment.Column = "value"
-		}
-		return fragment, err
-	case kind == "User" && action == DocumentRead:
-		fragment, err := aot.Fragment(templates[11], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, startParam, "text", "", "")
-		if err == nil {
-			fragment.Column = "value"
-		}
-		return fragment, err
-	}
-	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))

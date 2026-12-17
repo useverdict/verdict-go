@@ -150,10 +150,22 @@ func (c config) validate() error {
 		strings.TrimSpace(g.Out) == "" {
 		return fmt.Errorf("invalid Go package name or output path")
 	}
-	if !slices.Contains([]string{"pgx/v5", "stdsql", "adapter"}, g.Driver) ||
+	if !slices.Contains([]string{"pgx/v5", "stdsql", "adapter", "none"}, g.Driver) ||
 		!slices.Contains([]string{"google/uuid", "pgtype", "string"}, g.UUIDType) ||
 		!slices.Contains([]string{"raw", "newtype"}, g.IDTypes) {
 		return fmt.Errorf("invalid Go driver, uuid_type, or id_types")
+	}
+	if g.Driver == "none" {
+		if len(g.Queries) > 0 {
+			return fmt.Errorf("go.driver: none does not support queries")
+		}
+		for _, name := range sortedKeys(g.Authorize) {
+			for _, op := range g.Authorize[name].Operations {
+				if !sqlOperation(op) {
+					return fmt.Errorf("go.driver: none does not support operation %q for %s", op, name)
+				}
+			}
+		}
 	}
 	return validateEntries(g.Authorize, g.Queries, false)
 }

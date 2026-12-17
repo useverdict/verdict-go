@@ -5,9 +5,15 @@ import "strings"
 func emitFake(m *model, path string) string {
 	var p printer
 	p.line("package %s", m.Config.TestPackage)
-	p.line(`import (
-		"context"
-		sdk %q`, path)
+	p.line("import (")
+	if m.Config.Driver != "none" {
+		p.line(`"context"`)
+	}
+	p.line("sdk %q", path)
+	client, root := "Client", "Root"
+	if m.Config.Driver == "none" {
+		client, root = "SQLClient", "SQLRoot"
+	}
 	var tags []string
 	needsAOT := false
 	needsFmt := len(m.Queries) > 0
@@ -55,15 +61,17 @@ func emitFake(m *model, path string) string {
 		p.line(`"github.com/jackc/pgx/v5/pgtype"`)
 	}
 	p.line(")")
-	p.line("var _ sdk.Client = (*Fake)(nil)")
+	p.line("var _ sdk.%s = (*Fake)(nil)", client)
 	if len(m.Bindings) > 0 {
-		p.line("var _ sdk.Root = (*Fake)(nil)")
+		p.line("var _ sdk.%s = (*Fake)(nil)", root)
 	}
 	p.line(`type Fake struct {
 		all bool
-		Bindings sdk.Bindings
-		Transactions []sdk.Tx
+		Bindings sdk.Bindings`)
+	if m.Config.Driver != "none" {
+		p.line(`Transactions []sdk.Tx
 		OnVerifyTables func(context.Context) error`)
+	}
 	for _, r := range m.Resources {
 		p.line("grants%s []grant%s", r.Name, r.Name)
 		for _, op := range r.Operations {
@@ -88,11 +96,13 @@ func emitFake(m *model, path string) string {
 		return f
 	}
 	func DenyAll(grants ...Grant) *Fake { return New(grants...) }
-	func (f *Fake) Bind(bindings sdk.Bindings) sdk.Client {
+	func (f *Fake) Bind(bindings sdk.Bindings) sdk.%s {
 		f.Bindings = bindings
 		return f
 	}
-	func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
+	`, client)
+	if m.Config.Driver != "none" {
+		p.line(`func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
 		f.Transactions = append(f.Transactions, tx)
 		return f
 	}
@@ -100,6 +110,7 @@ func emitFake(m *model, path string) string {
 		if f.OnVerifyTables != nil { return f.OnVerifyTables(ctx) }
 		return nil
 	}`)
+	}
 	for _, r := range m.Resources {
 		emitFakeResource(&p, m, r)
 	}
@@ -122,6 +133,10 @@ func emitFake(m *model, path string) string {
 
 func emitFakeResource(p *printer, m *model, r resource) {
 	n, typ, actor := r.Name, m.goType(r.Tag, "sdk."), m.actorType(r, "sdk.")
+	client := n + "Client"
+	if m.Config.Driver == "none" {
+		client = n + "SQLClient"
+	}
 	p.line(`type grant%[1]s struct {
 		actor %[2]s
 		action sdk.%[1]sAction
@@ -129,8 +144,8 @@ func emitFakeResource(p *printer, m *model, r resource) {
 		allow bool
 	}
 	type fake%[1]s struct { *Fake }
-	var _ sdk.%[1]sClient = fake%[1]s{}
-	func (f *Fake) %[1]s() sdk.%[1]sClient { return fake%[1]s{f} }
+	var _ sdk.%[4]s = fake%[1]s{}
+	func (f *Fake) %[1]s() sdk.%[4]s { return fake%[1]s{f} }
 	func Allow%[1]s(actor %[2]s, action sdk.%[1]sAction, id %[3]s) Grant {
 		return func(f *Fake) {
 			f.grants%[1]s = append(f.grants%[1]s, grant%[1]s{actor, action, id, true})
@@ -157,7 +172,7 @@ func emitFakeResource(p *printer, m *model, r resource) {
 			if f.decision(actor, action, grant.id) == allow { result = append(result, grant.id) }
 		}
 		return result
-	}`, n, actor, typ)
+	}`, n, actor, typ, client)
 	for _, op := range r.Operations {
 		spec := methods[op]
 		ctx := "ctx, "

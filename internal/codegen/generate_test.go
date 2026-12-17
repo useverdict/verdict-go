@@ -584,3 +584,15 @@ func sqlTokens(sql string) []string {
 	}
 	return tokens
 }
+
+func TestDriverNoneRejectsDatabaseOperations(t *testing.T) {
+	for _, tc := range []struct{ body, want string }{
+		{"  authorize:\n    Item:\n      actions: [view]\n      operations: [sql.is_authorized, enforce]\n", "does not support operation \"enforce\""},
+		{"  queries:\n    - name: Find\n      mode: check\n      query: item(X)\n", "does not support queries"},
+	} {
+		_, err := readConfig([]byte("version: 1\npolicy: policy.vd\ngo:\n  driver: none\n" + tc.body))
+		if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("readConfig error = %v; want %q", err, tc.want)
+		}
+	}
+}

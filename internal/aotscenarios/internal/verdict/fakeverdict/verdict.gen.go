@@ -50,6 +50,7 @@ func (f *Fake) Bind(bindings sdk.Bindings) sdk.Client {
 	f.Bindings = bindings
 	return f
 }
+
 func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
 	f.Transactions = append(f.Transactions, tx)
 	return f
