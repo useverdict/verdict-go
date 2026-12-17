@@ -27,6 +27,17 @@ type TableMismatchIssue = aot.TableMismatchIssue
 type Bindings struct {
 	OrgID uuid.UUID
 }
+type SQLRoot interface{ Bind(Bindings) SQLClient }
+
+func (c sqlClient) Bind(bindings Bindings) SQLClient { c.bindings = bindings; return c }
+
+// NewSQL creates a client that builds SQL fragments without a database connection.
+func NewSQL() SQLRoot { return sqlClient{} }
+
+type sqlClient struct{ bindings Bindings }
+type SQLClient interface {
+	Report() ReportSQLClient
+}
 type Root interface {
 	Bind(Bindings) Client
 	VerifyTables(context.Context) error
@@ -296,13 +307,50 @@ const (
 	ReportRead ReportAction = "read"
 )
 
+type ReportSQLClient interface {
+	IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+}
+type sqlClientReport struct{ bindings Bindings }
+
+func (c sqlClient) Report() ReportSQLClient { return sqlClientReport{bindings: c.bindings} }
+func (r sqlClientReport) IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+	call := collectOptions(opts)
+	if call.err != nil {
+		return SQLFragment{}, call.err
+	}
+	kind := "User"
+	actorID, err := encodeIdentityUser(actor)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = actorID
+	valueOrgID, err := encodeIdentityOrganization(r.bindings.OrgID)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = valueOrgID
+	switch {
+	case kind == "User" && action == ReportRead:
+		if call.correlated {
+			return aot.Fragment(templates[3], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[2], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	}
+	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
+}
+
 type ReportClient interface {
 	Authorize(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, opts ...CallOption) (bool, error)
 	IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
 }
-type clientReport struct{ c client }
+type clientReport struct {
+	c client
+	sqlClientReport
+}
 
-func (c client) Report() ReportClient { return clientReport{c: c} }
+func (c client) Report() ReportClient {
+	return clientReport{c: c, sqlClientReport: sqlClientReport{bindings: c.bindings}}
+}
 func (r clientReport) check(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, call callOptions) (bool, error) {
 	if call.err != nil {
 		return false, call.err
@@ -328,31 +376,6 @@ func (r clientReport) check(ctx context.Context, actor uuid.UUID, action ReportA
 		return aot.Check(ctx, r.c.db, templates[1], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
-}
-func (r clientReport) IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
-	call := collectOptions(opts)
-	if call.err != nil {
-		return SQLFragment{}, call.err
-	}
-	kind := "User"
-	actorID, err := encodeIdentityUser(actor)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = actorID
-	valueOrgID, err := encodeIdentityOrganization(r.c.bindings.OrgID)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = valueOrgID
-	switch {
-	case kind == "User" && action == ReportRead:
-		if call.correlated {
-			return aot.Fragment(templates[3], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[2], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	}
-	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientReport) Authorize(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))

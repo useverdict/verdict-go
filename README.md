@@ -185,6 +185,8 @@ Add a generation directive to a Go file in the same directory:
 
 Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Authorize(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction. In tests, import the generated `internal/verdict/fakeverdict` package to supply decisions without opening a database connection.
 
+For SQL fragments without a connection, call `NewSQL()` and use `IsAuthorizedSQL` or `AuthorizedIDsSQL`. If the policy declares runtime bindings, call `NewSQL().Bind(bindings)` first. Use `driver: none` when the package only needs SQL fragments.
+
 Run `go tool verdict-gen --check` in CI to verify that the committed Go files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration. Paths in the YAML file resolve relative to that file.
 
 ### SQL specialization

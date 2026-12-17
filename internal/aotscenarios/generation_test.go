@@ -73,6 +73,7 @@ func TestGeneratedClientDependencies(t *testing.T) {
 		deny   string
 	}{
 		{"./consumer", compiler},
+		{"./internal/verdictconnectionless", compiler + `|^(database/sql|github\.com/jackc/pgx)(/|$)`},
 		{"useverdict.dev/go/verdict/aot/...", compiler + `|/uuid$`},
 		{"./sqlc/documents", `^useverdict\.dev/go/verdict(/|$)`},
 	} {

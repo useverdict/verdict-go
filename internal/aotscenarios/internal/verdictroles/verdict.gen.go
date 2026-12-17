@@ -26,6 +26,17 @@ type TableMismatchIssue = aot.TableMismatchIssue
 type Bindings struct {
 	OrgID string
 }
+type SQLRoot interface{ Bind(Bindings) SQLClient }
+
+func (c sqlClient) Bind(bindings Bindings) SQLClient { c.bindings = bindings; return c }
+
+// NewSQL creates a client that builds SQL fragments without a database connection.
+func NewSQL() SQLRoot { return sqlClient{} }
+
+type sqlClient struct{ bindings Bindings }
+type SQLClient interface {
+	Item() ItemSQLClient
+}
 type Root interface {
 	Bind(Bindings) Client
 	VerifyTables(context.Context) error
@@ -339,6 +350,87 @@ const (
 	ItemView  ItemAction = "view"
 )
 
+type ItemSQLClient interface {
+	IsAuthorizedSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	AuthorizedIDsSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error)
+}
+type sqlClientItem struct{ bindings Bindings }
+
+func (c sqlClient) Item() ItemSQLClient { return sqlClientItem{bindings: c.bindings} }
+func (r sqlClientItem) IsAuthorizedSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+	call := collectOptions(opts)
+	if call.err != nil {
+		return SQLFragment{}, call.err
+	}
+	kind := "User"
+	actorID, err := encodeIdentityUser(actor)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = actorID
+	valueOrgID, err := encodeIdentityOrganization(r.bindings.OrgID)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = valueOrgID
+	switch {
+	case kind == "User" && action == ItemEdit:
+		if call.correlated {
+			return aot.Fragment(templates[4], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[3], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	case kind == "User" && action == ItemShare:
+		if call.correlated {
+			return aot.Fragment(templates[10], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[9], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	case kind == "User" && action == ItemView:
+		if call.correlated {
+			return aot.Fragment(templates[16], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		}
+		return aot.Fragment(templates[15], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+	}
+	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
+}
+func (r sqlClientItem) AuthorizedIDsSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error) {
+	call := collectOptions(opts)
+	if call.err != nil {
+		return SQLFragment{}, call.err
+	}
+	kind := "User"
+	actorID, err := encodeIdentityUser(actor)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = actorID
+	valueOrgID, err := encodeIdentityOrganization(r.bindings.OrgID)
+	if err != nil {
+		return SQLFragment{}, err
+	}
+	_ = valueOrgID
+	switch {
+	case kind == "User" && action == ItemEdit:
+		fragment, err := aot.Fragment(templates[5], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		if err == nil {
+			fragment.Column = "value"
+		}
+		return fragment, err
+	case kind == "User" && action == ItemShare:
+		fragment, err := aot.Fragment(templates[11], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		if err == nil {
+			fragment.Column = "value"
+		}
+		return fragment, err
+	case kind == "User" && action == ItemView:
+		fragment, err := aot.Fragment(templates[17], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		if err == nil {
+			fragment.Column = "value"
+		}
+		return fragment, err
+	}
+	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
+}
+
 type ItemClient interface {
 	Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error)
 	FilterIDs(ctx context.Context, actor string, action ItemAction, ids []string, opts ...CallOption) ([]string, error)
@@ -372,9 +464,14 @@ func FilterItems[T any](ctx context.Context, c ItemFilterer, actor string, actio
 	return result, nil
 }
 
-type clientItem struct{ c client }
+type clientItem struct {
+	c client
+	sqlClientItem
+}
 
-func (c client) Item() ItemClient { return clientItem{c: c} }
+func (c client) Item() ItemClient {
+	return clientItem{c: c, sqlClientItem: sqlClientItem{bindings: c.bindings}}
+}
 func decodeItemResource(rows aot.Rows) (string, error) {
 	var zero string
 	terms, err := aot.DecodeTerms(rows, 1)
@@ -529,79 +626,6 @@ func (r clientItem) AuthorizedIDs(ctx context.Context, actor string, action Item
 		return result, truncated && call.truncate, err
 	}
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
-}
-func (r clientItem) IsAuthorizedSQL(actor string, action ItemAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
-	call := collectOptions(opts)
-	if call.err != nil {
-		return SQLFragment{}, call.err
-	}
-	kind := "User"
-	actorID, err := encodeIdentityUser(actor)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = actorID
-	valueOrgID, err := encodeIdentityOrganization(r.c.bindings.OrgID)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = valueOrgID
-	switch {
-	case kind == "User" && action == ItemEdit:
-		if call.correlated {
-			return aot.Fragment(templates[4], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[3], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	case kind == "User" && action == ItemShare:
-		if call.correlated {
-			return aot.Fragment(templates[10], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[9], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	case kind == "User" && action == ItemView:
-		if call.correlated {
-			return aot.Fragment(templates[16], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-		}
-		return aot.Fragment(templates[15], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
-	}
-	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
-}
-func (r clientItem) AuthorizedIDsSQL(actor string, action ItemAction, startParam int, opts ...CallOption) (SQLFragment, error) {
-	call := collectOptions(opts)
-	if call.err != nil {
-		return SQLFragment{}, call.err
-	}
-	kind := "User"
-	actorID, err := encodeIdentityUser(actor)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = actorID
-	valueOrgID, err := encodeIdentityOrganization(r.c.bindings.OrgID)
-	if err != nil {
-		return SQLFragment{}, err
-	}
-	_ = valueOrgID
-	switch {
-	case kind == "User" && action == ItemEdit:
-		fragment, err := aot.Fragment(templates[5], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
-		if err == nil {
-			fragment.Column = "value"
-		}
-		return fragment, err
-	case kind == "User" && action == ItemShare:
-		fragment, err := aot.Fragment(templates[11], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
-		if err == nil {
-			fragment.Column = "value"
-		}
-		return fragment, err
-	case kind == "User" && action == ItemView:
-		fragment, err := aot.Fragment(templates[17], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
-		if err == nil {
-			fragment.Column = "value"
-		}
-		return fragment, err
-	}
-	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientItem) Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (bool, error) {
 	return r.check(ctx, actor, action, id, collectOptions(opts))
