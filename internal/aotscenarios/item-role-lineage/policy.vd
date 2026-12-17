@@ -1,0 +1,185 @@
+@database("postgres")
+
+declare $org_id: Organization;
+
+@table("items", id: "uuid", organization_id: "uuid")
+declare belongs_to(Item, Organization);
+
+@table("items", id: "uuid")
+@where(kind == "folder")
+declare is_folder(Item);
+
+@table("item_lineage", descendant_id: "uuid", ancestor_id: "uuid")
+declare is_within(Item, Item);
+
+@table("item_shares", user_id: "uuid", role: "text", item_id: "uuid")
+declare user_share(User, string, Item);
+
+@table("active_users", user_id: "uuid")
+declare is_active(User);
+
+@table("suspended_users", user_id: "uuid")
+declare is_suspended(User);
+
+propagating_role_grants("viewer", "view");
+
+propagating_role_grants("editor", "view");
+
+propagating_role_grants("editor", "edit");
+
+has_permission(user: User, action: string, item: Item) if
+  is_within(item, ancestor) and
+  has_role(user, role, ancestor) and
+  propagating_role_grants(role, action);
+
+has_permission(user, "view", folder) if
+  is_folder(folder) and
+  has_role(user, "folder_viewer", folder);
+
+// Active users can access items in the bound organization.
+allow(user, action, item) if
+  is_active(user) and
+  belongs_to(item, $org_id) and
+  has_permission(user, action, item);
+
+// Suspended users lose access to every item.
+deny(user: User, _, _) if
+  is_suspended(user);
+
+@table("team_shares", item_id: "uuid", role: "text", team_id: "uuid")
+declare shared_with_team(Item, string, Team);
+
+@table("team_roles", user_id: "uuid", role: "text", team_id: "uuid")
+declare has_team_role(User, string, Team);
+
+@table("group_shares", item_id: "uuid", role: "text", group_id: "uuid")
+declare shared_with_group(Item, string, Group);
+
+@table("group_profiles", profile_id: "uuid", group_id: "uuid")
+declare group_profile(Profile, Group);
+
+@table("linked_profiles", user_id: "uuid", profile_id: "uuid")
+declare linked_profile(User, Profile);
+
+@table("team_root_folders", item_id: "uuid", team_id: "uuid")
+declare team_root_folder(Item, Team);
+
+@table("personal_root_folders", item_id: "uuid", user_id: "uuid")
+declare personal_root_folder(Item, User);
+
+@table("archive_root_folders", item_id: "uuid", user_id: "uuid")
+declare archive_root_folder(Item, User);
+
+@table("module_root_folders", item_id: "uuid", module: "text", organization_id: "uuid")
+declare module_root_folder(Item, string, Organization);
+
+@table("organization_roles", user_id: "uuid", role: "text", organization_id: "uuid")
+declare has_org_role(User, string, Organization);
+
+@table("organization_system_folders", item_id: "uuid", organization_id: "uuid")
+declare org_system_folder(Item, Organization);
+
+share_role("viewer");
+
+share_role("editor");
+
+team_member_role("member");
+
+team_member_role("lead");
+
+team_lead_role("lead");
+
+team_lead_role("owner");
+
+staff_org_role("staff");
+
+staff_org_role("admin");
+
+staff_nav_module("projects");
+
+staff_nav_module("notes");
+
+staff_nav_module("archives");
+
+propagating_role_grants("editor", "share");
+
+is_staff(user, org) if
+  has_org_role(user, role, org) and
+  staff_org_role(role);
+
+is_org_member(user, org) if
+  has_org_role(user, _, org);
+
+// Direct shares grant a role on the item.
+has_role(user, role, item) if
+  user_share(user, role, item) and
+  share_role(role);
+
+// Team shares apply only to members of the team.
+has_role(user, role, item) if
+  shared_with_team(item, role, team) and
+  share_role(role) and
+  has_team_role(user, member_role, team) and
+  team_member_role(member_role);
+
+has_role(user, role, item) if
+  shared_with_group(item, role, group) and
+  share_role(role) and
+  group_profile(profile, group) and
+  linked_profile(user, profile);
+
+has_role(user, "editor", folder) if
+  team_root_folder(folder, team) and
+  has_team_role(user, role, team) and
+  team_lead_role(role);
+
+has_role(user, "folder_viewer", folder) if
+  team_root_folder(folder, team) and
+  has_team_role(user, role, team) and
+  team_member_role(role);
+
+has_role(user, "editor", folder) if
+  personal_root_folder(folder, user);
+
+has_role(user, "folder_viewer", folder) if
+  archive_root_folder(folder, user);
+
+has_role(user, "viewer", folder) if
+  module_root_folder(folder, "org_files", $org_id) and
+  is_staff(user, $org_id);
+
+has_role(user, "editor", folder) if
+  module_root_folder(folder, "shared_templates", $org_id) and
+  is_staff(user, $org_id);
+
+has_role(user, "folder_viewer", folder) if
+  module_root_folder(folder, module, $org_id) and
+  staff_nav_module(module) and
+  is_staff(user, $org_id);
+
+has_role(user, "folder_viewer", folder) if
+  module_root_folder(folder, "workspaces", $org_id) and
+  is_org_member(user, $org_id);
+
+has_role(user, "folder_viewer", folder) if
+  org_system_folder(folder, $org_id) and
+  is_staff(user, $org_id);
+
+@table("items", id: "uuid")
+declare item_record(Item);
+
+known_folder(item) if
+  is_folder(item) and
+  item_record(item);
+
+@table("item_shares", item_id: "uuid")
+@where(role == "viewer")
+declare has_viewer(Item);
+
+@table("item_shares", item_id: "uuid")
+@where(role == "editor")
+declare has_editor(Item);
+
+shared_with_both_roles(item) if
+  has_viewer(item) and
+  has_editor(item);

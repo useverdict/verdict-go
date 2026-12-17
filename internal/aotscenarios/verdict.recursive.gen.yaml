@@ -1,0 +1,11 @@
+version: 1
+policy: policy.vd
+go:
+  sql_comments: true
+  package: verdictrecursive
+  out: internal/verdictrecursive
+  uuid_type: string
+  authorize:
+    Folder:
+      actions: [descend]
+      operations: [filter]

@@ -1,0 +1,11 @@
+-- name: ListReadable :many
+SELECT m.id
+FROM sqlc_documents AS m
+WHERE /* verdict: document_read_exists */
+ORDER BY m.id;
+
+-- name: ListReadableCorrelated :many
+SELECT m.id
+FROM sqlc_documents AS m
+WHERE /* verdict: document_read_exists_correlated */
+ORDER BY m.id;

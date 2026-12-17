@@ -1,0 +1,14 @@
+version: 1
+policy: policy.vd
+go:
+  package: general
+  out: sdk
+  driver: adapter
+  queries:
+    - name: ImpactedServices
+      query: "incident(incident: Incident, service: Service, tier: int)"
+      inputs: [incident]
+      mode: query
+    - name: HasImpact
+      query: "incident(incident: Incident, service: Service, tier: int)"
+      mode: check

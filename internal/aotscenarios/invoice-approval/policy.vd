@@ -1,0 +1,11 @@
+@database("postgres")
+
+@table("approvers", user_id: "uuid", invoice_id: "text")
+declare approver(user: User, invoice: Invoice);
+
+@table("invoice_status", invoice_id: "text", amount: "bigint", open: "boolean")
+declare invoice_status(invoice: Invoice, amount: int, open: boolean);
+
+approval_amount(user, invoice, amount) if
+  approver(user, invoice) and
+  invoice_status(invoice, amount, true);

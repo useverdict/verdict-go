@@ -1,0 +1,11 @@
+version: 1
+policy: item-role-lineage/policy.vd
+go:
+  sql_comments: true
+  package: verdictroles
+  uuid_type: string
+  out: internal/verdictroles
+  authorize:
+    Item:
+      actions: "*"
+      operations: [can, filter, enumerate, sql.exists, sql.enumerate]

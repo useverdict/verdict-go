@@ -1,0 +1,53 @@
+@database("postgres")
+
+@table("aot_grants", actor: "text", document: "varchar", org: "text")
+@where(archived_at == null)
+declare grant(user: User, document: Document, org: Org);
+
+@table("aot_service_grants", actor: "text", document: "text", org: "text")
+declare service_grant(actor: ServiceAccount, document: Document, org: Org);
+
+declare $org: Org;
+
+@context
+declare emergency(user: User, document: Document);
+
+allow(actor, "read", document) if
+  grant(actor, document, $org);
+
+allow(actor, "read", document) if
+  service_grant(actor, document, $org);
+
+allow(actor, "read", document) if
+  emergency(actor, document);
+
+@table("aot_folders", actor: "text", folder: "uuid")
+declare folder_grant(actor: User, folder: Folder);
+
+allow(actor, "read", folder) if
+  folder_grant(actor, folder);
+
+@table("aot_uuid_folders", actor: "uuid", folder: "uuid")
+declare uuid_folder_grant(actor: User, folder: Folder);
+
+@table("aot_suspended_folder_users", actor: "uuid")
+declare suspended_folder_user(actor: User);
+
+allow(actor, "read", folder) if
+  uuid_folder_grant(actor, folder);
+
+deny(actor: User, "read", _: Folder) if
+  suspended_folder_user(actor);
+
+@table("aot_folder_edges", child: "uuid", parent: "uuid")
+declare folder_parent(child: Folder, parent: Folder);
+
+folder_access(actor, folder) if
+  folder_grant(actor, folder);
+
+folder_access(actor, folder) if
+  folder_parent(folder, parent) and
+  folder_access(actor, parent);
+
+allow(actor, "descend", folder) if
+  folder_access(actor, folder);

@@ -1,0 +1,13 @@
+version: 1
+policy: policy.vd
+sql:
+  out: sql
+  queries:
+    - name: SameKeyFolder
+      query: "known_folder(item: Item)"
+      inputs: [item]
+      mode: check
+    - name: DistinctShareRows
+      query: "shared_with_both_roles(item: Item)"
+      inputs: [item]
+      mode: check

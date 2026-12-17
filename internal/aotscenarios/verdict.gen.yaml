@@ -1,0 +1,11 @@
+version: 1
+policy: policy.vd
+go:
+  emit_test_fake: true
+  authorize:
+    Document:
+      actions: "*"
+      operations: [can, enforce, enumerate, filter, sql.exists, sql.enumerate]
+    Folder:
+      actions: [read]
+      operations: [can, enumerate, filter]

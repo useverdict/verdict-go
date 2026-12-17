@@ -1,0 +1,15 @@
+version: 1
+policy: policy.vd
+sql:
+  sql_comments: true
+  out: fragments
+  placeholder_style: sqlc
+  outer_column: m.id
+  parameters:
+    runtime:organization: sqlc.arg(organization_id)
+  authorize:
+    Document:
+      actions: [read]
+      operations: [sql.exists, sql.exists_correlated, sql.enumerate, filter, can]
+  templates:
+    - src: queries/*.sql.tmpl

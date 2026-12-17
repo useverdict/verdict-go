@@ -1,0 +1,13 @@
+version: 1
+policy: policy.vd
+sql:
+  out: sql
+  queries:
+    - name: MatchesBigint
+      query: "approval_amount(user: User, invoice: Invoice, amount: int)"
+      inputs: [user, invoice, amount]
+      mode: check
+    - name: ReturnsBigint
+      query: "approval_amount(user: User, invoice: Invoice, amount: int)"
+      inputs: [user, invoice]
+      mode: query
