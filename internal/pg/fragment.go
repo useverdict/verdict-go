@@ -43,6 +43,9 @@ func Projection(statement Statement, physical, alias string) string {
 	case "integer":
 		conversion = "CASE WHEN " + input + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + input + "::integer END"
 		where = " WHERE converted.value IS NOT NULL"
+	case "timestamptz:s", "timestamptz:ms":
+		conversion = timestampBound(input, physical, false)
+		where = " WHERE converted.value IS NOT NULL"
 	case "bigint", "boolean":
 		conversion = input + "::" + physical
 	}
@@ -139,6 +142,10 @@ func (r *renderer) membershipPredicate(value termSQL, from string, tests []strin
 	if outer.Physical == "uuid" && value.physical != "uuid" {
 		right = nativeBound(value.value, "uuid")
 		tests = append(tests, "("+right+") IS NOT NULL")
+	} else if timestampStorage(outer.Physical) && outer.Physical != value.physical {
+		right = timestampBound(value.value, outer.Physical, false)
+	} else if outer.Physical != value.physical && timestampStorage(value.physical) {
+		right = epochBigintExpr(value.native, value.physical)
 	} else if outer.Physical == "text" || outer.Physical != value.physical {
 		left += `::text COLLATE "C"`
 		right = value.value

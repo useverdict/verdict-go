@@ -108,3 +108,25 @@ func TestMixedPhysicalTypeRequiresExplicitCast(t *testing.T) {
 		t.Fatalf("expected text membership, got %s, %v", got, err)
 	}
 }
+
+func TestTimestamptzInlinePredicates(t *testing.T) {
+	for _, physical := range []string{"timestamptz:s", "timestamptz:ms"} {
+		t.Run(physical, func(t *testing.T) {
+			g, err := sqlgen.New(sqlgen.Config{Policy: `
+    @database("postgres")
+    @table("grants", actor: "text", stamp: "` + physical + `") declare grant(User, int);
+    declare $now: int;
+    allow(user, "read", stamp) if grant(user, stamp) and stamp > $now;
+   `})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, suffix := range []string{"", ", correlated => true"} {
+				sql, err := g.InlineSQL("query.sql", "SELECT verdict.is_authorized(User($1), 'read', int(g.stamp::"+physical+"), now => $2"+suffix+")")
+				if err != nil || !strings.Contains(sql, "to_timestamp(") || !strings.Contains(sql, "$2::bigint") || strings.Contains(sql, "::timestamptz:") {
+					t.Fatalf("invalid timestamp predicate: %s, %v", sql, err)
+				}
+			}
+		})
+	}
+}

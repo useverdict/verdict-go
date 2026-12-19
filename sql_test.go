@@ -770,3 +770,45 @@ func TestIsAuthorizedColumnArguments(t *testing.T) {
 		})
 	}
 }
+
+func TestTimestamptzSQLUsesNativePredicatesAndEmptyProjection(t *testing.T) {
+	for _, physical := range []string{"timestamptz:s", "timestamptz:ms"} {
+		t.Run(physical, func(t *testing.T) {
+			compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Authorization: true, Program: `
+				@database("postgres")
+				@table("events", stamp: "` + physical + `") declare event(stamp: int);
+				declare $now: int;
+				allow(User:alice, "read", stamp) if event(stamp) and stamp > $now;`})
+			if err != nil {
+				t.Fatal(err)
+			}
+			runtime := map[string]verdict.GroundTerm{"now": verdict.Int(0)}
+			actor := verdict.Identity("User", "alice")
+			statement, err := compiler.Compile(verdict.Query{Name: "authorize", Terms: []verdict.Term{
+				actor, verdict.String("read"), verdict.Var("stamp"),
+			}}, verdict.CompileBindings, verdict.WithRuntimeBindings(runtime))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(statement.SQL, " > CASE WHEN ") || !strings.Contains(statement.SQL, "to_timestamp(") ||
+				strings.Contains(statement.SQL, "::timestamptz:") ||
+				strings.Contains(statement.SQL, " / 1000.0") != (physical == "timestamptz:ms") {
+				t.Fatalf("expected a native timestamp predicate for %s, got:\n%s", physical, statement.SQL)
+			}
+			column, err := verdict.Column("e.stamp", "int")
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, correlated := range []bool{false, true} {
+				fragment, err := compiler.SQL().IsAuthorized(actor, "read", column, verdict.SQLOptions{RuntimeBindings: runtime, Correlated: correlated})
+				if err != nil || !strings.Contains(fragment.SQL, "to_timestamp(") || strings.Contains(fragment.SQL, "::timestamptz:") {
+					t.Fatalf("unexpected membership SQL: %+v, %v", fragment, err)
+				}
+			}
+			empty, err := compiler.SQL().AuthorizedIDs(actor, "missing", verdict.Typed("int"), verdict.SQLOptions{RuntimeBindings: runtime})
+			if err != nil || empty.SQL != `SELECT NULL::timestamptz AS "value" WHERE FALSE` || empty.PhysicalType != physical {
+				t.Fatalf("unexpected empty fragment: %+v, %v", empty, err)
+			}
+		})
+	}
+}

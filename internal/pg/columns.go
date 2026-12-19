@@ -137,6 +137,10 @@ func literalStorage(term values.GroundTerm) storage {
 }
 
 func numeric(physical string) bool {
+	return integerStorage(physical) || timestampStorage(physical)
+}
+
+func integerStorage(physical string) bool {
 	return physical == "integer" || physical == "bigint"
 }
 
@@ -183,6 +187,8 @@ func physicalTerm(tag, sql, physical string) termSQL {
 	switch physical {
 	case "":
 		return termSQL{tag: tag, value: sql}
+	case "timestamptz:s", "timestamptz:ms":
+		return termSQL{tag: tag, value: "(" + epochBigintExpr(sql, physical) + `)::text COLLATE "C"`, native: sql, physical: physical}
 	case "text":
 		return termSQL{tag: tag, value: sql, native: sql, physical: physical}
 	default:
@@ -257,7 +263,13 @@ func projectValue(term termSQL, physical string) string {
 	default:
 		expression = term.native
 		if physical != term.physical {
-			expression = "(" + expression + ")::" + physical
+			if timestampStorage(term.physical) && physical == "bigint" {
+				expression = epochBigintExpr(expression, term.physical)
+			} else if timestampStorage(physical) {
+				expression = timestampBound(term.value, physical, false)
+			} else {
+				expression = "(" + expression + ")::" + physical
+			}
 		}
 	}
 	return expression
@@ -269,8 +281,11 @@ func (r *renderer) scalarEquality(a, b termSQL) string {
 	if a.uuidInput && b.uuidInput && a.parameter != "" && b.parameter != "" && a.tag == b.tag {
 		return a.parameter + "::uuid = " + b.parameter + "::uuid"
 	}
+	if left, right, ok := timestampOperands(a, b, false); ok {
+		return left + " = " + right
+	}
 	if a.physical == b.physical && a.physical != "" && a.physical != "text" ||
-		numeric(a.physical) && numeric(b.physical) {
+		integerStorage(a.physical) && integerStorage(b.physical) {
 		return a.native + " = " + b.native
 	}
 	if a.physical == "uuid" && (b.physical == "text" || b.parameter != "") {
@@ -339,7 +354,7 @@ func (r *renderer) sourceEquality(column, bound termSQL) string {
 func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) string {
 	literalTag := literal(literals[0].Tag())
 	if len(literals) > 1 && term.tag == literalTag && term.physical != "uuid" &&
-		allSameTag(literals) && (term.physical == "text" || numeric(term.physical) || term.physical == "boolean") {
+		allSameTag(literals) && (term.physical == "text" || integerStorage(term.physical) || term.physical == "boolean") {
 		left := term.native
 		if r.request.DefensiveCollation && term.physical == "text" {
 			left = collateC(left)

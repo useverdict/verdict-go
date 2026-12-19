@@ -371,7 +371,7 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 		}
 	case "sql.authorized_ids":
 		if stmt.StaticFalse {
-			stmt.SQL = "SELECT NULL::" + physical + ` AS "value" WHERE FALSE`
+			stmt.SQL = "SELECT NULL::" + pg.SQLType(physical) + ` AS "value" WHERE FALSE`
 		} else {
 			stmt.SQL = pg.Projection(stmt, physical, `"value"`)
 		}

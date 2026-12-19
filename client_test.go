@@ -5,6 +5,7 @@ import (
 	"errors"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"useverdict.dev/go/verdict"
@@ -304,5 +305,26 @@ func TestClientRequiresExplicitCurrentUnixTime(t *testing.T) {
 		verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"current_unix_time": verdict.Int(42)}))
 	if err != nil || len(result.Bindings) != 1 || result.Bindings[0]["value"] != verdict.Int(42) {
 		t.Fatalf("runtime query = %+v, %v; want 42", result, err)
+	}
+}
+
+func TestTimestamptzMappingsRequireIntegerTerms(t *testing.T) {
+	for _, physical := range []string{"timestamptz:s", "timestamptz:ms", "timestamp", "timestamptz"} {
+		for _, logical := range []string{"int", "string", "boolean", "Document"} {
+			t.Run(physical+"/"+logical, func(t *testing.T) {
+				_, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Program: `@database("postgres")
+					@table("events", stamp: "` + physical + `") declare event(stamp: ` + logical + `);`})
+				if logical == "int" && strings.HasPrefix(physical, "timestamptz:") {
+					if err != nil {
+						t.Fatal(err)
+					}
+					return
+				}
+				var invalid *verdict.EngineError
+				if !errors.As(err, &invalid) || invalid.Code != "invalid-source" {
+					t.Fatalf("expected invalid-source, got %v", err)
+				}
+			})
+		}
 	}
 }

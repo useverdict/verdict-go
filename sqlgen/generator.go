@@ -300,7 +300,7 @@ func physicalType(tag, cast string, mapped map[string]bool) (string, error) {
 	if cast != "" {
 		physical := language.PhysicalType(cast)
 		switch {
-		case tag == "integer" && (physical == "integer" || physical == "bigint"),
+		case tag == "integer" && (physical == "integer" || physical == "bigint" || physical == "timestamptz:s" || physical == "timestamptz:ms"),
 			tag == "boolean" && physical == "boolean",
 			tag == "string" && physical == "text",
 			strings.HasPrefix(tag, "identity:") && (physical == "text" || physical == "uuid"):
@@ -332,12 +332,16 @@ func typeName(tag string) string { return strings.TrimPrefix(tag, "identity:") }
 
 func (entity templateEntity) bind(physical string, array bool) pg.StaticInput {
 	sql := entity.expr
+	if !entity.column && (physical == "timestamptz:s" || physical == "timestamptz:ms") {
+		physical = "bigint"
+		entity.physical = "bigint"
+	}
 	if !entity.column || entity.physical != "" || array {
 		cast := entity.physical
 		if cast == "" {
 			cast = physical
 		}
-		sql += "::" + cast
+		sql += "::" + pg.SQLType(cast)
 		if array {
 			sql += "[]"
 		}

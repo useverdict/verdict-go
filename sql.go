@@ -367,7 +367,7 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 func (c SQLComposer) empty(fragment SQLFragment, column string, exists bool) (SQLFragment, error) {
 	fragment.SQL = "FALSE"
 	if !exists {
-		fragment.SQL = "SELECT NULL::" + fragment.PhysicalType + " AS " + column + " WHERE FALSE"
+		fragment.SQL = "SELECT NULL::" + pg.SQLType(fragment.PhysicalType) + " AS " + column + " WHERE FALSE"
 	}
 	return c.verify(fragment)
 }
@@ -448,7 +448,7 @@ func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (st
 	if len(available) == 0 && requested != "" {
 		switch tag {
 		case "integer":
-			available = []string{"integer", "bigint"}
+			available = []string{"integer", "bigint", "timestamptz:s", "timestamptz:ms"}
 		case "boolean":
 			available = []string{"boolean"}
 		default:
