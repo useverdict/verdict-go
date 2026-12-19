@@ -93,3 +93,17 @@ func TestFilterKeepsResourceDependentActorJoin(t *testing.T) {
 		t.Fatalf("expected the actor join to remain in the candidate scope:\n%s", stmt.SQL)
 	}
 }
+
+func TestTimestampColumnComparisonAndProjection(t *testing.T) {
+	c := specializationCompiler(t, `
+  @table("events", start: "timestamptz:ms", finish: "timestamptz:ms") declare event(int, int);
+  ordered(start) if event(start, finish) and start < finish;
+ `)
+	stmt, err := c.Prepare(Request{Query: values.Atom{Name: "ordered", Terms: []values.Term{values.Variable{Name: "start"}}}, Mode: Bindings})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stmt.SQL, "event_row.c0 < event_row.c1") || !strings.Contains(stmt.SQL, "FLOOR(EXTRACT(EPOCH FROM") || !strings.Contains(stmt.SQL, " * 1000)::bigint") {
+		t.Fatalf("expected native comparison and millisecond projection: %s", stmt.SQL)
+	}
+}

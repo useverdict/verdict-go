@@ -77,7 +77,7 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 		if key.physical == "text" {
 			nextValue = next.value
 		} else if numeric(key.physical) {
-			nextValue = "(" + next.native + ")::" + key.physical
+			nextValue = projectValue(next, key.physical)
 		}
 	}
 	terms := []termSQL{r.relationTerm(id, "b", 0), r.relationTerm(id, "b", 1)}

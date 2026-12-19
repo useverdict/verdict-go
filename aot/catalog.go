@@ -171,6 +171,8 @@ func verifyReadable(ctx context.Context, adapter Adapter, relation string, colum
 
 func catalogType(physical string) string {
 	switch physical {
+	case "timestamptz:s", "timestamptz:ms":
+		return "timestamptz"
 	case "varchar":
 		return "text"
 	case "integer":

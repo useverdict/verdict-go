@@ -249,12 +249,17 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		}
 		r.emptyRelations = make(map[engine.Relation]bool)
 	} else {
+		// Timestamp comparisons need native storage even when the rule cannot
+		// use demand specialization.
+		if hasTimestampSource(definitions) {
+			r.planStorage(definitions)
+		}
 		if request.Outer != nil {
 			if !request.Outer.Direct {
 				r.outerSources = engine.CorrelatedSourcePositions(root, request.Outer.Position, definitions)
 			}
 		}
-		if projection := request.Projection; projection != nil && projection.Physical != "text" {
+		if projection := request.Projection; r.layouts == nil && projection != nil && projection.Physical != "text" {
 			r.nativePositions = plan.NativeProjectionPositions(root, projection.Position, projection.Tag, projection.Physical)
 			r.output.NativeProjection = r.nativePositions != nil
 		}
@@ -1091,7 +1096,7 @@ func (r *renderer) outerColumnTerm(outer *OuterColumn) termSQL {
 		value = "CASE " + column + " WHEN TRUE THEN 'true'::text WHEN FALSE THEN 'false'::text END"
 	}
 	tag := literal(outer.Tag)
-	if r.layouts != nil || outer.Physical == "uuid" {
+	if r.layouts != nil || outer.Physical == "uuid" || timestampStorage(outer.Physical) {
 		term := physicalTerm(tag, column, outer.Physical)
 		term.rawText = outer.Physical == "text"
 		return term
@@ -1181,10 +1186,12 @@ func nativeBound(value, physical string) string {
 	case "uuid":
 		value = strings.TrimSuffix(value, ` COLLATE "C"`)
 		return "CASE WHEN (" + value + `) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (` + value + ")::uuid END"
+	case "timestamptz:s", "timestamptz:ms":
+		return timestampBound(value, physical, false)
 	case "integer":
 		return "CASE WHEN " + value + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + value + "::integer END"
 	default:
-		return value + "::" + physical
+		return value + "::" + SQLType(physical)
 	}
 }
 
@@ -1199,13 +1206,16 @@ func (r *renderer) comparison(goal language.Goal, bound map[string]termSQL) (str
 	}
 	if r.layouts != nil && left.tag == right.tag {
 		switch {
-		case left.tag == literal("integer") && numeric(left.physical) && numeric(right.physical),
+		case left.tag == literal("integer") && integerStorage(left.physical) && integerStorage(right.physical),
 			left.tag == literal("boolean") && left.physical == "boolean" && right.physical == "boolean":
 			return negate(left.native+" "+goal.Comparison+" "+right.native, goal.Negated), ""
 		case left.tag == literal("string") && left.physical == "text" && right.physical == "text":
 			leftSQL, rightSQL := comparableText(left, right)
 			return negate(collateC(leftSQL)+" "+goal.Comparison+" "+rightSQL, goal.Negated), ""
 		}
+	}
+	if a, b, ok := timestampOperands(left, right, true); ok {
+		return negate(a+" "+goal.Comparison+" "+b, goal.Negated), ""
 	}
 	// CASE protects the numeric conversion when either operand belongs to a
 	// heterogeneous relation. String comparisons use deterministic text ordering.
@@ -1303,7 +1313,7 @@ func (r *renderer) candidateMatch(value termSQL) string {
 	switch value.physical {
 	case "text", "uuid":
 		candidate = physicalTerm(tag, text, "text")
-	case "integer", "bigint", "boolean":
+	case "integer", "bigint", "boolean", "timestamptz:s", "timestamptz:ms":
 		kind := "integer"
 		if value.physical == "boolean" {
 			kind = "boolean"

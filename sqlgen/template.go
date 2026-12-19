@@ -222,6 +222,9 @@ func parseTemplateExpression(tokens []templateToken) (templateEntity, error) {
 		}
 		cast := tokens[i+2:]
 		switch {
+		case len(cast) == 3 && cast[0].identifier() == "timestamptz" && cast[1].is(":") &&
+			(cast[2].identifier() == "s" || cast[2].identifier() == "ms"):
+			entity.physical = "timestamptz:" + cast[2].identifier()
 		case len(cast) == 1 && cast[0].Kind == sqllex.Word:
 			entity.physical = cast[0].identifier()
 		case len(cast) == 3 && cast[0].Kind == sqllex.Word && cast[1].is("[") && cast[2].is("]"):

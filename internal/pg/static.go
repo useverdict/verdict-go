@@ -152,7 +152,7 @@ func (c *StaticCompiler) Compile(request Request) (string, error) {
 
 func emptyStaticSQL(request Request) string {
 	if request.Projection != nil {
-		return "SELECT NULL::" + request.Projection.Physical + " AS " + Quote("value") + " WHERE FALSE"
+		return "SELECT NULL::" + SQLType(request.Projection.Physical) + " AS " + Quote("value") + " WHERE FALSE"
 	}
 	return "FALSE"
 }

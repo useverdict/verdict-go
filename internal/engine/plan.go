@@ -267,8 +267,10 @@ func ValidateSource(source language.Source) error {
 				return Invalid("invalid-source", "%s requires text, varchar, or uuid", column.Name)
 			}
 		case "integer":
-			if physical != "integer" && physical != "bigint" {
-				return Invalid("invalid-source", "%s requires integer or bigint", column.Name)
+			switch language.PhysicalType(column.Physical) {
+			case "integer", "bigint", "timestamptz:s", "timestamptz:ms":
+			default:
+				return Invalid("invalid-source", "%s requires integer, bigint, timestamptz:s, or timestamptz:ms", column.Name)
 			}
 		case "boolean":
 			if physical != "boolean" {

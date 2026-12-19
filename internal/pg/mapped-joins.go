@@ -340,6 +340,17 @@ func (r *renderer) joinParameter(term values.GroundTerm, origin string) mappedJo
 // joinNativeEquality preserves exact typed equality even when identities use
 // UUID storage or integer values have different PostgreSQL widths.
 func (r *renderer) joinNativeEquality(left, right mappedJoinValue) string {
+	if timestampStorage(left.physical) || timestampStorage(right.physical) {
+		operand := func(value mappedJoinValue) termSQL {
+			// Context slots and parameters carry integer values as text.
+			physical := value.physical
+			if physical == "" || physical == "text" {
+				physical = "bigint"
+			}
+			return physicalTerm(literal(value.tag), value.sql, physical)
+		}
+		return r.scalarEquality(operand(left), operand(right))
+	}
 	if left.physical != "" && right.physical == "" {
 		switch left.physical {
 		case "uuid":
@@ -360,6 +371,9 @@ func (r *renderer) joinNativeEquality(left, right mappedJoinValue) string {
 
 // joinText uses binary equality for Verdict identities and string constants.
 func joinText(value mappedJoinValue) string {
+	if timestampStorage(value.physical) {
+		return physicalTerm(literal(value.tag), value.sql, value.physical).value
+	}
 	if value.physical != "" && value.physical != "text" {
 		return value.sql + `::text COLLATE "C"`
 	}

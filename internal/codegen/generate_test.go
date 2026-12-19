@@ -583,3 +583,24 @@ func TestDriverNoneRejectsDatabaseOperations(t *testing.T) {
 		}
 	}
 }
+
+func TestGeneratedTimestampPredicates(t *testing.T) {
+	for _, physical := range []string{"timestamptz:s", "timestamptz:ms"} {
+		t.Run(physical, func(t *testing.T) {
+			m, err := buildModel(goConfig{Authorize: map[string]resourceConfig{
+				"Document": {Actions: actions{All: true}, Operations: []string{"authorize", "filter", "sql.is_authorized", "sql.authorized_ids"}},
+			}}, `@database("postgres")
+    @table("grants", actor: "text", doc: "text", expires: "`+physical+`") declare grant(User, Document, int);
+    declare $now: int;
+    allow(user, "read", doc) if grant(user, doc, expires) and expires > $now;`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, template := range m.Templates {
+				if !strings.Contains(template.SQL, "to_timestamp(") || strings.Contains(template.SQL, "::timestamptz:") {
+					t.Fatalf("expected timestamp predicate: %s", template.SQL)
+				}
+			}
+		})
+	}
+}
