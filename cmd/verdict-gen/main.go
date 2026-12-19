@@ -1,4 +1,5 @@
-// Command verdict-gen generates typed Go clients from Verdict policies.
+// Command verdict-gen generates typed Go clients and expands SQL templates from
+// Verdict policies. Run go tool verdict-gen --check to detect generated drift.
 package main
 
 import (
