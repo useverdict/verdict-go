@@ -193,7 +193,7 @@ func emitFakeResource(p *printer, m *model, r resource) {
 				p.line("kind, actorID, err := actor.Identity(); if err != nil { return err }")
 			}
 			p.line("return aot.Denied(kind, actorID, string(action), %q, %s)", entity(r.Tag), m.fakeText(r.Tag, "id"))
-		case "authorized_ids":
+		case "enumerate":
 			p.line("return f.list(actor, action, true), false, nil")
 		case "filter":
 			p.line(`result := make([]%s, 0, len(ids))

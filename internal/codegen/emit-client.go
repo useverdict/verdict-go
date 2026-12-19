@@ -66,7 +66,7 @@ func emitResource(p *printer, m *model, r resource) {
 		c, exists := v.Calls["filter"]
 		return exists && !c.NativeProjection
 	})
-	if slices.Contains(r.Operations, "authorized_ids") || taggedFilter {
+	if slices.Contains(r.Operations, "enumerate") || taggedFilter {
 		emitDecoder(p, m, "decode"+name+"Resource", typ, []parameter{{Tag: r.Tag}})
 	}
 	if slices.ContainsFunc(r.Variants, func(v variant) bool { return v.Calls["filter"].NativeProjection }) {
@@ -172,7 +172,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 		switch op {
 		case "authorize":
 			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)
-		case "authorized_ids":
+		case "enumerate":
 			p.line(`result, truncated, err := aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
 				if err == nil && truncated && call.throw {
 					return nil, false, &EnumerationLimitExceededError{Limit: call.limit}

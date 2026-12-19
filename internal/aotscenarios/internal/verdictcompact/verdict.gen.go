@@ -198,7 +198,7 @@ func decodeIdentityWorkspaceSlug(term aot.GroundTerm) (string, error) {
 //go:embed sql/document_authorize.gen.sql
 var templateSQL0 string
 
-//go:embed sql/document_authorized_ids.gen.sql
+//go:embed sql/document_enumerate.gen.sql
 var templateSQL1 string
 
 //go:embed sql/query_documents.gen.sql
@@ -279,7 +279,7 @@ const (
 type DocumentActor = actorRef
 type DocumentClient interface {
 	Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
-	AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
+	Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
 }
 type clientDocument struct{ c client }
 
@@ -316,7 +316,7 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err

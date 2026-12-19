@@ -134,7 +134,7 @@ var templateSQL0 string
 //go:embed sql/document_service_account_view_is_authorized_correlated.gen.sql
 var templateSQL1 string
 
-//go:embed sql/document_service_account_view_authorized_ids_sql.gen.sql
+//go:embed sql/document_service_account_view_authorized_ids.gen.sql
 var templateSQL2 string
 
 //go:embed sql/document_user_view_is_authorized.gen.sql
@@ -143,7 +143,7 @@ var templateSQL3 string
 //go:embed sql/document_user_view_is_authorized_correlated.gen.sql
 var templateSQL4 string
 
-//go:embed sql/document_user_view_authorized_ids_sql.gen.sql
+//go:embed sql/document_user_view_authorized_ids.gen.sql
 var templateSQL5 string
 var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0"}, ComparisonValidation: false},

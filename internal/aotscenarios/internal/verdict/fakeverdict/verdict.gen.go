@@ -22,13 +22,13 @@ type Fake struct {
 	grantsDocument             []grantDocument
 	OnDocumentAuthorize        func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.CallOption) (bool, error)
 	OnDocumentEnforce          func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.EnforceOption) error
-	OnDocumentAuthorizedIDs    func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) ([]string, bool, error)
+	OnDocumentEnumerate        func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) ([]string, bool, error)
 	OnDocumentFilterIDs        func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, ids []string, opts ...sdk.CallOption) ([]string, error)
 	OnDocumentIsAuthorizedSQL  func(actor sdk.DocumentActor, action sdk.DocumentAction, col string, startParam int, opts ...sdk.CallOption) (sdk.SQLFragment, error)
 	OnDocumentAuthorizedIDsSQL func(actor sdk.DocumentActor, action sdk.DocumentAction, startParam int, opts ...sdk.CallOption) (sdk.SQLFragment, error)
 	grantsFolder               []grantFolder
 	OnFolderAuthorize          func(ctx context.Context, actor string, action sdk.FolderAction, id uuid.UUID, opts ...sdk.CallOption) (bool, error)
-	OnFolderAuthorizedIDs      func(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) ([]uuid.UUID, bool, error)
+	OnFolderEnumerate          func(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) ([]uuid.UUID, bool, error)
 	OnFolderFilterIDs          func(ctx context.Context, actor string, action sdk.FolderAction, ids []uuid.UUID, opts ...sdk.CallOption) ([]uuid.UUID, error)
 }
 type Grant func(*Fake)
@@ -125,9 +125,9 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 	}
 	return aot.Denied(kind, actorID, string(action), "Document", string(id))
 }
-func (f fakeDocument) AuthorizedIDs(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) ([]string, bool, error) {
-	if f.OnDocumentAuthorizedIDs != nil {
-		return f.OnDocumentAuthorizedIDs(ctx, actor, action, opts...)
+func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) ([]string, bool, error) {
+	if f.OnDocumentEnumerate != nil {
+		return f.OnDocumentEnumerate(ctx, actor, action, opts...)
 	}
 	return f.list(actor, action, true), false, nil
 }
@@ -226,9 +226,9 @@ func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.Fold
 	}
 	return f.decision(actor, action, id), nil
 }
-func (f fakeFolder) AuthorizedIDs(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) ([]uuid.UUID, bool, error) {
-	if f.OnFolderAuthorizedIDs != nil {
-		return f.OnFolderAuthorizedIDs(ctx, actor, action, opts...)
+func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) ([]uuid.UUID, bool, error) {
+	if f.OnFolderEnumerate != nil {
+		return f.OnFolderEnumerate(ctx, actor, action, opts...)
 	}
 	return f.list(actor, action, true), false, nil
 }

@@ -43,9 +43,6 @@ func templateEntries(m *model) []templateEntry {
 			for _, op := range sortedKeys(variant.Calls) {
 				c := variant.Calls[op]
 				name := strings.TrimPrefix(op, "sql.")
-				if op == "sql.authorized_ids" {
-					name = "authorized_ids_sql"
-				}
 				record(c, base+"_"+name, caller+op, op == "sql.is_authorized")
 			}
 			if _, exists := variant.Calls["sql.is_authorized"]; exists {

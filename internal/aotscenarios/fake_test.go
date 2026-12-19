@@ -27,7 +27,7 @@ func TestFakeGrantConsistency(t *testing.T) {
 	if err := document.Enforce(ctx, actor, action, "no"); !errors.As(err, &denied) {
 		t.Fatalf("denial: %v", err)
 	}
-	if got, _, err := document.AuthorizedIDs(ctx, actor, action); err != nil || !slices.Equal(got, []string{"ok"}) {
+	if got, _, err := document.Enumerate(ctx, actor, action); err != nil || !slices.Equal(got, []string{"ok"}) {
 		t.Fatalf("enumerate: %v %v", got, err)
 	}
 	if got, err := sdk.FilterDocuments(ctx, document, actor, action, []string{"ok", "no", "ok"}, func(s string) string { return s }); err != nil || !slices.Equal(got, []string{"ok", "ok"}) {

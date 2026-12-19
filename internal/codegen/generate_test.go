@@ -36,7 +36,7 @@ go:
   authorize:
     Document:
       actions: "*"
-      operations: [authorize, enforce, authorized_ids, filter, sql.is_authorized, sql.authorized_ids]
+      operations: [authorize, enforce, enumerate, filter, sql.is_authorized, sql.authorized_ids]
 `
 	write("go.mod", "module example.test/documents\n\ngo 1.25.0\n")
 	write("policy.vd", policy)

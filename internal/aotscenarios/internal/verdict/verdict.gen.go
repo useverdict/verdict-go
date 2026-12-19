@@ -244,7 +244,7 @@ func decodeIdentityUser(term aot.GroundTerm) (string, error) {
 //go:embed sql/document_service_account_read_authorize.gen.sql
 var templateSQL0 string
 
-//go:embed sql/document_service_account_read_authorized_ids.gen.sql
+//go:embed sql/document_service_account_read_enumerate.gen.sql
 var templateSQL1 string
 
 //go:embed sql/document_service_account_read_filter.gen.sql
@@ -256,13 +256,13 @@ var templateSQL3 string
 //go:embed sql/document_service_account_read_is_authorized_correlated.gen.sql
 var templateSQL4 string
 
-//go:embed sql/document_service_account_read_authorized_ids_sql.gen.sql
+//go:embed sql/document_service_account_read_authorized_ids.gen.sql
 var templateSQL5 string
 
 //go:embed sql/document_user_read_authorize.gen.sql
 var templateSQL6 string
 
-//go:embed sql/document_user_read_authorized_ids.gen.sql
+//go:embed sql/document_user_read_enumerate.gen.sql
 var templateSQL7 string
 
 //go:embed sql/document_user_read_filter.gen.sql
@@ -274,13 +274,13 @@ var templateSQL9 string
 //go:embed sql/document_user_read_is_authorized_correlated.gen.sql
 var templateSQL10 string
 
-//go:embed sql/document_user_read_authorized_ids_sql.gen.sql
+//go:embed sql/document_user_read_authorized_ids.gen.sql
 var templateSQL11 string
 
 //go:embed sql/folder_read_authorize.gen.sql
 var templateSQL12 string
 
-//go:embed sql/folder_read_authorized_ids.gen.sql
+//go:embed sql/folder_read_enumerate.gen.sql
 var templateSQL13 string
 
 //go:embed sql/folder_read_filter.gen.sql
@@ -430,7 +430,7 @@ func (r sqlClientDocument) AuthorizedIDsSQL(actor DocumentActor, action Document
 type DocumentClient interface {
 	Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error)
 	Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) error
-	AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
+	Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error)
 	FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) ([]string, error)
 	IsAuthorizedSQL(actor DocumentActor, action DocumentAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
 	AuthorizedIDsSQL(actor DocumentActor, action DocumentAction, startParam int, opts ...CallOption) (SQLFragment, error)
@@ -508,7 +508,7 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) AuthorizedIDs(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
@@ -620,7 +620,7 @@ const (
 
 type FolderClient interface {
 	Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error)
-	AuthorizedIDs(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error)
+	Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error)
 	FilterIDs(ctx context.Context, actor string, action FolderAction, ids []uuid.UUID, opts ...CallOption) ([]uuid.UUID, error)
 }
 type FolderFilterer interface {
@@ -698,7 +698,7 @@ func (r clientFolder) check(ctx context.Context, actor string, action FolderActi
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) AuthorizedIDs(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error) {
+func (r clientFolder) Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return nil, false, call.err
