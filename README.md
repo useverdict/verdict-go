@@ -156,12 +156,26 @@ The application registers and configures its PostgreSQL `database/sql` driver. `
 
 See [`examples/document-sharing/`](examples/document-sharing/) for a complete runnable PostgreSQL example with schema and seed data.
 
+## Choose where to authorize
+
+Verdict runs over your existing PostgreSQL tables and connections alongside whatever drives your business queries (`sqlc`, `pgx`, `database/sql`, or an ORM). Default to dedicated client calls for single-resource operations and reach for SQL composition when you need set filtering in the database.
+
+| Operation | Recommended Verdict surface | Why |
+| :--- | :--- | :--- |
+| Single-row reads, mutations (`INSERT`, `UPDATE`, `DELETE`, upserts), and RPC guards | Client `Authorize` or `Enforce` on the same pool or `WithTx(tx)` | Keeps one auditable authorization choke point, preserves `403` vs. `404` semantics, supports `@context` facts, and leaves CRUD SQL plain |
+| Bounded candidate slices already in memory | Client `Filter` or `FilterIDs` | Checks a batch in one query without coupling query files to a SQL preprocessor |
+| Paginated, sorted, or searched lists (`ORDER BY ... LIMIT`, `COUNT(*)`) and multi-entity fan-out joins | `IsAuthorizedSQL`, `AuthorizedIDsSQL`, or `sql.inline` | Filters rows before sorting, pagination, or counting without N+1 round trips |
+
+Routing single-resource checks through `Authorize` and `Enforce` gives your application a single boundary for structured audit logs, denial metrics, and distinguishing a denied request (`403`) from a missing record (`404`). Baking `AND verdict.is_authorized(...)` into single-row `GET`, `UPDATE`, or `DELETE` statements turns denials into silent `0 rows` results, prevents passing request-scoped `@context` facts, and exposes surrounding `OR`, `LEFT JOIN ... ON`, or `ON CONFLICT DO UPDATE` clauses to SQL precedence mistakes. Treat single-row or mutation SQL inlining as a specialized escape hatch rather than the default pattern.
+
 ## Generate a typed Go client
 
-Generate a client at build time to call your policy through typed Go methods and use a binary that contains the generated SQL and its execution runtime. Pin the generator and runtime together in your Go module:
+Start with `NewAuthorizationClient` when you want zero code generation and runtime policy compilation. Step up to `go tool verdict-gen` when you want typed entity and action methods, reviewable `sql/*.gen.sql` diffs in git, generated `fake<pkg>` test doubles, and production binaries that import only the lightweight `verdict/aot` execution runtime without bundling the policy compiler.
+
+Pin the generator and runtime together in your Go module:
 
 ```sh
-go get -tool useverdict.dev/go/verdict/cmd/verdict-gen@v0.3.0-alpha.3
+go get -tool useverdict.dev/go/verdict/cmd/verdict-gen@v0.3.0-alpha.9
 ```
 
 Save `verdict.gen.yaml` beside `policy.vd`. The following configuration generates a `verdict` package under `internal/verdict` for the document policy above:
@@ -183,11 +197,29 @@ Add a generation directive to a Go file in the same directory:
 //go:generate go tool verdict-gen
 ```
 
-Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Authorize(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction. In tests, import the generated `internal/verdict/fakeverdict` package to supply decisions without opening a database connection.
+Run `go generate ./...` and import `internal/verdict` from your module. Pass your PostgreSQL pool to `verdict.New(pool)` and check access with `client.Document().Authorize(ctx, "alice", verdict.DocumentRead, "roadmap")`. Call `WithTx(tx)` when the check needs to see writes in an active transaction, and call `VerifyTables(ctx)` at startup or in tests to validate mapped columns against PostgreSQL. In unit tests, import the generated `internal/verdict/fakeverdict` package to stub decisions without opening a database connection.
 
-For SQL fragments without a connection, call `NewSQL()` and use `IsAuthorizedSQL` or `AuthorizedIDsSQL`. If the policy declares runtime bindings, call `NewSQL().Bind(bindings)` first. Use `driver: none` when the package only needs SQL fragments.
+For query builders and repository layers that only need SQL fragments, call `NewSQL()` and use `IsAuthorizedSQL` or `AuthorizedIDsSQL` without passing a database handle. If the policy declares runtime bindings, call `NewSQL().Bind(bindings)` first. Set `driver: none` when the generated package only exposes connectionless SQL fragments.
 
-Run `go tool verdict-gen --check` in CI to verify that the committed Go files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration. Paths in the YAML file resolve relative to that file.
+Run `go tool verdict-gen --check` in CI to verify that committed generated files match the policy and configuration. Use `--config path/to/verdict.gen.yaml` to select a different configuration; paths inside the YAML file resolve relative to that file.
+
+### Generator configuration
+
+The `go:` target accepts these settings:
+
+| Key | Meaning |
+| :--- | :--- |
+| `package`, `out` | Generated package name and directory; default `verdict` and `internal/verdict`. |
+| `driver` | `pgx/v5` (default), `stdsql`, `adapter`, or `none` (connectionless SQL fragments only). |
+| `uuid_type` | `google/uuid` (default), `pgtype`, or `string`. |
+| `id_types` | `raw` (default) or distinct `newtype` IDs per entity type. |
+| `sql_variants`, `max_variants` | `specialized` (default) or `shared`, capped at 64 variants by default. |
+| `sql_comments` | Include factored rule provenance comments in generated SQL; default `false`. |
+| `emit_test_fake` | Generate a test double package, named `fake<package>` by default. |
+| `use_search_path` | Resolve unqualified table names through PostgreSQL's `search_path`. |
+| `defensive_collation` | Emit `COLLATE "C"` byte-equality text comparisons; default `false`. |
+| `authorize` | Map resource types to `actions` (`"*"` or a list) and `operations`: `authorize`, `enforce`, `authorized_ids`, `filter`, `sql.is_authorized`, and `sql.authorized_ids`. |
+| `queries` | Define custom query methods with `name`, `query`, `inputs`, and `mode` (`query` or `check`). |
 
 ### SQL specialization
 
@@ -197,11 +229,11 @@ In a custom query, leave an entity variable unqualified to infer its supported t
 
 Set `sql_comments: true` under `go:` or `sql:` to include rule summaries and preceding `//` or `#` doc comments at branch boundaries in generated SQL files. Each target defaults to `false`. Generated Go clients strip block comments when loading embedded SQL.
 
-Text equality assumes deterministic PostgreSQL collations, as checked by `VerifyTables`. If you manage schema verification separately and use nondeterministic collations, set `go.defensive_collation: true` to require byte equality. Set `DefensiveCollation: true` on `SQLCompilerConfig` or the client `Config` for the same behavior when compiling SQL at runtime.
+Text equality assumes deterministic PostgreSQL collations, as checked by `VerifyTables`. If you manage schema verification separately and use nondeterministic collations, set `go.defensive_collation: true` (or `DefensiveCollation: true` on `SQLCompilerConfig` or `Config`) to enforce byte equality. Because `defensive_collation` emits `COLLATE "C"` predicates, PostgreSQL requires matching `COLLATE "C"` B-tree indexes for those predicates to remain indexable.
 
 ### Generate SQL for sqlc
 
-Write authorization checks directly in your sqlc query templates. For example, if your policy grants users `read` and `edit` access to documents in a bound `$organization`, save this query as `queries/list.sql`.
+For paginated list queries, counts, and multi-entity fan-out joins, write `verdict.is_authorized(...)` and `verdict.authorized_ids(...)` directly in your `.sql` query templates. For example, if your policy grants users `read` and `edit` access to documents in a bound `$organization`, save this query as `queries/list.sql`:
 
 ```sql
 -- name: ListReadableDocuments :many
@@ -218,7 +250,7 @@ WHERE verdict.is_authorized(User(sqlc.arg(actor_id)), 'read', Document(d.id),
 ORDER BY d.id;
 ```
 
-Configure `verdict-gen` to expand the calls into PostgreSQL expressions.
+Configure `verdict-gen` to expand the calls into PostgreSQL expressions:
 
 ```yaml
 version: 1
@@ -229,11 +261,11 @@ sql:
       out: "gen/"
 ```
 
-Run `go tool verdict-gen`, point sqlc's `queries` setting at `gen/`, then run `sqlc generate`. This example produces `gen/list.gen.sql`. To name one output explicitly, set `out` to a `.gen.sql` file and match one source. Run `go tool verdict-gen --check` in CI to check that the generated SQL is current. A configuration can include both `sql:` and `go:` targets.
+Run `go tool verdict-gen`, point `sqlc`'s `queries` setting at `gen/`, then run `sqlc generate`. This example produces `gen/list.gen.sql`, which you can also embed and execute directly with `pgx` or `database/sql`. To name a single output explicitly, set `out` to a `.gen.sql` file matching one source. Run `go tool verdict-gen --check` in CI to catch drift; a single `verdict.gen.yaml` can declare both `go:` and `sql:` targets. Diagnostics report exact `file:line:col` locations.
 
-`verdict.is_authorized` returns a boolean you can use in projections, `CASE` expressions, joins, recursive queries, and filters on reads or writes. With one outer column, Verdict defaults to a set-based membership check. Set `correlated => true` to use an `EXISTS` check against the current row. Two outer columns use correlation automatically.
+`verdict.is_authorized` expands to a boolean expression for row filters, joins, and capability projections (such as `AS can_edit` on already-filtered rows). With one outer column, Verdict defaults to a set-based semi-join check. Set `correlated => true` to emit an `EXISTS` check against the current row, and pass two outer columns (for example, `verdict.is_authorized(User(u.id), 'push', Device(d.id))`) for automatic two-column correlation in fan-out joins.
 
-`verdict.authorized_ids` returns a one-column subquery of distinct IDs. Use a bare entity type in the slot to project. For example, use the subquery with `IN` or join to it as `permitted(id)`.
+`verdict.authorized_ids` expands to a one-column subquery of distinct IDs. Use a bare entity type in the slot to project, then use the subquery with `IN` or join to it as `permitted(id)`:
 
 ```sql
 SELECT d.id
@@ -244,11 +276,17 @@ JOIN verdict.authorized_ids(User(sqlc.arg(actor_id)), 'read', Document,
 
 Use `JOIN LATERAL` when a call argument references a preceding table alias in the join.
 
-Wrap bound values as `Type(expression)` and write the action in single quotes. Expressions can be PostgreSQL positional parameters such as `$1`, named parameters such as `:actor_id` or `@actor_id`, `sqlc.arg` or `sqlc.narg` calls, or qualified columns such as `d.id`. Specify the PostgreSQL type with `Document(d.id::uuid)` when the rules reached by the call map the entity to columns with different storage types. In a correlated or set-based check, this declares the type of the outer column so Verdict can compare it directly.
+Wrap bound values as `Type(expression)` and write the action in single quotes. Expressions can be PostgreSQL positional parameters (`$1`), named parameters (`:actor_id` or `@actor_id`), `sqlc.arg` or `sqlc.narg` calls, or qualified outer columns (`d.id`). Add an explicit PostgreSQL cast such as `Document(d.id::uuid)` when reachable rules map the entity across mixed physical column types so Verdict can compare against the outer column natively.
 
-Bind policy globals with `name => expression` at each call that uses them. Any call that reaches an `@context` relation fails generation with a source location. To let query-local CTEs supply unqualified `@table` names, set `sql.use_search_path: true`.
+Bind declared policy `$globals` with `name => expression` at each call that reaches them. Any call reaching an `@context` relation fails generation with a source location. To let query-local CTEs supply unqualified `@table` names, set `sql.use_search_path: true`.
 
-For a custom build pipeline, create a generator with `sqlgen.New(sqlgen.Config{Policy: policySource})` and call `InlineSQL(filename, sqlText)` on your query text. The generator also exposes `IsAuthorized`, `AuthorizedIDs`, and `FilterIDs` for composing SQL in Go. Generated SQL includes policy constants as literals and preserves your query parameters.
+#### Keyset pagination and ordered index scans
+
+When combining `ORDER BY <ts> DESC, id ASC LIMIT N` with `verdict.is_authorized(..., correlated => true)`, PostgreSQL cannot always push a correlated `EXISTS` subquery (for example, a self-join from a child row to a root row) into an outer composite ordered index. Keep a matching outer narrowing predicate (such as tenant or parent scope) so the ordered index drives the scan while Verdict enforces the authoritative policy, or join against `verdict.authorized_ids(...)` when the authorized set is small. If you enable `defensive_collation: true`, ensure the driving B-tree index uses `COLLATE "C"` so PostgreSQL can probe it with the generated predicates.
+
+#### Programmatic build-time generation
+
+For custom Go code-generation pipelines, create a generator with `sqlgen.New(sqlgen.Config{Policy: policySource})` and call `InlineSQL(filename, sqlText)` on your query templates. `sqlgen.Generator` also exposes `IsAuthorized`, `AuthorizedIDs`, and `FilterIDs` for composing SQL programmatically. Policy constants are inlined as SQL literals so only your caller parameters remain.
 
 ### Compile SQL with caller-supplied parameters
 

@@ -1,4 +1,6 @@
 // Package sqlgen expands Verdict authorization calls into PostgreSQL at build time.
+// Use New and Generator.InlineSQL to expand SQL templates before running sqlc
+// or embedding the resulting queries in an application.
 package sqlgen
 
 import (
