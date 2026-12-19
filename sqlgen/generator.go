@@ -20,17 +20,29 @@ type Config struct {
 	UseSearchPath      bool
 	DefensiveCollation bool
 	SQLComments        bool
+	// Lint overrides the default composition diagnostic severities.
+	Lint map[string]LintSeverity
+	// AllowWarnings permits generation with warning diagnostics.
+	AllowWarnings bool
+	// OnWarning receives source-located warnings when AllowWarnings is enabled.
+	OnWarning func(error)
 }
 
 // Generator generates SQL for a prepared authorization policy without connecting to a database.
 type Generator struct {
-	compiler *pg.StaticCompiler
-	types    map[string]bool
-	globals  map[string]string
+	compiler      *pg.StaticCompiler
+	types         map[string]bool
+	globals       map[string]string
+	lint          map[string]LintSeverity
+	allowWarnings bool
+	onWarning     func(error)
 }
 
 // New prepares the policy for static SQL generation.
 func New(cfg Config) (*Generator, error) {
+	if err := validateLint(cfg.Lint); err != nil {
+		return nil, err
+	}
 	parse := language.Parse
 	if cfg.SQLComments {
 		parse = language.ParseWithRuleDocs
@@ -43,7 +55,7 @@ func New(cfg Config) (*Generator, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Generator{compiler: compiler, types: make(map[string]bool), globals: policy.RuntimeTypes}
+	g := &Generator{compiler: compiler, types: make(map[string]bool), globals: policy.RuntimeTypes, lint: maps.Clone(cfg.Lint), allowWarnings: cfg.AllowWarnings, onWarning: cfg.OnWarning}
 	remember := func(tag string) {
 		if tag != "" {
 			g.types[tag] = true

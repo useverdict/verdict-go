@@ -604,3 +604,52 @@ func TestGeneratedTimestampPredicates(t *testing.T) {
 		})
 	}
 }
+
+func TestSQLInlineLintConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("policy.vd", `@database("postgres")
+@table("grants", actor: "uuid", document: "uuid") declare grant(User, Document);
+allow(u, "read", d) if grant(u, d);
+`)
+	write("list.sql", "SELECT d.id FROM documents d\nWHERE x OR verdict.is_authorized(User($1), 'read', Document(d.id));")
+	const config = `version: 1
+policy: policy.vd
+sql:
+  inline:
+    - src: list.sql
+      out: list.gen.sql
+`
+	path := filepath.Join(dir, "verdict.gen.yaml")
+	write("verdict.gen.yaml", config)
+	for _, check := range []bool{false, true} {
+		err := Generate(path, check)
+		if err == nil || !strings.Contains(err.Error(), "list.sql:2:12: error [unparenthesized-or-guard]") {
+			t.Fatalf("check=%v: %v", check, err)
+		}
+	}
+	write("verdict.gen.yaml", config+"  lint:\n    unparenthesized-or-guard: warn\n")
+	var warnings []error
+	report := func(err error) { warnings = append(warnings, err) }
+	for _, check := range []bool{false, true} {
+		if err := GenerateWithWarnings(path, check, report); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(warnings) != 2 || !strings.Contains(warnings[0].Error(), "list.sql:2:12: warn") {
+		t.Fatalf("warnings: %v", warnings)
+	}
+	write("verdict.gen.yaml", config+"  lint:\n    unparenthesized-or-guard: off\n")
+	if err := Generate(path, true); err != nil {
+		t.Fatal(err)
+	}
+	write("verdict.gen.yaml", config+"  lint:\n    unparenthesized-or-guard: invalid\n")
+	if err := Generate(path, false); err == nil || !strings.Contains(err.Error(), "expected error, warn, or off") {
+		t.Fatalf("invalid severity: %v", err)
+	}
+}

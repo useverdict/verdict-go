@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"gopkg.in/yaml.v3"
+	"useverdict.dev/go/verdict/sqlgen"
 )
 
 type config struct {
@@ -39,10 +40,11 @@ type goConfig struct {
 }
 
 type sqlConfig struct {
-	SQLComments        bool              `yaml:"sql_comments"`
-	DefensiveCollation bool              `yaml:"defensive_collation"`
-	UseSearchPath      bool              `yaml:"use_search_path"`
-	Inline             []sqlInlineConfig `yaml:"inline"`
+	Lint               map[string]sqlgen.LintSeverity `yaml:"lint"`
+	SQLComments        bool                           `yaml:"sql_comments"`
+	DefensiveCollation bool                           `yaml:"defensive_collation"`
+	UseSearchPath      bool                           `yaml:"use_search_path"`
+	Inline             []sqlInlineConfig              `yaml:"inline"`
 }
 
 type sqlInlineConfig struct {

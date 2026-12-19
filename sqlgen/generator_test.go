@@ -22,7 +22,7 @@ allow(user, "context", document) if session(user, document);
 `
 
 func TestInlinePolicyDependencies(t *testing.T) {
-	g, err := sqlgen.New(sqlgen.Config{Policy: policy})
+	g, err := sqlgen.New(sqlgen.Config{Policy: policy, Lint: map[string]sqlgen.LintSeverity{"unguarded-projection-only": sqlgen.LintOff}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,7 +82,7 @@ func TestStaticSQLUsesEscapedLiteralsAndCallerBinds(t *testing.T) {
 }
 
 func TestMixedPhysicalTypeRequiresExplicitCast(t *testing.T) {
-	g, err := sqlgen.New(sqlgen.Config{Policy: policy + `
+	g, err := sqlgen.New(sqlgen.Config{Lint: map[string]sqlgen.LintSeverity{"unguarded-projection-only": sqlgen.LintOff}, Policy: policy + `
 		@table("legacy_grants", actor_id: "uuid", document_id: "text")
 		declare legacy_grant(User, Document);
 		allow(user, "audit", document) if legacy_grant(user, document);
@@ -122,7 +122,7 @@ func TestTimestamptzInlinePredicates(t *testing.T) {
 				t.Fatal(err)
 			}
 			for _, suffix := range []string{"", ", correlated => true"} {
-				sql, err := g.InlineSQL("query.sql", "SELECT verdict.is_authorized(User($1), 'read', int(g.stamp::"+physical+"), now => $2"+suffix+")")
+				sql, err := g.InlineSQL("query.sql", "SELECT g.stamp FROM grants g WHERE verdict.is_authorized(User($1), 'read', int(g.stamp::"+physical+"), now => $2"+suffix+")")
 				if err != nil || !strings.Contains(sql, "to_timestamp(") || !strings.Contains(sql, "$2::bigint") || strings.Contains(sql, "::timestamptz:") {
 					t.Fatalf("invalid timestamp predicate: %s, %v", sql, err)
 				}

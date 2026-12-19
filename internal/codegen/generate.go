@@ -24,6 +24,11 @@ const (
 
 // Generate renders the configured SDK or checks it for drift.
 func Generate(configPath string, check bool) error {
+	return GenerateWithWarnings(configPath, check, nil)
+}
+
+// GenerateWithWarnings reports warnings through onWarning when it is non-nil.
+func GenerateWithWarnings(configPath string, check bool, onWarning func(error)) error {
 	configPath, err := filepath.Abs(configPath)
 	if err != nil {
 		return err
@@ -50,7 +55,7 @@ func Generate(configPath string, check bool) error {
 		}
 	}
 	if cfg.SQL != nil {
-		if err := generateSQL(configPath, path, *cfg.SQL, source, files); err != nil {
+		if err := generateSQL(configPath, path, *cfg.SQL, source, files, onWarning); err != nil {
 			return err
 		}
 	}

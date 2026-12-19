@@ -30,7 +30,14 @@ type templateNamed struct {
 // InlineSQL expands Verdict calls in a PostgreSQL template. Errors identify the
 // filename, line, and column of the call. SQL outside the calls keeps its original text.
 func (g *Generator) InlineSQL(filename, sqlText string) (string, error) {
-	return rewriteTemplate(filename, sqlText, g.inlineCall)
+	expanded, err := rewriteTemplate(filename, sqlText, g.inlineCall)
+	if err != nil {
+		return "", err
+	}
+	if err := g.lintTemplate(filename, sqlText); err != nil {
+		return "", err
+	}
+	return expanded, nil
 }
 
 func rewriteTemplate(filename, sqlText string, expand func(templateCall) (string, error)) (string, error) {
