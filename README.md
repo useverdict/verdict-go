@@ -288,6 +288,41 @@ When combining `ORDER BY <ts> DESC, id ASC LIMIT N` with `verdict.is_authorized(
 
 For custom Go code-generation pipelines, create a generator with `sqlgen.New(sqlgen.Config{Policy: policySource})` and call `InlineSQL(filename, sqlText)` on your query templates. `sqlgen.Generator` also exposes `IsAuthorized`, `AuthorizedIDs`, and `FilterIDs` for composing SQL programmatically. Policy constants are inlined as SQL literals so only your caller parameters remain.
 
+### Host-SQL composition checks
+
+When expanding `verdict.is_authorized(...)` and `verdict.authorized_ids(...)`, `verdict-gen` and `sqlgen.InlineSQL` analyze the surrounding SQL statement to catch clause, join, and precedence mistakes that would bypass a valid Verdict predicate. Diagnostics report the template `filename:line:col`, severity, and rule code during both generation and `verdict-gen --check`:
+
+| Code | Default | What it catches |
+| :--- | :--- | :--- |
+| `unparenthesized-or-guard` | `error` | Unparenthesized `OR` in `WHERE` or `JOIN` that lets sibling branches bypass authorization |
+| `outer-join-on-primary-entity` | `error` | `LEFT`/`RIGHT`/`FULL JOIN ... ON` checking a column from the preserved outer table instead of filtering in `WHERE` |
+| `self-authorizing-actor-column` | `error` | Actor and resource referencing columns on the same table alias (distinct-alias fan-out joins remain allowed) |
+| `partial-upsert-guard` | `error` | `INSERT ... ON CONFLICT DO UPDATE` guarding only `DO UPDATE WHERE` while leaving the inserted source unguarded |
+| `outer-join-missing-correlated` | `warn` | Outer-join `ON` clause checking a nullable joined alias without `correlated => true` |
+| `negated-authorization-filter` | `warn` | `NOT verdict.is_authorized(...)` (or `= FALSE`) used in a row filter |
+| `unguarded-projection-only` | `warn` | `SELECT` projecting `verdict.is_authorized(...)` with no authorization row filter in the query or its `WITH` CTEs |
+
+For intentional exceptions (such as an administrative audit query or a single-row projection already enforced in Go via `Enforce`), place an inline suppression comment before the statement:
+
+```sql
+-- verdict-sql: allow(negated-authorization-filter)
+SELECT d.id FROM documents d
+WHERE NOT verdict.is_authorized(User($1), 'read', Document(d.id));
+```
+
+To override severities project-wide, set any rule to `error`, `warn`, or `off` under `sql.lint` in `verdict.gen.yaml`:
+
+```yaml
+sql:
+  lint:
+    unguarded-projection-only: off
+  inline:
+    - src: "queries/*.sql"
+      out: "gen/"
+```
+
+Both errors and warnings fail generation by default. Pass `--allow-warnings` to `verdict-gen` to print warnings without failing the build, or configure `sqlgen.Config.Lint`, `AllowWarnings`, and `OnWarning` in custom Go pipelines.
+
 ### Compile SQL with caller-supplied parameters
 
 Pass `Param("User", "sqlc.arg(actor_id)")` to `SQLCompiler.SQL().IsAuthorized`, `AuthorizedIDs`, or `Filter`, or as a term in `SQLCompiler.Compile`. `Filter` takes a typed candidate parameter for the array of resource IDs. Omit the token to allocate a positional bind. Supply runtime placeholders with `SQLOptions.RuntimeParameters` for fragments or `WithSQLRuntimeParameters` for `Compile`.

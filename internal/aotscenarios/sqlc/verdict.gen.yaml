@@ -2,6 +2,9 @@ version: 1
 policy: policy.vd
 sql:
   sql_comments: true
+  lint:
+    # The upsert fixture exercises the conflict update path on existing rows.
+    partial-upsert-guard: off
   inline:
     - src: templates/*.sql
       out: queries/

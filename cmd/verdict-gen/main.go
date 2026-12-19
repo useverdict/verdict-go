@@ -13,13 +13,18 @@ import (
 func main() {
 	config := flag.String("config", "verdict.gen.yaml", "path to the SDK configuration")
 	check := flag.Bool("check", false, "report generated source drift without changing files")
+	allowWarnings := flag.Bool("allow-warnings", false, "report SQL composition warnings without failing generation")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		fmt.Fprintln(os.Stderr, "verdict-gen: unexpected positional arguments")
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := codegen.Generate(*config, *check); err != nil {
+	var onWarning func(error)
+	if *allowWarnings {
+		onWarning = func(err error) { fmt.Fprintln(os.Stderr, err) }
+	}
+	if err := codegen.GenerateWithWarnings(*config, *check, onWarning); err != nil {
 		fmt.Fprintln(os.Stderr, "verdict-gen:", err)
 		os.Exit(1)
 	}
