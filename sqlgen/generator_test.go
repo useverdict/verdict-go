@@ -1,7 +1,10 @@
 package sqlgen_test
 
 import (
+	"os"
 	"strings"
+
+	"github.com/jackc/pgx/v5"
 	"testing"
 
 	"useverdict.dev/go/verdict/sqlgen"
@@ -128,5 +131,50 @@ func TestTimestamptzInlinePredicates(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestUngrantedIDsUseDeclaredUUID(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: `@database("postgres") @table("docs", id: "uuid") declare doc(Document); @table("users", id: "uuid") declare user(User);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := g.InlineSQL("query.sql", `SELECT d.id FROM docs d JOIN verdict.authorized_ids(User($1), 'ungranted_action', Document) AS permitted(id) ON permitted.id = d.id`)
+	if err != nil || !strings.Contains(got, "NULL::uuid") {
+		t.Fatalf("expected empty UUID set: %s, %v", got, err)
+	}
+}
+
+func TestUngrantedIDsUUIDPostgres(t *testing.T) {
+	url := os.Getenv("VERDICT_PG_TEST_URL")
+	if url == "" {
+		t.Skip("VERDICT_PG_TEST_URL is unset")
+	}
+	conn, err := pgx.Connect(t.Context(), url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close(t.Context())
+	if _, err = conn.Exec(t.Context(), `CREATE TEMP TABLE docs (id uuid PRIMARY KEY)`); err != nil {
+		t.Fatal(err)
+	}
+	g, err := sqlgen.New(sqlgen.Config{Policy: `@database("postgres") @table("docs", id: "uuid") declare doc(Document); @table("users", id: "uuid") declare user(User);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql, err := g.InlineSQL("query.sql", `SELECT d.id FROM docs d JOIN verdict.authorized_ids(User($1), 'ungranted_action', Document) AS permitted(id) ON permitted.id = d.id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rows, err := conn.Query(t.Context(), sql)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	if rows.Next() {
+		t.Fatal("expected no rows")
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
 	}
 }

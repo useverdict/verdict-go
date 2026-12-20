@@ -129,6 +129,9 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		program.Sources = append(program.Sources, mapping)
 	}
 	for _, source := range inline {
+		if err := engine.ValidateSource(source); err != nil {
+			return nil, err
+		}
 		if source.Schema == "" {
 			source.Schema = defaultSchema
 		}

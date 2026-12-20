@@ -10,6 +10,7 @@ import (
 
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/postgres"
+	"useverdict.dev/go/verdict/sqlgen"
 )
 
 func TestConcurrentTemplateBindsCurrentInt64(t *testing.T) {
@@ -319,6 +320,35 @@ func TestTimestamptzMappingsRequireIntegerTerms(t *testing.T) {
 						t.Fatal(err)
 					}
 					return
+				}
+				var invalid *verdict.EngineError
+				if !errors.As(err, &invalid) || invalid.Code != "invalid-source" {
+					t.Fatalf("expected invalid-source, got %v", err)
+				}
+			})
+		}
+	}
+}
+
+func TestInvalidInlineTableDeclaration(t *testing.T) {
+	backend, err := postgres.NewBackend(postgres.Config{Adapter: echoAdapter{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, term := range []string{"foo", "primitive"} {
+		program := `@database("postgres") @table("t", a: "text") declare p(` + term + `);`
+		for _, name := range []string{"authorization", "general", "postgres", "sqlgen"} {
+			t.Run(term+"/"+name, func(t *testing.T) {
+				var err error
+				switch name {
+				case "authorization":
+					_, err = verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: program})
+				case "general":
+					_, err = verdict.NewGeneralClient(verdict.Config{Backend: backend, Program: program})
+				case "postgres":
+					_, err = postgres.NewSQLCompiler(postgres.SQLCompilerConfig{Program: program})
+				case "sqlgen":
+					_, err = sqlgen.New(sqlgen.Config{Policy: program})
 				}
 				var invalid *verdict.EngineError
 				if !errors.As(err, &invalid) || invalid.Code != "invalid-source" {
