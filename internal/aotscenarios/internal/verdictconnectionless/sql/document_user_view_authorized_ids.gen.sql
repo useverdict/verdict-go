@@ -3,13 +3,13 @@
 
 SELECT allowed.value AS "value"
 FROM (
-  -- Via: allow(subject, "view", document) if visible(subject, document)
+  -- allow(subject, "view", document) if visible(subject, document)
   SELECT DISTINCT visible_row."document" AS value
   FROM (
-    -- Via: visible -> team_document
+    -- visible -> team_document
     SELECT team_document_row."document"
     FROM (
-      -- Via: container -> team_grant
+      -- container -> team_grant
       SELECT poly_team_grants_row."container"
       FROM "public"."poly_team_grants" AS poly_team_grants_row
       WHERE poly_team_grants_row."subject" = $1::uuid
@@ -18,10 +18,10 @@ FROM (
     JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = container_row."group"
     WHERE team_document_row."document" IS NOT NULL
     UNION ALL
-    -- Via: visible -> workspace_document
+    -- visible -> workspace_document
     SELECT workspace_document_row."document"
     FROM (
-      -- Via: container -> workspace_grant
+      -- container -> workspace_grant
       SELECT poly_workspace_grants_row."container"::text COLLATE "C"
       FROM "public"."poly_workspace_grants" AS poly_workspace_grants_row
       WHERE poly_workspace_grants_row."subject" = $1::uuid

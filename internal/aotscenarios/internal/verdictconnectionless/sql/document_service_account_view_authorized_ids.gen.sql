@@ -3,10 +3,10 @@
 
 SELECT allowed.value AS "value"
 FROM (
-  -- Via: allow("view") -> visible -> workspace_document
+  -- allow("view") -> visible -> workspace_document
   SELECT DISTINCT workspace_document_row."document" AS value
   FROM (
-    -- Via: container -> service_grant
+    -- container -> service_grant
     SELECT poly_service_grants_row."container"::text COLLATE "C"
     FROM "public"."poly_service_grants" AS poly_service_grants_row
     WHERE poly_service_grants_row."subject" = $1::text

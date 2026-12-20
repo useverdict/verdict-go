@@ -702,6 +702,9 @@ func TestGeneratedSQLFiles(t *testing.T) {
 					strings.Contains(header, "-- Policy SHA-256: ") || !strings.HasSuffix(body, "\n") {
 					t.Errorf("%s lacks generation metadata or the final newline", path)
 				}
+				if strings.Contains(body, "-- "+"Via"+":") {
+					t.Errorf("%s contains an obsolete provenance prefix", path)
+				}
 				if body = strings.TrimSpace(body); body != "SELECT FALSE AS result" && len(strings.Fields(body)) > 3 && !strings.Contains(body, "\n") {
 					t.Errorf("%s contains an unformatted statement", path)
 				}
@@ -803,12 +806,12 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 	check(roles+"is_authorized.gen.sql",
 		`(?m)^ {4}-- Actor gate: is_active\n {4}SELECT`,
 		`(?m)^ {4}-- Actor gate: deny[^\n]+\n {4}-- Suspended users[^\n]+\n {4}-- Actor gate: @table\("suspended_users"\) declare is_suspended\(User\)\n {4}SELECT`,
-		`UNION ALL\n +-- Via: has_role[^\n]+\[member_role: "lead" \| "member"\]\n +-- Team shares[^\n]+\n +SELECT`,
+		`UNION ALL\n +-- has_role[^\n]+\[member_role: "lead" \| "member"\]\n +-- Team shares[^\n]+\n +SELECT`,
 	)
 	for _, file := range []string{roles + "authorize.gen.sql", roles + "is_authorized_correlated.gen.sql"} {
 		check(file,
 			`-- Shared: has_permission\([^\n]+ if is_within\(`,
-			`OR EXISTS \(\n +-- Via: has_role -> \(shared_with_team and has_team_role\) [^\n]+\n +-- Team shares[^\n]+\n +SELECT`,
+			`OR EXISTS \(\n +-- has_role -> \(shared_with_team and has_team_role\) [^\n]+\n +-- Team shares[^\n]+\n +SELECT`,
 		)
 		body := read(t, file)
 		if strings.Count(body, "-- Shared: allow(") != 1 || strings.Count(body, "if is_within(") != 1 {
@@ -827,7 +830,7 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
 	check("sqlc/queries/list.gen.sql",
-		`(?m)^WHERE \(\n {2}-- Via: allow\("read"\) -> document_grant\s*\n`,
+		`(?m)^WHERE \(\n {2}-- allow\("read"\) -> document_grant\s*\n`,
 		`-- A document grant applies within its organization\.\n {2}"d"\."id" IN \(\n {4}SELECT`,
 	)
 }

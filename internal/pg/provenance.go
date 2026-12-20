@@ -24,9 +24,6 @@ type sqlArm struct {
 
 func (arm sqlArm) render(label string) string {
 	if len(arm.provenance) <= 1 || label != "" {
-		if label == "" && len(arm.provenance) == 1 && !arm.provenance[0].declaration {
-			label = "Via: "
-		}
 		return annotateSteps(arm.sql, label, arm.provenance)
 	}
 	var filters []string
@@ -42,7 +39,7 @@ func (arm sqlArm) render(label string) string {
 	if leaf == -1 {
 		return annotateSteps(arm.sql, label, arm.provenance)
 	}
-	note := "Via: " + breadcrumb(arm.provenance)
+	note := breadcrumb(arm.provenance)
 	if len(filters) != 0 {
 		note += " " + strings.Join(filters, " ")
 	}

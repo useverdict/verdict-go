@@ -18,14 +18,14 @@ WHERE (
   "d"."id" IN (
     SELECT DISTINCT CASE WHEN (allow_row."document") COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (allow_row."document")::uuid END
     FROM (
-      -- Via: allow("audit") -> document_grant
+      -- allow("audit") -> document_grant
       SELECT (sqlc_document_grants_row."document_id")::text COLLATE "C"
       FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
       WHERE sqlc_document_grants_row."actor_id" = $1::uuid
       AND sqlc_document_grants_row."document_id" IS NOT NULL
       AND sqlc_document_grants_row."organization_id" = $2::uuid
       UNION ALL
-      -- Via: allow("audit") -> legacy_grant
+      -- allow("audit") -> legacy_grant
       SELECT sqlc_legacy_grants_row."document_id"::text COLLATE "C"
       FROM "public"."sqlc_legacy_grants" AS sqlc_legacy_grants_row
       WHERE sqlc_legacy_grants_row."actor_id" = $1::uuid
@@ -71,7 +71,7 @@ WHERE (
   ("u"."id" IS NOT NULL
     AND "d"."id" IS NOT NULL
     AND (EXISTS (
-        -- Via: allow("read") -> document_grant
+        -- allow("read") -> document_grant
         -- A document grant applies within its organization.
         SELECT 1
         FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -113,7 +113,7 @@ const listReadable = `-- name: ListReadable :many
 SELECT d.id
 FROM sqlc_documents AS d
 WHERE (
-  -- Via: allow("read") -> document_grant
+  -- allow("read") -> document_grant
   -- A document grant applies within its organization.
   "d"."id" IN (
     SELECT DISTINCT sqlc_document_grants_row."document_id"
@@ -159,7 +159,7 @@ FROM sqlc_documents AS d
 WHERE (
   ("d"."id" IS NOT NULL
     AND (EXISTS (
-        -- Via: allow("read") -> document_grant
+        -- allow("read") -> document_grant
         -- A document grant applies within its organization.
         SELECT 1
         FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -199,7 +199,7 @@ func (q *Queries) ListReadableCorrelated(ctx context.Context, arg ListReadableCo
 const listReadableDetails = `-- name: ListReadableDetails :many
 SELECT d.id,
     (
-      -- Via: allow("edit") -> document_edit
+      -- allow("edit") -> document_edit
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
@@ -209,7 +209,7 @@ SELECT d.id,
       )
     )::boolean AS can_edit,
     CASE WHEN (
-      -- Via: allow("describe") -> document_grant
+      -- allow("describe") -> document_grant
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_grants_row."document_id"
         FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -225,7 +225,7 @@ LEFT JOIN sqlc_documents AS parent ON parent.id = d.parent_id
     AND (
       ("parent"."id" IS NOT NULL
         AND (EXISTS (
-            -- Via: allow("read") -> document_grant
+            -- allow("read") -> document_grant
             -- A document grant applies within its organization.
             SELECT 1
             FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -235,7 +235,7 @@ LEFT JOIN sqlc_documents AS parent ON parent.id = d.parent_id
           )))
     )
 WHERE (
-  -- Via: allow("read") -> document_grant
+  -- allow("read") -> document_grant
   -- A document grant applies within its organization.
   "d"."id" IN (
     SELECT DISTINCT sqlc_document_grants_row."document_id"
@@ -291,7 +291,7 @@ FROM sqlc_documents AS d
 WHERE d.id IN (
   SELECT allowed.value AS "value"
   FROM (
-    -- Via: allow("read") -> document_grant
+    -- allow("read") -> document_grant
     -- A document grant applies within its organization.
     SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
     FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -334,7 +334,7 @@ FROM sqlc_documents AS d
 JOIN (
   SELECT allowed.value AS "value"
   FROM (
-    -- Via: allow("read") -> document_grant
+    -- allow("read") -> document_grant
     -- A document grant applies within its organization.
     SELECT DISTINCT sqlc_document_grants_row."document_id" AS value
     FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -378,7 +378,7 @@ WITH RECURSIVE walk(id) AS (
     FROM sqlc_documents AS root
     WHERE root.parent_id IS NULL
       AND (
-        -- Via: allow("read") -> document_grant
+        -- allow("read") -> document_grant
         -- A document grant applies within its organization.
         "root"."id" IN (
           SELECT DISTINCT sqlc_document_grants_row."document_id"
@@ -393,7 +393,7 @@ WITH RECURSIVE walk(id) AS (
     FROM sqlc_documents AS child
     JOIN walk ON walk.id = child.parent_id
     WHERE (
-      -- Via: allow("read") -> document_grant
+      -- allow("read") -> document_grant
       -- A document grant applies within its organization.
       "child"."id" IN (
         SELECT DISTINCT sqlc_document_grants_row."document_id"
@@ -438,7 +438,7 @@ FROM sqlc_document_grants AS g
 WHERE (
   ("g"."actor_id" IS NOT NULL
     AND (EXISTS (
-        -- Via: allow("read") -> document_grant
+        -- allow("read") -> document_grant
         -- A document grant applies within its organization.
         SELECT 1
         FROM "public"."sqlc_document_grants" AS sqlc_document_grants_row
@@ -474,7 +474,7 @@ const listServiceReadable = `-- name: ListServiceReadable :many
 SELECT d.id
 FROM sqlc_documents AS d
 WHERE (
-  -- Via: allow("read") -> service_grant
+  -- allow("read") -> service_grant
   "d"."id" IN (
     SELECT DISTINCT sqlc_service_grants_row."document_id"
     FROM "public"."sqlc_service_grants" AS sqlc_service_grants_row

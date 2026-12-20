@@ -6,7 +6,7 @@ UPDATE sqlc_documents AS d
 SET title = sqlc.arg(title)
 WHERE d.id = sqlc.arg(id)
     AND (
-      -- Via: allow("edit") -> document_edit
+      -- allow("edit") -> document_edit
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
@@ -21,7 +21,7 @@ RETURNING d.id;
 DELETE FROM sqlc_documents AS d
 WHERE d.id = sqlc.arg(id)
     AND (
-      -- Via: allow("edit") -> document_edit
+      -- allow("edit") -> document_edit
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
@@ -37,7 +37,7 @@ INSERT INTO sqlc_documents AS d (id, title)
 VALUES (sqlc.arg(id), sqlc.arg(title))
 ON CONFLICT (id) DO UPDATE SET title = excluded.title
 WHERE (
-  -- Via: allow("edit") -> document_edit
+  -- allow("edit") -> document_edit
   "d"."id" IN (
     SELECT DISTINCT sqlc_document_edits_row."document_id"
     FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row

@@ -14,7 +14,7 @@
   AND (
     SELECT verdict_outer.value IS NOT NULL
     AND (EXISTS (
-        -- Via: allow("read") -> (report and has_session_role) [role: "org:admin" | "org:member"]
+        -- allow("read") -> (report and has_session_role) [role: "org:admin" | "org:member"]
         -- A session role grants access to reports in its bound organization.
         -- @context declare has_session_role(User, string, Organization)
         SELECT 1

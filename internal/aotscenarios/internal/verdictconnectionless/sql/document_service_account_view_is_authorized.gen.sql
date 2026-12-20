@@ -2,11 +2,11 @@
 -- Parameters: $1 = actor (ServiceAccount)
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
--- Via: allow("view") -> visible -> workspace_document
+-- allow("view") -> visible -> workspace_document
 "verdict_aot_outer"."verdict_aot_input" IN (
   SELECT DISTINCT workspace_document_row."document"
   FROM (
-    -- Via: container -> service_grant
+    -- container -> service_grant
     SELECT poly_service_grants_row."container"::text COLLATE "C"
     FROM "public"."poly_service_grants" AS poly_service_grants_row
     WHERE poly_service_grants_row."subject" = $1::text
