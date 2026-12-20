@@ -6,11 +6,29 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strings"
 
 	"useverdict.dev/go/verdict/internal/codegen"
 )
 
+type targetList []string
+
+func (l *targetList) String() string { return strings.Join(*l, ",") }
+func (l *targetList) Set(value string) error {
+	for _, name := range strings.Split(value, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			return fmt.Errorf("empty target name")
+		}
+		*l = append(*l, name)
+	}
+	return nil
+}
+
 func main() {
+	var targets, skip targetList
+	flag.Var(&targets, "target", "run only the named targets")
+	flag.Var(&skip, "skip", "skip the named targets")
 	config := flag.String("config", "verdict.gen.yaml", "path to the SDK configuration")
 	check := flag.Bool("check", false, "report generated source drift without changing files")
 	allowWarnings := flag.Bool("allow-warnings", false, "report SQL composition warnings without failing generation")
@@ -24,7 +42,7 @@ func main() {
 	if *allowWarnings {
 		onWarning = func(err error) { fmt.Fprintln(os.Stderr, err) }
 	}
-	if err := codegen.GenerateWithWarnings(*config, *check, onWarning); err != nil {
+	if err := codegen.GenerateTargets(*config, *check, onWarning, targets, skip); err != nil {
 		fmt.Fprintln(os.Stderr, "verdict-gen:", err)
 		os.Exit(1)
 	}

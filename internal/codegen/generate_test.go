@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	verdict "useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/sqllex"
 )
@@ -651,5 +652,192 @@ sql:
 	write("verdict.gen.yaml", config+"  lint:\n    unparenthesized-or-guard: invalid\n")
 	if err := Generate(path, false); err == nil || !strings.Contains(err.Error(), "expected error, warn, or off") {
 		t.Fatalf("invalid severity: %v", err)
+	}
+}
+
+func TestUnifiedConfigDefaultsAndTargets(t *testing.T) {
+	cfg, err := readConfig([]byte(`version: 1
+policy: policy.vd
+queries:
+  - name: impacted_services
+    query: impacted
+    mode: query
+go:
+  - out: first
+  - out: second
+catalog: catalog.json
+typescript: {out: ignored}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.GoTargets) != 2 || cfg.GoTargets[0].Queries[0].Name != "ImpactedServices" || len(cfg.Catalog) != 1 {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+}
+
+func TestCatalogGenerationAndSelection(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, text string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(text), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("policy.vd", `@database("postgres")
+@table("documents", id: "varchar") declare document(User);`)
+	write("verdict.gen.yaml", "version: 1\npolicy: policy.vd\ncatalog: [catalog.json, {out: copy.json}]\n")
+	path := filepath.Join(dir, "verdict.gen.yaml")
+	if err := GenerateTargets(path, false, nil, []string{"catalog"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "catalog.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"schema": "public"`) || !strings.Contains(string(data), `"physicalType": "text"`) {
+		t.Fatalf("catalog: %s", data)
+	}
+	if err := GenerateTargets(path, true, nil, []string{"catalog"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	write("catalog.json", `{"name":"package"}`)
+	if err := Generate(path, false); err == nil || !strings.Contains(err.Error(), "refusing to overwrite non-catalog") {
+		t.Fatalf("overwrite error: %v", err)
+	}
+	if err := GenerateTargets(path, false, nil, []string{"go"}, nil); err == nil {
+		t.Fatal("unconfigured target accepted")
+	}
+}
+
+func TestUnifiedConfigValidation(t *testing.T) {
+	for _, tc := range []struct{ name, body, want string }{
+		{"duplicate output", "go: [{out: same}, {out: ./same}]\n", "duplicate Go output"},
+		{"foreign only", "golang: {}\n", "golang"},
+		{"nested unknown", "catalog: {out: x, typo: true}\n", "typo"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := readConfig([]byte("version: 1\npolicy: p.vd\n" + tc.body))
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v", err)
+			}
+		})
+	}
+}
+
+func TestMultiTargetOutputCollisions(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/test\n\ngo 1.25.0\n")
+	write("policy.vd", `@database("postgres")
+@table("grants", actor: "text", document: "text") declare grant(User, Document);
+allow(actor, "read", document) if grant(actor, document);`)
+	prefix := "version: 1\npolicy: policy.vd\nauthorize:\n  Document:\n    actions: '*'\n    operations: [authorize]\ngo:\n"
+	path := filepath.Join(dir, "verdict.gen.yaml")
+	for _, tc := range []struct{ name, targets string }{
+		{"relative and absolute", fmt.Sprintf("  - out: generated\n  - out: %q\n", filepath.Join(dir, "generated"))},
+		{"fake and target", "  - out: generated\n    emit_test_fake: true\n  - out: generated/fakeverdict\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			write("verdict.gen.yaml", prefix+tc.targets)
+			if err := Generate(path, false); err == nil {
+				t.Fatal("expected output collision")
+			}
+		})
+	}
+}
+
+func TestCatalogRejectsNonConcreteMapping(t *testing.T) {
+	_, err := renderCatalog([]byte(`@database("postgres")
+@table("docs", id: "text") declare doc(primitive);`))
+	if err == nil {
+		t.Fatal("expected invalid mapping error")
+	}
+}
+
+func TestCatalogPropertyAndSortOrder(t *testing.T) {
+	data, err := renderCatalog([]byte(`@database("postgres")
+@table("z", id: "text") declare doc(User);
+@table("a", id: "text") declare doc(User);`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `[
+  {
+    "predicate": "doc",
+    "schema": "public",
+    "table": "a",
+    "terms": [
+      {
+        "column": "id",
+        "physicalType": "text",
+        "type": {
+          "kind": "identity",
+          "type": "User"
+        }
+      }
+    ]
+  },
+  {
+    "predicate": "doc",
+    "schema": "public",
+    "table": "z",
+    "terms": [
+      {
+        "column": "id",
+        "physicalType": "text",
+        "type": {
+          "kind": "identity",
+          "type": "User"
+        }
+      }
+    ]
+  }
+]
+`
+	if string(data) != want {
+		t.Fatalf("catalog = %s", data)
+	}
+	if _, err := verdict.ParseSources(data); err != nil {
+		t.Fatalf("round trip: %v", err)
+	}
+}
+
+func TestActiveNestedTargetSurvivesStaleFakeCollection(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, value string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(value), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("go.mod", "module example.com/test\n\ngo 1.25.0\n")
+	write("policy.vd", `@database("postgres")
+@table("grants", actor: "text", document: "text") declare grant(User, Document);
+allow(actor, "read", document) if grant(actor, document);`)
+	prefix := "version: 1\npolicy: policy.vd\nauthorize:\n  Document:\n    actions: '*'\n    operations: [authorize]\ngo:\n"
+	path := filepath.Join(dir, "verdict.gen.yaml")
+	write("verdict.gen.yaml", prefix+"  - out: generated\n    emit_test_fake: true\n")
+	if err := Generate(path, false); err != nil {
+		t.Fatal(err)
+	}
+	write("verdict.gen.yaml", prefix+"  - out: generated\n  - out: generated/fakeverdict\n")
+	if err := Generate(path, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Generate(path, true); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "generated", "fakeverdict", fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte(fakeMarker)) {
+		t.Fatal("stale fake was not replaced by active target")
 	}
 }
