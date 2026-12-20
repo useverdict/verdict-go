@@ -175,7 +175,7 @@ Start with `NewAuthorizationClient` when you want zero code generation and runti
 Pin the generator and runtime together in your Go module:
 
 ```sh
-go get -tool useverdict.dev/go/verdict/cmd/verdict-gen@v0.3.0-alpha.9
+go get -tool useverdict.dev/go/verdict/cmd/verdict-gen
 ```
 
 Save `verdict.gen.yaml` beside `policy.vd`. The following configuration generates a `verdict` package under `internal/verdict` for the document policy above:
