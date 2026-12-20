@@ -77,7 +77,11 @@ func parse(text string, captureDocs bool) (Program, error) {
 		case p.peek() == "@table" || p.peek() == "@context" || p.peek() == "declare":
 			p.declaration(&program)
 		case p.peek() == "test":
-			p.skipTest()
+			p.skipBlock("test")
+		case p.peek() == "invariant" && p.isInvariantBlock():
+			p.skipBlock("invariant")
+		case p.peek() == "assume" && p.isAssumption():
+			p.skipAssume()
 		default:
 			p.rule(&program)
 		}
@@ -384,8 +388,9 @@ func (p *parser) term(allowWildcard bool) values.Term {
 	return values.GroundTerm{}
 }
 
-func (p *parser) skipTest() {
-	p.require("test")
+// skipBlock skips a test or invariant block without interpreting its body.
+func (p *parser) skipBlock(kind string) {
+	p.require(kind)
 	p.quoted()
 	p.require("{")
 	for depth := 1; depth > 0 && p.err == nil; {
@@ -397,7 +402,64 @@ func (p *parser) skipTest() {
 		case "@database", "@profile":
 			p.fail("%s is only allowed at root scope", text)
 		case "":
-			p.fail("unterminated test block")
+			p.fail("unterminated %s block", kind)
+		}
+	}
+}
+
+// isInvariantBlock reports whether the invariant token at the cursor opens an
+// invariant block rather than naming a predicate or labeled rule.
+func (p *parser) isInvariantBlock() bool {
+	return p.index+1 < len(p.tokens) && strings.HasPrefix(p.tokens[p.index+1].text, `"`)
+}
+
+// isAssumption reports whether the assume token at the cursor opens a skipped
+// assumption statement rather than a labeled rule or predicate clause named
+// assume. When assume is followed by "(", a valid trial assume(...) atom
+// counts as a clause head unless the next token continues an assumption
+// formula or comparison, so semicolon-optional facts such as
+// `assume(User:alice)` are clauses while parenthesized assumptions such as
+// `assume (a = b) if pair(a, b);` are skipped. The trial atom parse leaves
+// no side effects: the parser cursor and error state are restored.
+func (p *parser) isAssumption() bool {
+	if p.index+1 >= len(p.tokens) {
+		return true
+	}
+	switch p.tokens[p.index+1].text {
+	case ":":
+		return false
+	case "(":
+		index, err, lookups, attributes := p.index, p.err, p.lookups, p.attributeIndex
+		p.atom()
+		head := p.err == nil && !assumptionContinuation(p.peek())
+		p.index, p.err, p.lookups, p.attributeIndex = index, err, lookups, attributes
+		return !head
+	}
+	return true
+}
+
+// assumptionContinuation reports whether the token following a trial
+// assume(...) atom continues an assumption formula or comparison, so the atom
+// names a skipped statement instead of a clause head.
+func assumptionContinuation(text string) bool {
+	switch text {
+	case "and", "or", "=", "==", "!=", "<", "<=", ">", ">=":
+		return true
+	}
+	return false
+}
+
+// skipAssume skips a top-level assume statement without interpreting it.
+func (p *parser) skipAssume() {
+	p.require("assume")
+	for p.err == nil {
+		switch text := p.next(); text {
+		case ";":
+			return
+		case "@database", "@profile":
+			p.fail("%s is only allowed at root scope", text)
+		case "":
+			p.fail("unterminated assume statement")
 		}
 	}
 }
