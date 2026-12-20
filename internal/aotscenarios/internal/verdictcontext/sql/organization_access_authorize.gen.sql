@@ -11,7 +11,7 @@ SELECT (NOT EXISTS (
     AND users_row."suspended" = TRUE
   )
   AND EXISTS (
-    -- Via: allow("access") -> has_session_role [role: "org:admin" | "org:member"]
+    -- allow("access") -> has_session_role [role: "org:admin" | "org:member"]
     -- A session role grants access to its bound organization.
     -- @context declare has_session_role(User, string, Organization)
     SELECT 1

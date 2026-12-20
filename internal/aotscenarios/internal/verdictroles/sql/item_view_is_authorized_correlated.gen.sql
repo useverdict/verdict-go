@@ -25,7 +25,7 @@
       -- Shared: has_permission(user: User, "view", item: Item) if is_within(item, ancestor) and has_role(user, role, ancestor) and propagating_role_grants(role, action) [role: "editor" | "viewer"]
       -- Shared: @table("item_lineage") declare is_within(Item, Item)
       EXISTS (
-        -- Via: has_role -> user_share [role: "editor" | "viewer"]
+        -- has_role -> user_share [role: "editor" | "viewer"]
         -- Direct shares grant a role on the item.
         SELECT 1
         FROM "public"."items" AS belongs_to_row
@@ -45,7 +45,7 @@
         AND belongs_to_row."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role -> (shared_with_team and has_team_role) [role: "editor" | "viewer"] [member_role: "lead" | "member"]
+        -- has_role -> (shared_with_team and has_team_role) [role: "editor" | "viewer"] [member_role: "lead" | "member"]
         -- Team shares apply only to members of the team.
         SELECT 1
         FROM "public"."items" AS belongs_to_row_2
@@ -67,7 +67,7 @@
         AND belongs_to_row_2."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role -> (shared_with_group and group_profile and linked_profile) [role: "editor" | "viewer"]
+        -- has_role -> (shared_with_group and group_profile and linked_profile) [role: "editor" | "viewer"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_3
         CROSS JOIN (
@@ -88,7 +88,7 @@
         AND belongs_to_row_3."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
+        -- has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_4
         CROSS JOIN (
@@ -108,7 +108,7 @@
         AND belongs_to_row_4."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("editor") -> personal_root_folder
+        -- has_role("editor") -> personal_root_folder
         SELECT 1
         FROM "public"."items" AS belongs_to_row_5
         CROSS JOIN (
@@ -126,7 +126,7 @@
         AND belongs_to_row_5."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("viewer") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
+        -- has_role("viewer") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_6
         CROSS JOIN (
@@ -152,7 +152,7 @@
         AND belongs_to_row_6."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("editor") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
+        -- has_role("editor") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_7
         CROSS JOIN (
@@ -181,7 +181,7 @@
       -- Shared: has_permission(user, "view", folder) if is_folder(folder) and has_role(user, "folder_viewer", folder)
       -- Shared: @table("items") declare is_folder(Item)
       EXISTS (
-        -- Via: has_role("folder_viewer") -> (team_root_folder and has_team_role) [role: "lead" | "member"]
+        -- has_role("folder_viewer") -> (team_root_folder and has_team_role) [role: "lead" | "member"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_8
         CROSS JOIN (
@@ -202,7 +202,7 @@
         AND belongs_to_row_8."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("folder_viewer") -> archive_root_folder
+        -- has_role("folder_viewer") -> archive_root_folder
         SELECT 1
         FROM "public"."items" AS belongs_to_row_9
         CROSS JOIN (
@@ -221,7 +221,7 @@
         AND belongs_to_row_9."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("folder_viewer") -> (module_root_folder and is_staff -> has_org_role) [module: "archives" | "notes" | "projects"] [role: "admin" | "staff"]
+        -- has_role("folder_viewer") -> (module_root_folder and is_staff -> has_org_role) [module: "archives" | "notes" | "projects"] [role: "admin" | "staff"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_10
         CROSS JOIN (
@@ -248,7 +248,7 @@
         AND belongs_to_row_10."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("folder_viewer") -> (module_root_folder and is_org_member -> has_org_role)
+        -- has_role("folder_viewer") -> (module_root_folder and is_org_member -> has_org_role)
         SELECT 1
         FROM "public"."items" AS belongs_to_row_11
         CROSS JOIN (
@@ -275,7 +275,7 @@
         AND belongs_to_row_11."organization_id" = $1::uuid
       )
       OR EXISTS (
-        -- Via: has_role("folder_viewer") -> (org_system_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
+        -- has_role("folder_viewer") -> (org_system_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
         SELECT 1
         FROM "public"."items" AS belongs_to_row_12
         CROSS JOIN (

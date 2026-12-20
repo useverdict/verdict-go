@@ -42,7 +42,7 @@ WITH RECURSIVE filter_candidates(native) AS (
     AND aot_folders_row."folder" IS NOT NULL
   ) AS b("actor", "folder") ON w.node = b."folder"
 )
--- Via: allow(actor, "descend", folder) if folder_access(actor, folder)
+-- allow(actor, "descend", folder) if folder_access(actor, folder)
 SELECT DISTINCT folder_access_row."folder" AS value
 FROM "folder_access" AS folder_access_row
 WHERE folder_access_row."actor" = $2::text

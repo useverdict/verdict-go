@@ -7,7 +7,7 @@
   AND (
     -- Shared: allow(subject, "view", document) if visible(subject, document)
     EXISTS (
-      -- Via: visible -> (container -> team_grant and team_document)
+      -- visible -> (container -> team_grant and team_document)
       SELECT 1
       FROM (
         SELECT poly_team_grants_row."container"
@@ -19,7 +19,7 @@
       WHERE team_document_row."document" = verdict_outer.value
     )
     OR EXISTS (
-      -- Via: visible -> (container -> workspace_grant and workspace_document)
+      -- visible -> (container -> workspace_grant and workspace_document)
       SELECT 1
       FROM (
         SELECT poly_workspace_grants_row."container"::text COLLATE "C"

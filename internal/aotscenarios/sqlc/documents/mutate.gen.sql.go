@@ -15,7 +15,7 @@ const deleteDocument = `-- name: DeleteDocument :one
 DELETE FROM sqlc_documents AS d
 WHERE d.id = $1
     AND (
-      -- Via: allow("edit") -> document_edit
+      -- allow("edit") -> document_edit
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
@@ -46,7 +46,7 @@ UPDATE sqlc_documents AS d
 SET title = $1
 WHERE d.id = $2
     AND (
-      -- Via: allow("edit") -> document_edit
+      -- allow("edit") -> document_edit
       "d"."id" IN (
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
@@ -84,7 +84,7 @@ INSERT INTO sqlc_documents AS d (id, title)
 VALUES ($1, $2)
 ON CONFLICT (id) DO UPDATE SET title = excluded.title
 WHERE (
-  -- Via: allow("edit") -> document_edit
+  -- allow("edit") -> document_edit
   "d"."id" IN (
     SELECT DISTINCT sqlc_document_edits_row."document_id"
     FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row

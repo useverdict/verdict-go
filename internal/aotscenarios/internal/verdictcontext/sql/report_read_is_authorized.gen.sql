@@ -12,7 +12,7 @@
     AND users_row."suspended" = TRUE
   )
   AND
-  -- Via: allow("read") -> (report and has_session_role) [role: "org:admin" | "org:member"]
+  -- allow("read") -> (report and has_session_role) [role: "org:admin" | "org:member"]
   -- A session role grants access to reports in its bound organization.
   -- @context declare has_session_role(User, string, Organization)
   "verdict_aot_outer"."verdict_aot_input" IN (

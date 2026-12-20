@@ -5,16 +5,16 @@ WITH filter_candidates(native) AS (
   SELECT id
   FROM unnest($1::uuid[]) AS candidate(id)
 )
--- Via: allow -> belongs_to
+-- allow -> belongs_to
 -- Active users can access items in the bound organization.
 SELECT DISTINCT belongs_to_row."id" AS value
 FROM "public"."items" AS belongs_to_row
 JOIN (
-  -- Via: has_permission("share") -> is_within
+  -- has_permission("share") -> is_within
   SELECT is_within_row."descendant_id"
   FROM "public"."item_lineage" AS is_within_row
   JOIN (
-    -- Via: has_role("editor") -> user_share
+    -- has_role("editor") -> user_share
     -- Direct shares grant a role on the item.
     SELECT item_shares_row."item_id"
     FROM "public"."item_shares" AS item_shares_row
@@ -22,7 +22,7 @@ JOIN (
     AND item_shares_row."role" = 'editor'
     AND item_shares_row."item_id" IS NOT NULL
     UNION ALL
-    -- Via: has_role("editor") -> (shared_with_team and has_team_role) [member_role: "lead" | "member"]
+    -- has_role("editor") -> (shared_with_team and has_team_role) [member_role: "lead" | "member"]
     -- Team shares apply only to members of the team.
     SELECT shared_with_team_row."item_id"
     FROM "public"."team_shares" AS shared_with_team_row
@@ -32,7 +32,7 @@ JOIN (
     AND has_team_role_row."user_id" = $3::uuid
     AND has_team_role_row."role" IN ('member', 'lead')
     UNION ALL
-    -- Via: has_role("editor") -> (shared_with_group and group_profile and linked_profile)
+    -- has_role("editor") -> (shared_with_group and group_profile and linked_profile)
     SELECT shared_with_group_row."item_id"
     FROM "public"."group_shares" AS shared_with_group_row
     JOIN "public"."group_profiles" AS group_profile_row ON group_profile_row."group_id" = shared_with_group_row."group_id"
@@ -41,7 +41,7 @@ JOIN (
     AND shared_with_group_row."role" = 'editor'
     AND linked_profile_row."user_id" = $3::uuid
     UNION ALL
-    -- Via: has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
+    -- has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
     SELECT team_root_folder_row."item_id"
     FROM "public"."team_root_folders" AS team_root_folder_row
     JOIN "public"."team_roles" AS has_team_role_row_2 ON has_team_role_row_2."team_id" = team_root_folder_row."team_id"
@@ -49,17 +49,17 @@ JOIN (
     AND has_team_role_row_2."user_id" = $3::uuid
     AND has_team_role_row_2."role" IN ('lead', 'owner')
     UNION ALL
-    -- Via: has_role("editor") -> personal_root_folder
+    -- has_role("editor") -> personal_root_folder
     SELECT personal_root_folders_row."item_id"
     FROM "public"."personal_root_folders" AS personal_root_folders_row
     WHERE personal_root_folders_row."item_id" IS NOT NULL
     AND personal_root_folders_row."user_id" = $3::uuid
     UNION ALL
-    -- Via: has_role("editor") -> module_root_folder
+    -- has_role("editor") -> module_root_folder
     SELECT module_root_folder_row."item_id"
     FROM "public"."module_root_folders" AS module_root_folder_row
     CROSS JOIN (
-      -- Via: is_staff -> has_org_role [role: "admin" | "staff"]
+      -- is_staff -> has_org_role [role: "admin" | "staff"]
       SELECT 1
       FROM "public"."organization_roles" AS organization_roles_row
       WHERE organization_roles_row."user_id" = $3::uuid

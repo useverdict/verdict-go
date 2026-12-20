@@ -5,7 +5,7 @@
 (
   SELECT verdict_outer.value IS NOT NULL
   AND (EXISTS (
-      -- Via: allow("view") -> (visible -> (container -> service_grant and workspace_document))
+      -- allow("view") -> (visible -> (container -> service_grant and workspace_document))
       SELECT 1
       FROM (
         SELECT poly_service_grants_row."container"::text COLLATE "C"

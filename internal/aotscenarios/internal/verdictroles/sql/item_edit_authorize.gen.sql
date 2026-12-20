@@ -22,7 +22,7 @@ SELECT (EXISTS (
     -- Shared: has_permission(user: User, "edit", item: Item) if is_within(item, ancestor) and has_role(user, role, ancestor) and propagating_role_grants(role, action)
     -- Shared: @table("item_lineage") declare is_within(Item, Item)
     EXISTS (
-      -- Via: has_role("editor") -> user_share
+      -- has_role("editor") -> user_share
       -- Direct shares grant a role on the item.
       SELECT 1
       FROM "public"."items" AS belongs_to_row
@@ -42,7 +42,7 @@ SELECT (EXISTS (
       AND belongs_to_row."organization_id" = $2::uuid
     )
     OR EXISTS (
-      -- Via: has_role("editor") -> (shared_with_team and has_team_role) [member_role: "lead" | "member"]
+      -- has_role("editor") -> (shared_with_team and has_team_role) [member_role: "lead" | "member"]
       -- Team shares apply only to members of the team.
       SELECT 1
       FROM "public"."items" AS belongs_to_row_2
@@ -64,7 +64,7 @@ SELECT (EXISTS (
       AND belongs_to_row_2."organization_id" = $2::uuid
     )
     OR EXISTS (
-      -- Via: has_role("editor") -> (shared_with_group and group_profile and linked_profile)
+      -- has_role("editor") -> (shared_with_group and group_profile and linked_profile)
       SELECT 1
       FROM "public"."items" AS belongs_to_row_3
       CROSS JOIN (
@@ -85,7 +85,7 @@ SELECT (EXISTS (
       AND belongs_to_row_3."organization_id" = $2::uuid
     )
     OR EXISTS (
-      -- Via: has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
+      -- has_role("editor") -> (team_root_folder and has_team_role) [role: "lead" | "owner"]
       SELECT 1
       FROM "public"."items" AS belongs_to_row_4
       CROSS JOIN (
@@ -105,7 +105,7 @@ SELECT (EXISTS (
       AND belongs_to_row_4."organization_id" = $2::uuid
     )
     OR EXISTS (
-      -- Via: has_role("editor") -> personal_root_folder
+      -- has_role("editor") -> personal_root_folder
       SELECT 1
       FROM "public"."items" AS belongs_to_row_5
       CROSS JOIN (
@@ -123,7 +123,7 @@ SELECT (EXISTS (
       AND belongs_to_row_5."organization_id" = $2::uuid
     )
     OR EXISTS (
-      -- Via: has_role("editor") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
+      -- has_role("editor") -> (module_root_folder and is_staff -> has_org_role) [role: "admin" | "staff"]
       SELECT 1
       FROM "public"."items" AS belongs_to_row_6
       CROSS JOIN (
