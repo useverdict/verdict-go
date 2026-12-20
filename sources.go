@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
@@ -204,7 +205,9 @@ func sourceFromMapping(mapping language.Source) Source {
 			typ.ValueType = "number"
 		case "string", "boolean":
 		default:
-			typ = TermType{Kind: "identity", Type: column.Tag[len("identity:"):]}
+			if entityType, ok := strings.CutPrefix(column.Tag, "identity:"); ok {
+				typ = TermType{Kind: "identity", Type: entityType}
+			}
 		}
 		if column.Literal != nil {
 			var literal any = column.Literal.Text()

@@ -30,12 +30,13 @@ type Config struct {
 
 // Generator generates SQL for a prepared authorization policy without connecting to a database.
 type Generator struct {
-	compiler      *pg.StaticCompiler
-	types         map[string]bool
-	globals       map[string]string
-	lint          map[string]LintSeverity
-	allowWarnings bool
-	onWarning     func(error)
+	declaredPhysical map[string]map[string]bool
+	compiler         *pg.StaticCompiler
+	types            map[string]bool
+	globals          map[string]string
+	lint             map[string]LintSeverity
+	allowWarnings    bool
+	onWarning        func(error)
 }
 
 // New prepares the policy for static SQL generation.
@@ -55,7 +56,7 @@ func New(cfg Config) (*Generator, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Generator{compiler: compiler, types: make(map[string]bool), globals: policy.RuntimeTypes, lint: maps.Clone(cfg.Lint), allowWarnings: cfg.AllowWarnings, onWarning: cfg.OnWarning}
+	g := &Generator{declaredPhysical: make(map[string]map[string]bool), compiler: compiler, types: make(map[string]bool), globals: policy.RuntimeTypes, lint: maps.Clone(cfg.Lint), allowWarnings: cfg.AllowWarnings, onWarning: cfg.OnWarning}
 	remember := func(tag string) {
 		if tag != "" {
 			g.types[tag] = true
@@ -72,6 +73,10 @@ func New(cfg Config) (*Generator, error) {
 	for _, source := range policy.Sources {
 		for _, col := range source.Columns {
 			remember(col.Tag)
+			if g.declaredPhysical[col.Tag] == nil {
+				g.declaredPhysical[col.Tag] = make(map[string]bool)
+			}
+			g.declaredPhysical[col.Tag][language.PhysicalType(col.Physical)] = true
 		}
 	}
 	rememberTerm := func(term values.Term) {
@@ -240,6 +245,11 @@ func (g *Generator) inlineCall(call templateCall) (string, error) {
 	}
 
 	physicalTypes := g.compiler.PhysicalTypes(request)
+	for tag, declared := range g.declaredPhysical {
+		if len(physicalTypes[tag]) == 0 && len(declared) == 1 {
+			physicalTypes[tag] = declared
+		}
+	}
 	var correlatedSet bool
 	for _, named := range call.named {
 		if named.name == "correlated" && !named.explicitGlobal && named.value.typ == "" &&
