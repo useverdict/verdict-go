@@ -4,13 +4,19 @@ package codegen
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/format"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+
+	verdict "useverdict.dev/go/verdict"
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
 
 	"golang.org/x/mod/modfile"
 )
@@ -29,6 +35,14 @@ func Generate(configPath string, check bool) error {
 
 // GenerateWithWarnings reports warnings through onWarning when it is non-nil.
 func GenerateWithWarnings(configPath string, check bool, onWarning func(error)) error {
+	return GenerateTargets(configPath, check, onWarning, nil, nil)
+}
+
+// GenerateTargets runs the selected configured targets.
+func GenerateTargets(configPath string, check bool, onWarning func(error), targets, skip []string) error {
+	if len(targets) > 0 && len(skip) > 0 {
+		return fmt.Errorf("target and skip are mutually exclusive")
+	}
 	configPath, err := filepath.Abs(configPath)
 	if err != nil {
 		return err
@@ -41,7 +55,40 @@ func GenerateWithWarnings(configPath string, check bool, onWarning func(error)) 
 	if err != nil {
 		return fmt.Errorf("%s: %w", configPath, err)
 	}
+	configured := map[string]bool{"go": len(cfg.GoTargets) > 0, "sql": cfg.SQL != nil, "catalog": len(cfg.Catalog) > 0}
+	selected := map[string]bool{}
+	for k, v := range configured {
+		selected[k] = v
+	}
+	if len(targets) > 0 {
+		for k := range selected {
+			selected[k] = false
+		}
+		for _, t := range targets {
+			if _, ok := configured[t]; !ok {
+				return fmt.Errorf("unsupported target %q", t)
+			}
+			if !configured[t] {
+				return fmt.Errorf("target %q is not configured", t)
+			}
+			selected[t] = true
+		}
+	}
+	for _, t := range skip {
+		if _, ok := configured[t]; !ok {
+			return fmt.Errorf("unsupported target %q", t)
+		}
+		selected[t] = false
+	}
 	dir := filepath.Dir(configPath)
+	seenDirs := map[string]bool{}
+	for _, g := range cfg.GoTargets {
+		out := resolve(dir, g.Out)
+		if seenDirs[out] {
+			return fmt.Errorf("duplicate Go output directory %q", out)
+		}
+		seenDirs[out] = true
+	}
 	path := resolve(dir, cfg.Policy)
 	source, err := os.ReadFile(path)
 	if err != nil {
@@ -49,22 +96,48 @@ func GenerateWithWarnings(configPath string, check bool, onWarning func(error)) 
 	}
 	digest := sha256.Sum256(source)
 	files := map[string][]byte{}
-	if cfg.Go != nil {
-		if err := generateGo(dir, *cfg.Go, source, digest, files); err != nil {
-			return fmt.Errorf("%s: %w", path, err)
+	if selected["go"] {
+		for _, g := range cfg.GoTargets {
+			if err := generateGo(dir, g, source, digest, files); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
 		}
 	}
-	if cfg.SQL != nil {
+	if selected["sql"] {
 		if err := generateSQL(configPath, path, *cfg.SQL, source, files, onWarning); err != nil {
 			return err
 		}
 	}
-	if cfg.Go != nil {
-		if err := collectStaleSQL(filepath.Join(resolve(dir, cfg.Go.Out), "sql"), files); err != nil {
+	if selected["catalog"] {
+		data, err := renderCatalog(source)
+		if err != nil {
 			return err
 		}
+		for _, out := range cfg.Catalog {
+			path := resolve(dir, out)
+			if _, exists := files[path]; exists {
+				return fmt.Errorf("duplicate output %s", path)
+			}
+			files[path] = data
+		}
 	}
-	return updateFiles(files, check)
+	if selected["go"] {
+		for _, g := range cfg.GoTargets {
+			if err := collectStaleFake(resolve(dir, g.Out), files); err != nil {
+				return err
+			}
+			if err := collectStaleSQL(filepath.Join(resolve(dir, g.Out), "sql"), files); err != nil {
+				return err
+			}
+		}
+	}
+	catalogPaths := map[string]bool{}
+	if selected["catalog"] {
+		for _, out := range cfg.Catalog {
+			catalogPaths[resolve(dir, out)] = true
+		}
+	}
+	return updateFilesWithCatalog(files, check, catalogPaths)
 }
 
 func generateGo(dir string, cfg goConfig, source []byte, digest [32]byte, files map[string][]byte) error {
@@ -78,13 +151,20 @@ func generateGo(dir string, cfg goConfig, source []byte, digest [32]byte, files 
 		if err != nil {
 			return fmt.Errorf("%s: format generated Go: %w", path, err)
 		}
+		if _, exists := files[path]; exists {
+			return fmt.Errorf("%s: multiple generated outputs use the same path", path)
+		}
 		files[path] = generated
 		return nil
 	}
 	sqlFiles := templateFiles(m)
 	sqlDir := filepath.Join(out, "sql")
 	for i, file := range sqlFiles {
-		files[filepath.Join(sqlDir, file.stem+sqlSuffix)] = renderSQL(m.Templates[i], file)
+		path := filepath.Join(sqlDir, file.stem+sqlSuffix)
+		if _, exists := files[path]; exists {
+			return fmt.Errorf("%s: multiple generated outputs use the same path", path)
+		}
+		files[path] = renderSQL(m.Templates[i], file)
 	}
 	if err := render(filepath.Join(out, fileName), "", emitClient(m, sqlFiles)); err != nil {
 		return err
@@ -98,6 +178,10 @@ func generateGo(dir string, cfg goConfig, source []byte, digest [32]byte, files 
 			return err
 		}
 	}
+	return nil
+}
+
+func collectStaleFake(out string, files map[string][]byte) error {
 	entries, err := os.ReadDir(out)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
@@ -206,6 +290,10 @@ type output struct {
 }
 
 func updateFiles(files map[string][]byte, check bool) (err error) {
+	return updateFilesWithCatalog(files, check, nil)
+}
+
+func updateFilesWithCatalog(files map[string][]byte, check bool, catalogs map[string]bool) (err error) {
 	var pending []output
 	var drift []error
 	defer func() {
@@ -241,13 +329,21 @@ func updateFiles(files map[string][]byte, check bool) (err error) {
 		}
 		if check {
 			kind := "Go source"
+			if catalogs[path] {
+				kind = "catalog"
+			}
 			if sql {
 				kind = "SQL"
 			}
 			drift = append(drift, fmt.Errorf("%s: generated %s differs or is missing", path, kind))
 			continue
 		}
-		if before != nil && (sql && !bytes.HasPrefix(before, []byte(sqlHeader)) || !sql && !owned(before)) {
+		if before != nil && catalogs[path] {
+			if _, e := verdict.ParseSources(before); e != nil {
+				return fmt.Errorf("%s: refusing to overwrite non-catalog JSON file", path)
+			}
+		}
+		if before != nil && !catalogs[path] && (sql && !bytes.HasPrefix(before, []byte(sqlHeader)) || !sql && !owned(before)) {
 			return fmt.Errorf("%s: refusing to overwrite a file without the Verdict generated header", path)
 		}
 		pending = append(pending, output{path: path})
@@ -295,4 +391,112 @@ func stage(path string, data []byte) (string, error) {
 		_ = os.Remove(f.Name())
 	}
 	return f.Name(), err
+}
+
+type catalogTerm struct {
+	Column       string                    `json:"column"`
+	PhysicalType string                    `json:"physicalType"`
+	Type         verdict.TermType          `json:"type"`
+	Provenance   *verdict.SourceProvenance `json:"provenance,omitempty"`
+}
+
+type catalogEntry struct {
+	Predicate  string                    `json:"predicate"`
+	Schema     string                    `json:"schema"`
+	Table      string                    `json:"table"`
+	Where      *verdict.WhereExpr        `json:"where,omitempty"`
+	Terms      []catalogTerm             `json:"terms"`
+	Provenance *verdict.SourceProvenance `json:"provenance,omitempty"`
+}
+
+func renderCatalog(source []byte) ([]byte, error) {
+	program, err := language.Parse(string(source))
+	if err != nil {
+		return nil, err
+	}
+	sources := make([]verdict.Source, 0, len(program.Sources))
+	for _, m := range program.Sources {
+		if m.Schema == "" {
+			m.Schema = "public"
+		}
+		if err := engine.ValidateSource(m); err != nil {
+			return nil, err
+		}
+		v, err := catalogSource(m)
+		if err != nil {
+			return nil, err
+		}
+		sources = append(sources, v)
+	}
+	sources, err = verdict.CaptureSources(sources)
+	if err != nil {
+		return nil, err
+	}
+	byKey := map[string]catalogEntry{}
+	for _, v := range sources {
+		entry := catalogEntry{Predicate: v.Predicate, Schema: v.Schema, Table: v.Table, Where: v.Where, Terms: make([]catalogTerm, 0, len(v.Terms)), Provenance: v.Provenance}
+		for _, term := range v.Terms {
+			entry.Terms = append(entry.Terms, catalogTerm{Column: term.Column, PhysicalType: term.PhysicalType, Type: term.Type, Provenance: term.Provenance})
+		}
+		keyEntry := entry
+		keyEntry.Provenance = nil
+		keyEntry.Terms = append([]catalogTerm(nil), entry.Terms...)
+		for i := range keyEntry.Terms {
+			keyEntry.Terms[i].Provenance = nil
+		}
+		var key bytes.Buffer
+		enc := json.NewEncoder(&key)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(keyEntry); err != nil {
+			return nil, err
+		}
+		byKey[key.String()] = entry
+	}
+	keys := make([]string, 0, len(byKey))
+	for k := range byKey {
+		keys = append(keys, k)
+	}
+	slices.Sort(keys)
+	result := make([]catalogEntry, 0, len(keys))
+	for _, k := range keys {
+		result = append(result, byKey[k])
+	}
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(result); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func catalogSource(mapping language.Source) (verdict.Source, error) {
+	where := language.EncodeWhere(mapping.Where, func(node language.WhereMapping[verdict.WhereExpr]) verdict.WhereExpr { return verdict.WhereExpr(node) })
+	source := verdict.Source{Predicate: mapping.Predicate, Schema: mapping.Schema, Table: mapping.Table, Where: where, Terms: []verdict.SourceTerm{}}
+	for _, column := range mapping.Columns {
+		typ := verdict.TermType{Kind: "constant", ValueType: column.Tag}
+		switch column.Tag {
+		case "integer":
+			typ.ValueType = "number"
+		case "string", "boolean":
+		default:
+			if !strings.HasPrefix(column.Tag, "identity:") {
+				return source, fmt.Errorf("invalid source type %q", column.Tag)
+			}
+			typ = verdict.TermType{Kind: "identity", Type: strings.TrimPrefix(column.Tag, "identity:")}
+		}
+		if column.Literal != nil {
+			var literal any = column.Literal.Text()
+			switch column.Tag {
+			case "integer":
+				literal = map[string]string{"integer": column.Literal.Text()}
+			case "boolean":
+				literal = column.Literal.Text() == "true"
+			}
+			typ.Literal, _ = json.Marshal(literal)
+		}
+		source.Terms = append(source.Terms, verdict.SourceTerm{Column: column.Name, Type: typ, PhysicalType: language.PhysicalType(column.Physical)})
+	}
+	return source, nil
 }

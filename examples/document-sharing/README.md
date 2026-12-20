@@ -1,6 +1,6 @@
 # Document sharing example (Go + PostgreSQL)
 
-A runnable Go example exercising `VerifyTables`, `Authorize`, `Enforce`, and `SQL().Exists` against PostgreSQL using `pgx/v5`.
+A runnable Go example exercising `VerifyTables`, `Authorize`, `Enforce`, and `SQL().IsAuthorized` against PostgreSQL using `pgx/v5`.
 
 ## Run
 

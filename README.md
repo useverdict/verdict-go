@@ -221,6 +221,40 @@ The `go:` target accepts these settings:
 | `authorize` | Map resource types to `actions` (`"*"` or a list) and `operations`: `authorize`, `enforce`, `enumerate`, `filter`, `sql.is_authorized`, and `sql.authorized_ids`. |
 | `queries` | Define custom query methods with `name`, `query`, `inputs`, and `mode` (`query` or `check`). |
 
+Set `authorize` and `queries` at the top level to share defaults across Go targets. `go:` accepts either a single target mapping or a list of targets:
+
+```yaml
+version: 1
+policy: policy.vd
+authorize:
+  Document:
+    actions: [read]
+    operations: [authorize, enforce]
+queries:
+  - name: impacted_services
+    query: impacted_by(service: Service, incident: Incident)
+    inputs: [incident]
+    mode: query
+go:
+  - out: internal/verdict
+  - out: internal/reporting
+    package: reporting
+```
+
+Each Go target inherits the root `authorize` or `queries` block unless it defines its own. Inherited query names convert to exported Go `PascalCase`, so `impacted_services` becomes `ImpactedServices`.
+
+The `catalog:` target writes the policy's `@table` mappings as JSON. Pass an output path (`catalog: verdict.catalog.json`), a mapping (`catalog: {out: verdict.catalog.json}`), or a list of either:
+
+```yaml
+catalog:
+  - verdict.catalog.json
+  - out: internal/verdict/verdict.catalog.json
+```
+
+Run `go tool verdict-gen --check` to verify catalogs alongside your other configured outputs. Use `--target` to run specific targets (`go`, `sql`, or `catalog`), or `--skip` to omit them. Both flags accept repeated values or comma-separated lists and cannot be combined.
+
+In a shared `verdict.gen.yaml` that also configures other language generators, `verdict-gen` ignores unrecognized top-level keys as long as at least one `go`, `sql`, or `catalog` target is configured.
+
 ### SQL specialization
 
 The generator defaults to `go.sql_variants: specialized`. It selects SQL by actor type and action for authorization methods, and by entity input types for custom queries. Intermediate rules keep native PostgreSQL column types wherever their producer layouts can be separated. The default `go.max_variants: 64` bounds expansion for an entry point or intermediate predicate. Increase it or select `go.sql_variants: shared` if generation reaches the limit. Shared mode shares SQL across input types and actions for each operation.

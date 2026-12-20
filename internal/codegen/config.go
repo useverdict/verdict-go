@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"go/token"
 	"io"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -14,10 +15,11 @@ import (
 )
 
 type config struct {
-	Version int        `yaml:"version"`
-	Policy  string     `yaml:"policy"`
-	Go      *goConfig  `yaml:"go"`
-	SQL     *sqlConfig `yaml:"sql"`
+	Version   int        `yaml:"version"`
+	Policy    string     `yaml:"policy"`
+	SQL       *sqlConfig `yaml:"sql"`
+	GoTargets []goConfig `yaml:"-"`
+	Catalog   []string   `yaml:"-"`
 }
 
 const defaultMaxVariants = 64
@@ -110,31 +112,129 @@ func readConfig(source []byte) (config, error) {
 		return config{}, err
 	}
 	var c config
-	if len(tree.Content) != 0 && tree.Content[0].Kind == yaml.MappingNode {
-		fields := tree.Content[0].Content
-		for i := 0; i < len(fields); i += 2 {
-			switch fields[i].Value {
-			case "go":
-				c.Go = &goConfig{
-					Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5",
-					UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants,
-				}
-			}
-		}
-	}
 	decoder := yaml.NewDecoder(bytes.NewReader(source))
-	decoder.KnownFields(true)
-	if err := decoder.Decode(&c); err != nil {
-		return config{}, err
+	var doc yaml.Node
+	if err := decoder.Decode(&doc); err != nil {
+		return c, err
 	}
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return config{}, fmt.Errorf("expected exactly one YAML document")
+		return c, fmt.Errorf("expected exactly one YAML document")
 	}
-	if c.Go != nil && c.Go.TestPackage == "" {
-		c.Go.TestPackage = "fake" + c.Go.Package
+	if len(doc.Content) == 0 || doc.Content[0].Kind != yaml.MappingNode {
+		return c, fmt.Errorf("config must be a mapping")
 	}
+	var rootAuth map[string]resourceConfig
+	var rootQueries []queryConfig
+	var goNodes []*yaml.Node
+	var unknown []string
+	fields := doc.Content[0].Content
+	seen := map[string]bool{}
+	for i := 0; i < len(fields); i += 2 {
+		key, n := fields[i].Value, fields[i+1]
+		if seen[key] {
+			return c, fmt.Errorf("duplicate key %q", key)
+		}
+		seen[key] = true
+		switch key {
+		case "version":
+			if err := decodeStrict(n, &c.Version); err != nil {
+				return c, err
+			}
+		case "policy":
+			if err := decodeStrict(n, &c.Policy); err != nil {
+				return c, err
+			}
+		case "authorize":
+			if err := decodeStrict(n, &rootAuth); err != nil {
+				return c, err
+			}
+		case "queries":
+			if err := decodeStrict(n, &rootQueries); err != nil {
+				return c, err
+			}
+		case "go":
+			if n.Kind == yaml.SequenceNode {
+				goNodes = n.Content
+			} else {
+				goNodes = []*yaml.Node{n}
+			}
+		case "sql":
+			c.SQL = &sqlConfig{}
+			if err := decodeStrict(n, c.SQL); err != nil {
+				return c, err
+			}
+		case "catalog":
+			nodes := []*yaml.Node{n}
+			if n.Kind == yaml.SequenceNode {
+				nodes = n.Content
+			}
+			for _, item := range nodes {
+				var out string
+				if item.Kind == yaml.ScalarNode {
+					if err := decodeStrict(item, &out); err != nil {
+						return c, err
+					}
+				} else {
+					var entry struct {
+						Out string `yaml:"out"`
+					}
+					if err := decodeStrict(item, &entry); err != nil {
+						return c, err
+					}
+					out = entry.Out
+				}
+				if strings.TrimSpace(out) == "" {
+					return c, fmt.Errorf("catalog requires an output path")
+				}
+				c.Catalog = append(c.Catalog, out)
+			}
+		default:
+			unknown = append(unknown, key)
+		}
+	}
+	for _, n := range goNodes {
+		g := goConfig{Package: "verdict", Out: "internal/verdict", Driver: "pgx/v5", UUIDType: "google/uuid", IDTypes: "raw", SQLVariants: "specialized", MaxVariants: defaultMaxVariants}
+		if err := decodeStrict(n, &g); err != nil {
+			return c, err
+		}
+		if g.Authorize == nil {
+			g.Authorize = rootAuth
+		}
+		if g.Queries == nil {
+			g.Queries = append([]queryConfig(nil), rootQueries...)
+			for i := range g.Queries {
+				g.Queries[i].Name = goName(g.Queries[i].Name)
+			}
+		}
+		if g.TestPackage == "" {
+			g.TestPackage = "fake" + g.Package
+		}
+		c.GoTargets = append(c.GoTargets, g)
+	}
+	if len(c.GoTargets) == 0 && c.SQL == nil && len(c.Catalog) == 0 && len(unknown) > 0 {
+		return c, fmt.Errorf("no supported targets; unrecognized keys: %s", strings.Join(unknown, ", "))
+	}
+	seenOut := map[string]bool{}
+	for _, g := range c.GoTargets {
+		out := filepath.Clean(g.Out)
+		if seenOut[out] {
+			return c, fmt.Errorf("duplicate Go output directory %q", g.Out)
+		}
+		seenOut[out] = true
+	}
+
 	return c, c.validate()
+}
+
+func decodeStrict(node *yaml.Node, out any) error {
+	data, err := yaml.Marshal(node)
+	if err != nil {
+		return err
+	}
+	d := yaml.NewDecoder(bytes.NewReader(data))
+	d.KnownFields(true)
+	return d.Decode(out)
 }
 
 func validateYAML(node *yaml.Node) error {
@@ -153,18 +253,23 @@ func (c config) validate() error {
 	if c.Version != 1 || strings.TrimSpace(c.Policy) == "" {
 		return fmt.Errorf("config requires version: 1 and a policy path")
 	}
-	if c.Go == nil && c.SQL == nil {
-		return fmt.Errorf("config requires a go or sql target")
+	if len(c.GoTargets) == 0 && c.SQL == nil && len(c.Catalog) == 0 {
+		return fmt.Errorf("config requires a go, sql, or catalog target")
 	}
 	if c.SQL != nil {
 		if err := c.SQL.validate(); err != nil {
 			return err
 		}
 	}
-	if c.Go == nil {
-		return nil
+	for i := range c.GoTargets {
+		if err := validateGo(&c.GoTargets[i]); err != nil {
+			return err
+		}
 	}
-	g := c.Go
+	return nil
+}
+
+func validateGo(g *goConfig) error {
 	if err := validateVariants("go", g.SQLVariants, g.MaxVariants); err != nil {
 		return err
 	}
