@@ -55,3 +55,10 @@ jobs:
           sqlc version
       - name: Run tests
         run: CGO_ENABLED=1 go test -race ./...
+  conformance:
+    name: Conformance
+    uses: useverdict/verdict-conformance/.github/workflows/certify.yml@main
+    with:
+      sdk: go
+      mode: ${{ github.event_name == 'push' && 'release' || 'smoke' }}
+      strict: true
