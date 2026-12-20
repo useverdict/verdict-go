@@ -83,19 +83,10 @@ jobs:
         run: go mod tidy -diff
       - name: Run tests
         run: CGO_ENABLED=1 go test -race ./...
-  conformance:
-    name: Certify release conformance
-    needs: validate
-    uses: useverdict/verdict-conformance/.github/workflows/certify.yml@main
-    with:
-      sdk: go
-      mode: release
-      strict: true
-      sdk_ref: ${{ needs.validate.outputs.tag }}
 
   publish:
     name: Publish Go release
-    needs: [validate, conformance]
+    needs: validate
     runs-on: ubuntu-24.04
     permissions:
       contents: write

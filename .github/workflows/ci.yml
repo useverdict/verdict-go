@@ -57,8 +57,34 @@ jobs:
         run: CGO_ENABLED=1 go test -race ./...
   conformance:
     name: Conformance
-    uses: useverdict/verdict-conformance/.github/workflows/certify.yml@main
-    with:
-      sdk: go
-      mode: ${{ github.event_name == 'push' && 'release' || 'smoke' }}
-      strict: true
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      VERDICT_PG_TEST_URL: postgres://postgres@127.0.0.1:5432/postgres
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "24"
+      - name: Run conformance suite
+        run: bash scripts/run-conformance.sh ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
