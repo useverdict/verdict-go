@@ -188,7 +188,7 @@ go:
   authorize:
     Document:
       actions: [read]
-      operations: [authorize, enforce, authorized_ids, filter, sql.is_authorized, sql.authorized_ids]
+      operations: [authorize, enforce, enumerate, filter, sql.is_authorized, sql.authorized_ids]
 ```
 
 Add a generation directive to a Go file in the same directory:
@@ -218,7 +218,7 @@ The `go:` target accepts these settings:
 | `emit_test_fake` | Generate a test double package, named `fake<package>` by default. |
 | `use_search_path` | Resolve unqualified table names through PostgreSQL's `search_path`. |
 | `defensive_collation` | Emit `COLLATE "C"` byte-equality text comparisons; default `false`. |
-| `authorize` | Map resource types to `actions` (`"*"` or a list) and `operations`: `authorize`, `enforce`, `authorized_ids`, `filter`, `sql.is_authorized`, and `sql.authorized_ids`. |
+| `authorize` | Map resource types to `actions` (`"*"` or a list) and `operations`: `authorize`, `enforce`, `enumerate`, `filter`, `sql.is_authorized`, and `sql.authorized_ids`. |
 | `queries` | Define custom query methods with `name`, `query`, `inputs`, and `mode` (`query` or `check`). |
 
 ### SQL specialization

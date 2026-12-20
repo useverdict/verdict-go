@@ -78,9 +78,9 @@ func TestGeneratedPolymorphicParity(t *testing.T) {
 			cDocs, err := compact.Documents(ctx, tc.compactActor)
 			assertIDs(t, cDocs, err, tc.want)
 
-			mList, _, err := mono.Document().AuthorizedIDs(ctx, tc.monoActor, verdictmono.DocumentView)
+			mList, _, err := mono.Document().Enumerate(ctx, tc.monoActor, verdictmono.DocumentView)
 			assertIDs(t, mList, err, tc.want)
-			cList, _, err := compact.Document().AuthorizedIDs(ctx, tc.compactActor, verdictcompact.DocumentView)
+			cList, _, err := compact.Document().Enumerate(ctx, tc.compactActor, verdictcompact.DocumentView)
 			assertIDs(t, cList, err, tc.want)
 
 			for _, id := range []string{teamDoc, workspaceDoc, serviceDoc} {

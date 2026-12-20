@@ -23,7 +23,7 @@ type method struct {
 var methods = map[string]method{
 	"authorize":          {"Authorize", ", id %s", "CallOption", "(bool, error)", "false, ", ", id"},
 	"enforce":            {"Enforce", ", id %s", "EnforceOption", "error", "", ", id"},
-	"authorized_ids":     {"AuthorizedIDs", "", "EnumerateOption", "([]%s, bool, error)", "nil, false, ", ""},
+	"enumerate":          {"Enumerate", "", "EnumerateOption", "([]%s, bool, error)", "nil, false, ", ""},
 	"filter":             {"FilterIDs", ", ids []%s", "CallOption", "([]%s, error)", "nil, ", ", ids"},
 	"sql.is_authorized":  {"IsAuthorizedSQL", ", col string, startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", col, startParam"},
 	"sql.authorized_ids": {"AuthorizedIDsSQL", ", startParam int", "CallOption", "(%sSQLFragment, error)", "%sSQLFragment{}, ", ", startParam"},

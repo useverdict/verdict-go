@@ -89,11 +89,11 @@ func TestGeneratedAuthorizationParity(t *testing.T) {
 	if got, err := client.Folder().Authorize(ctx, "alice", sdk.FolderRead, folder); err != nil || !got {
 		t.Fatalf("uuid authorization: %v %v", got, err)
 	}
-	folders, _, err := client.Folder().AuthorizedIDs(ctx, "alice", sdk.FolderRead)
+	folders, _, err := client.Folder().Enumerate(ctx, "alice", sdk.FolderRead)
 	if err != nil || !slices.Equal(folders, []uuid.UUID{folder}) {
 		t.Fatalf("uuid results: %v %v", folders, err)
 	}
-	listed, _, err := doc.AuthorizedIDs(ctx, user, action, emergency)
+	listed, _, err := doc.Enumerate(ctx, user, action, emergency)
 	slices.Sort(listed)
 	if err != nil || !slices.Equal(listed, []string{"alpha", "emergency"}) {
 		t.Fatalf("enumerate: %v %v", listed, err)
@@ -419,7 +419,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 				}
 			}
 
-			listed, _, err := generated.AuthorizedIDs(ctx, user.String(), tc.action)
+			listed, _, err := generated.Enumerate(ctx, user.String(), tc.action)
 			slices.Sort(listed)
 			if err != nil || !slices.Equal(listed, uuidStrings(tc.ids)) {
 				t.Fatalf("generated Enumerate = %v, %v, want %v", listed, err, tc.ids)
@@ -568,7 +568,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					t.Fatalf("Filter = %v, %v, want %v", filtered, err, tc.want)
 				}
 
-				listed, _, err := generated.AuthorizedIDs(ctx, tc.actor, verdictroles.ItemView)
+				listed, _, err := generated.Enumerate(ctx, tc.actor, verdictroles.ItemView)
 				if err != nil || !slices.Equal(listed, tc.want) {
 					t.Fatalf("Enumerate = %v, %v, want %v", listed, err, tc.want)
 				}
@@ -815,7 +815,7 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 			t.Errorf("%s repeats the shared allow or lineage rule", file)
 		}
 	}
-	check(roles+"authorized_ids.gen.sql",
+	check(roles+"enumerate.gen.sql",
 		`(?m)^-- CTE: has_team_role/3\n"?\w+"?\([^\n]+\n +-- @table\("team_roles"\) declare has_team_role\(User, string, Team\)\n +SELECT`,
 	)
 	check("internal/verdictrecursive/sql/folder_descend_filter.gen.sql",
