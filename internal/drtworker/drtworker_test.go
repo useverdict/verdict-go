@@ -5,8 +5,11 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+
+	"useverdict.dev/go/verdict/internal/codegen"
 )
 
 func TestResolveModuleRoot(t *testing.T) {
@@ -160,5 +163,58 @@ func TestNegativeStdioRejectsMalformedInputs(t *testing.T) {
 		if resp.Rejected == nil || !*resp.Rejected {
 			t.Errorf("response %d (%s) expected rejected=true, got %v", i, resp.ID, resp.Rejected)
 		}
+	}
+}
+
+func TestBuildAOTBundleSpecClosedVariableActionDomain(t *testing.T) {
+	bundle := SemanticBundle{Rules: Rules{Allows: []RuleAst{{Head: RuleHead{Terms: []RuleTerm{{Kind: "var", TypeName: "User"}, {Kind: "var", TypeName: "string"}, {Kind: "var", TypeName: "Document"}}}}}}, Requests: []BundleRequest{{Operations: []BundleOperation{{Action: "read"}, {Action: "write"}}}}}
+	cases := []struct {
+		name, policy string
+		actions      []string
+	}{
+		{"closed", `@table("owners", u: "text", d: "text") declare is_owner(User, Document); allow(u: User, act: string, d: Document) if is_owner(u, d) and act = "read";`, []string{"read"}},
+		{"open", `@table("perms", u: "text", act: "text", d: "text") declare perm(User, string, Document); allow(u: User, act: string, d: Document) if perm(u, act, d);`, []string{"read", "write"}},
+		{"contradiction", `@table("owners", u: "text", d: "text") declare is_owner(User, Document); allow(u: User, act: string, d: Document) if is_owner(u, d) and act = "read" and act = "write";`, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.policy = `@database("postgres")` + "\n" + tc.policy
+			spec, err := buildAOTBundleSpec(bundle, tc.policy)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := spec.Resources["Document"].Actions; !slices.Equal(got, tc.actions) {
+				t.Fatalf("actions = %v, want %v", got, tc.actions)
+			}
+			if tc.actions == nil {
+				if _, ok := spec.Resources["Document"]; ok {
+					t.Fatal("contradictory resource was included")
+				}
+			}
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "policy.vd"), []byte(tc.policy), 0600); err != nil {
+				t.Fatal(err)
+			}
+			config := filepath.Join(dir, "verdict.gen.yaml")
+			if err := os.WriteFile(config, []byte(renderVerdictGenYAML("generated", "generated", "specialized", "pgx/v5", spec)), 0600); err != nil {
+				t.Fatal(err)
+			}
+			err = codegen.Generate(config, false)
+			if tc.name == "contradiction" {
+				if err == nil || !strings.Contains(err.Error(), "declare at least one authorization resource or query") {
+					t.Fatalf("empty config error = %v", err)
+				}
+				response, wErr := evaluateEmptyAOTBundle(WorkerRequest{ID: "bundle", Bundle: SemanticBundle{Requests: []BundleRequest{{ID: "request", Operations: []BundleOperation{{ID: "a", Kind: "authorize"}, {ID: "e", Kind: "enumerate"}, {ID: "f", Kind: "filter"}}}}}})
+				if wErr != nil || !response.OK || response.ID != "bundle" || len(response.Requests) != 1 || response.Requests[0].ID != "request" {
+					t.Fatalf("empty response = %+v, error = %+v", response, wErr)
+				}
+				ops := response.Requests[0].Operations
+				if len(ops) != 3 || ops[0].ID != "a" || ops[0].Result.Value == nil || *ops[0].Result.Value || ops[1].ID != "e" || ops[1].Result.Kind != "values" || ops[1].Result.Values == nil || len(ops[1].Result.Values) != 0 || ops[2].ID != "f" || ops[2].Result.Kind != "values" || ops[2].Result.Values == nil || len(ops[2].Result.Values) != 0 {
+					t.Fatalf("empty operations = %+v", ops)
+				}
+			} else if err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }

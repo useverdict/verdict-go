@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"useverdict.dev/go/verdict"
+	"useverdict.dev/go/verdict/internal/codegen"
 )
 
 // AOTBatchResult holds the evaluated WorkerResponses for one verdict-gen sql_variants mode.
@@ -108,7 +109,6 @@ type aotBundleSpec struct {
 type aotResourceSpec struct {
 	EntityType string
 	Actions    []string
-	OpenAction bool
 }
 
 type aotQuerySpec struct {
@@ -196,6 +196,30 @@ func EvaluateAOTBatch(ctx context.Context, dsn string, requests []WorkerRequest,
 	return EvaluateAOTBatchWithDriver(ctx, dsn, requests, modes, AdapterPGX)
 }
 
+// evaluateEmptyAOTBundle returns the results of operations over an empty domain.
+func evaluateEmptyAOTBundle(req WorkerRequest) (WorkerResponse, *WorkerError) {
+	results := make([]RequestResult, 0, len(req.Bundle.Requests))
+	for _, r := range req.Bundle.Requests {
+		result := RequestResult{ID: r.ID, Operations: make([]OperationOutput, 0, len(r.Operations))}
+		for _, op := range r.Operations {
+			var value OperationResult
+			switch op.Kind {
+			case "authorize":
+				value = boolResult(false)
+			case "enumerate", "filter", "sql.exists", "sql.enumerate":
+				value = valuesResult([]GroundValue{})
+			case "query":
+				value = tuplesResult([][]GroundValue{})
+			default:
+				return WorkerResponse{}, &WorkerError{Code: "EXECUTION_ERROR", Message: fmt.Sprintf("request %s: unknown op kind %q", r.ID, op.Kind)}
+			}
+			result.Operations = append(result.Operations, OperationOutput{ID: op.ID, Result: value})
+		}
+		results = append(results, result)
+	}
+	return WorkerResponse{ID: req.ID, OK: true, Requests: results}, nil
+}
+
 // EvaluateAOTBatchWithDriver compiles and executes N Level 1 or Level 2 SemanticBundles via
 // verdict-gen using either driver "pgx" (pgx/v5) or "stdsql" (database/sql).
 func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []WorkerRequest, modes []string, driver string) ([]AOTBatchResult, error) {
@@ -225,6 +249,7 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 	}
 
 	preErrors := make(map[int]*WorkerError)
+	emptyResponses := make(map[int]WorkerResponse)
 	var validItems []aotBundleItem
 
 	for i, req := range requests {
@@ -277,7 +302,20 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 			}
 			continue
 		}
-		spec := buildAOTBundleSpec(req.Bundle)
+		spec, err := buildAOTBundleSpec(req.Bundle, policyVd)
+		if err != nil {
+			preErrors[i] = &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
+			continue
+		}
+		if len(spec.Resources) == 0 && len(spec.OrderedQueries) == 0 {
+			response, wErr := evaluateEmptyAOTBundle(req)
+			if wErr != nil {
+				preErrors[i] = wErr
+			} else {
+				emptyResponses[i] = response
+			}
+			continue
+		}
 		validItems = append(validItems, aotBundleItem{
 			ReqIndex:     i,
 			Request:      req,
@@ -294,6 +332,8 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 		for i, req := range requests {
 			if wErr, failed := preErrors[i]; failed {
 				resps[i] = WorkerResponse{ID: req.ID, OK: false, Error: wErr}
+			} else if response, ok := emptyResponses[i]; ok {
+				resps[i] = response
 			}
 		}
 		results[mIdx] = AOTBatchResult{Mode: mode, Responses: resps}
@@ -512,7 +552,7 @@ func writeTempModuleFiles(srcModDir, dstDir string) error {
 	return os.WriteFile(filepath.Join(dstDir, "go.sum"), sumBytes, 0o644)
 }
 
-func buildAOTBundleSpec(bundle SemanticBundle) aotBundleSpec {
+func buildAOTBundleSpec(bundle SemanticBundle, policyVd string) (aotBundleSpec, error) {
 	predArgTypes := make(map[string][]string, len(bundle.Declarations.Predicates))
 	for _, pred := range bundle.Declarations.Predicates {
 		predArgTypes[pred.Name] = pred.ArgTypes
@@ -522,67 +562,31 @@ func buildAOTBundleSpec(bundle SemanticBundle) aotBundleSpec {
 		globalTypes[gl.Name] = gl.TypeName
 	}
 
-	resources := make(map[string]*aotResourceSpec)
-	actionSets := make(map[string]map[string]bool)
-	recordResource := func(entityType string) {
-		if entityType == "" {
-			return
-		}
-		if _, ok := resources[entityType]; !ok {
-			resources[entityType] = &aotResourceSpec{EntityType: entityType}
-			actionSets[entityType] = make(map[string]bool)
-		}
-	}
-
-	authRules := append(slices.Clone(bundle.Rules.Allows), bundle.Rules.Denies...)
-	for _, rule := range authRules {
-		if len(rule.Head.Terms) != 3 {
-			continue
-		}
-		resTerm := rule.Head.Terms[2]
-		resType := inferRuleTermType(resTerm)
-		if resType == "" {
-			continue
-		}
-		recordResource(resType)
-		actTerm := rule.Head.Terms[1]
-		if actTerm.Kind == "const" && actTerm.Value != nil && actTerm.Value.Kind == "string" {
-			if s, err := actTerm.Value.StringValue(); err == nil {
-				actionSets[resType][s] = true
+	resources := make(map[string]bool)
+	for _, rule := range append(slices.Clone(bundle.Rules.Allows), bundle.Rules.Denies...) {
+		if len(rule.Head.Terms) == 3 {
+			if name := inferRuleTermType(rule.Head.Terms[2]); name != "" {
+				resources[name] = true
 			}
-		} else {
-			resources[resType].OpenAction = true
 		}
 	}
-
-	// Collect all requested actions for open-action resources.
-	reqActions := make(map[string]bool)
+	var candidates []string
 	for _, req := range bundle.Requests {
 		for _, op := range req.Operations {
 			if op.Action != "" {
-				reqActions[op.Action] = true
+				candidates = append(candidates, op.Action)
 			}
 		}
 	}
-
-	finalResources := make(map[string]aotResourceSpec, len(resources))
-	for resType, spec := range resources {
-		set := actionSets[resType]
-		if spec.OpenAction {
-			for act := range reqActions {
-				set[act] = true
-			}
+	finalResources := make(map[string]aotResourceSpec)
+	for name := range resources {
+		actions, err := codegen.SelectTestableActions(policyVd, name, candidates)
+		if err != nil {
+			return aotBundleSpec{}, err
 		}
-		if len(set) == 0 {
-			continue
+		if len(actions) > 0 {
+			finalResources[name] = aotResourceSpec{EntityType: name, Actions: actions}
 		}
-		actions := make([]string, 0, len(set))
-		for act := range set {
-			actions = append(actions, act)
-		}
-		slices.Sort(actions)
-		spec.Actions = actions
-		finalResources[resType] = *spec
 	}
 
 	queryMethods := make(map[string]aotQuerySpec)
@@ -614,7 +618,7 @@ func buildAOTBundleSpec(bundle SemanticBundle) aotBundleSpec {
 		OrderedQueries: orderedQueries,
 		PredArgTypes:   predArgTypes,
 		GlobalTypes:    globalTypes,
-	}
+	}, nil
 }
 
 func inferRuleTermType(term RuleTerm) string {
