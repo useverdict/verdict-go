@@ -1199,7 +1199,7 @@ func (r *renderer) comparison(goal language.Goal, bound map[string]termSQL) (str
 	left := r.expression(goal.Left, bound, "program")
 	right := r.expression(goal.Right, bound, "program")
 	switch goal.Comparison {
-	case "=", "==":
+	case "=":
 		return r.comparisonEquality(left, right, goal.Negated), ""
 	case "!=":
 		return r.comparisonEquality(left, right, !goal.Negated), ""

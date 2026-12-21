@@ -841,3 +841,36 @@ allow(actor, "read", document) if grant(actor, document);`)
 		t.Fatal("stale fake was not replaced by active target")
 	}
 }
+
+func TestWildcardActionsFromRuleEquality(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"go.mod": "module example.test/documents\n\ngo 1.25.0\n",
+		"policy.vd": `@database("postgres")
+@table("owners", actor: "text", document: "text") declare is_owner(User, Document);
+allow(user: User, action: string, doc: Document) if is_owner(user, doc) and action = "read";`,
+		"verdict.gen.yaml": `version: 1
+policy: policy.vd
+go:
+  authorize:
+    Document:
+      actions: "*"
+      operations: [authorize]
+`,
+	}
+	for name, contents := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(contents), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := Generate(filepath.Join(dir, "verdict.gen.yaml"), false); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "internal", "verdict", fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"read"`) {
+		t.Fatalf("generated code does not contain read action:\n%s", data)
+	}
+}

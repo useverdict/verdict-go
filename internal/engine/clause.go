@@ -77,7 +77,7 @@ func LowerClause(rule language.Rule) (Clause, error) {
 		changed = false
 		for _, test := range clause.Tests {
 			goal := test.Goal
-			if goal.Negated || (goal.Comparison != "=" && goal.Comparison != "==") {
+			if goal.Negated || goal.Comparison != "=" {
 				continue
 			}
 			for _, pair := range [][2]values.Term{{goal.Left, goal.Right}, {goal.Right, goal.Left}} {

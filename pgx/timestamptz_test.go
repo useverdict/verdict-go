@@ -47,7 +47,7 @@ func TestTimestamptzComparisonsAndBindings(t *testing.T) {
 				lt(id) if event(id, stamp, end) and stamp < $now;
 				reversed(id) if event(id, stamp, end) and $now < stamp;
 				le(id) if event(id, stamp, end) and stamp <= $now;
-				eq(id) if event(id, stamp, end) and stamp == $now;
+				eq(id) if event(id, stamp, end) and stamp = $now;
 				ne(id) if event(id, stamp, end) and stamp != $now;
 				ordered(id) if event(id, stamp, end) and stamp <= end;
 				mixed(stamp) if event("before", stamp, end);
