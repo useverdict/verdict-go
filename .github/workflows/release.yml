@@ -111,3 +111,47 @@ jobs:
         run: |
           curl -fsSL "https://proxy.golang.org/useverdict.dev/go/verdict/@v/${TAG}.info"
           echo
+
+  notify-conformance:
+    name: Notify verdict-conformance
+    needs: [validate, publish]
+    if: "!contains(needs.validate.outputs.tag, '-')"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Mint Conformance Bump GitHub App token
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.CONFORMANCE_BUMP_APP_CLIENT_ID }}
+          private-key: ${{ secrets.CONFORMANCE_BUMP_APP_PRIVATE_KEY }}
+          owner: useverdict
+          repositories: verdict-conformance
+          permission-contents: write
+      - name: Dispatch sdk-released event
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          TAG: ${{ needs.validate.outputs.tag }}
+        run: |
+          node --input-type=module - <<'EOF'
+          import { execFileSync } from "node:child_process";
+
+          const payload = {
+            event_type: "sdk-released",
+            client_payload: {
+              sdk: "go",
+              version: process.env.TAG,
+            },
+          };
+
+          execFileSync(
+            "gh",
+            ["api", "-X", "POST", "repos/useverdict/verdict-conformance/dispatches", "--input", "-"],
+            {
+              input: JSON.stringify(payload),
+              stdio: ["pipe", "inherit", "inherit"],
+            },
+          );
+          EOF
