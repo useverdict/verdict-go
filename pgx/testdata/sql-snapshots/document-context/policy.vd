@@ -1,0 +1,11 @@
+@database("postgres")
+
+@table("document_owners", document_id: "text", owner_id: "text")
+declare owner(document: Document, user: User);
+
+@context
+declare authenticated(user: User);
+
+allow(user, document) if
+  owner(document, user) and
+  authenticated(user);

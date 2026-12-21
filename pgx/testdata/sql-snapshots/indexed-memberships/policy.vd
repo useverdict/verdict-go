@@ -1,0 +1,7 @@
+@database("postgres")
+
+@table("visible_memberships", user_id: "text", team_id: "text")
+declare member(user: User, team: Team);
+
+allow(user, team) if
+  member(user, team);

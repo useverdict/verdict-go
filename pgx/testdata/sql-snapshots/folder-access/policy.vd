@@ -1,0 +1,17 @@
+@database("postgres")
+
+@table("grants", actor: "text", folder: "text")
+declare grant(actor: string, folder: string);
+
+@table("parents", child: "text", parent: "text")
+declare parent(child: string, ancestor: string);
+
+has_access(user, folder) if
+  grant(user, folder);
+
+has_access(user, folder) if
+  parent(folder, ancestor) and
+  has_access(user, ancestor);
+
+allow(user, folder) if
+  has_access(user, folder);

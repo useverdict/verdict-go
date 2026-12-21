@@ -127,19 +127,13 @@ func TestTimestamptzComparisonsAndBindings(t *testing.T) {
 			if _, err := tx.Exec(t.Context(), "SET LOCAL enable_seqscan = off; SET LOCAL enable_bitmapscan = off"); err != nil {
 				t.Fatal(err)
 			}
-			rows, err := tx.Query(t.Context(), "EXPLAIN (COSTS OFF) "+statement.SQL, statement.Parameters...)
-			if err != nil {
-				t.Fatal(err)
+			nodes := explain(t, tx, statement.SQL, statement.Parameters...)
+			if strings.Contains(strings.ToUpper(statement.SQL), "EXTRACT(EPOCH") || !slices.ContainsFunc(nodes, func(n planNode) bool {
+				return n.Index == "events_stamp" && strings.Contains(n.Cond, "stamp > ")
+			}) {
+				t.Fatalf("expected native timestamp range index condition: %+v\n%s", nodes, statement.SQL)
 			}
-			plan, err := pgx.CollectRows(rows, pgx.RowTo[string])
-			if err != nil {
-				t.Fatal(err)
-			}
-			explain := strings.Join(plan, "\n")
-			if !strings.Contains(explain, "Index Scan using events_stamp") || !strings.Contains(explain, "Index Cond:") ||
-				!strings.Contains(explain, "(stamp > ") {
-				t.Errorf("expected timestamp range in the index condition:\n%s", explain)
-			}
+
 		})
 	}
 }

@@ -1,0 +1,19 @@
+@database("postgres")
+
+@table("grants", actor: "text", resource: "text")
+declare grant(actor: User, resource: Document);
+
+@table("parents", child: "text", parent: "text")
+declare parent(child: Document, parent: Document);
+
+readable(u, d) if
+  grant(u, d);
+
+readable(u, d) if
+  parent(d, p) and
+  readable(u, p);
+
+allow(u, "read", d) if
+  readable(u, d);
+
+deny(User:alice, "read", Document:blocked);

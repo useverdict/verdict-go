@@ -268,3 +268,116 @@ func TestExistsMatchesCanonicalUUIDsWithResourceExceptions(t *testing.T) {
 		t.Fatalf("unexpected authorized documents %v, %v", ids, err)
 	}
 }
+
+func TestNativeUUIDAndMembershipIndexes(t *testing.T) {
+	const user = "00000000-0000-0000-0000-000000000031"
+	const visible = "00000000-0000-0000-0000-000000000041"
+	pool := testPool(t, `CREATE TABLE items(id uuid PRIMARY KEY);
+ CREATE TABLE item_shares(user_id uuid, item_id uuid, PRIMARY KEY(user_id,item_id));
+ INSERT INTO items VALUES ('`+visible+`'),('00000000-0000-0000-0000-000000000042');
+ INSERT INTO item_shares VALUES ('`+user+`','`+visible+`');`)
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, UseSearchPath: true, Program: `@database("postgres")
+ @table("item_shares", user_id:"uuid", item_id:"uuid") declare share(User,Item);
+ allow(u,"read",i) if share(u,i);`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := verdict.Identity("User", user)
+	statement, err := compiler.Compile(verdict.Query{Name: "authorize", Terms: []verdict.Term{actor, verdict.String("read"), verdict.Identity("Item", visible)}}, verdict.CompileCheck)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(statement.SQL, "::uuid") || strings.Contains(statement.SQL, " ~ ") {
+		t.Fatal(statement.SQL)
+	}
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	var allowed bool
+	if err := tx.QueryRow(t.Context(), statement.SQL, statement.Parameters...).Scan(&allowed); err != nil || !allowed {
+		t.Fatalf("authorize: %v %v", allowed, err)
+	}
+	nodes := explain(t, tx, statement.SQL, statement.Parameters...)
+	if !slices.ContainsFunc(nodes, func(n planNode) bool {
+		return n.Index == "item_shares_pkey" && strings.Contains(n.Cond, "user_id") && strings.Contains(n.Cond, "item_id")
+	}) {
+		t.Fatalf("missing native UUID key condition: %+v", nodes)
+	}
+	col, err := verdict.Column("i.id", "Item")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment, err := compiler.SQL().IsAuthorized(actor, "read", col, verdict.SQLOptions{PhysicalType: "uuid"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sql := "SELECT i.id::text FROM items i WHERE " + fragment.SQL
+	rows, err := tx.Query(t.Context(), sql, fragment.Parameters...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{visible}) {
+		t.Fatalf("membership: %v %v", ids, err)
+	}
+	nodes = explain(t, tx, sql, fragment.Parameters...)
+	if !slices.ContainsFunc(nodes, func(n planNode) bool { return n.Index == "item_shares_pkey" && strings.Contains(n.Cond, "user_id") }) {
+		t.Fatalf("missing membership index condition: %+v", nodes)
+	}
+	if !slices.ContainsFunc(nodes, func(n planNode) bool { return n.Join == "Semi" || n.Join == "Inner" && n.Unique }) {
+		t.Fatalf("missing semi-join membership: %+v", nodes)
+	}
+}
+
+func TestAuthorizationUsesNativeTimestamptzIndex(t *testing.T) {
+	pool := testPool(t, `CREATE TABLE documents(id text PRIMARY KEY);
+ CREATE TABLE leases(doc_id text, expires_at timestamptz NOT NULL);
+ CREATE INDEX leases_expires_at_idx ON leases(expires_at);
+ INSERT INTO documents VALUES ('doc-expired'),('doc-active');
+ INSERT INTO leases VALUES ('doc-expired',to_timestamp(1700000000)),('doc-active',to_timestamp(1700007200));`)
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Authorization: true, UseSearchPath: true, Program: `@database("postgres")
+ @table("leases",doc_id:"text",expires_at:"timestamptz:s") declare lease(Document,int);
+ allow(user:User,"read",doc:Document) if lease(doc,expires_at) and expires_at > 1700003600;`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	col, err := verdict.Column("d.id", "Document")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fragment, err := compiler.SQL().IsAuthorized(verdict.Identity("User", "alice"), "read", col, verdict.SQLOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.ToUpper(fragment.SQL), "EXTRACT(") {
+		t.Fatal(fragment.SQL)
+	}
+	sql := "SELECT d.id FROM documents d WHERE " + fragment.SQL
+	tx, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(t.Context())
+	if _, err := tx.Exec(t.Context(), "SET LOCAL enable_seqscan = off"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := tx.Query(t.Context(), sql, fragment.Parameters...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil || !slices.Equal(ids, []string{"doc-active"}) {
+		t.Fatalf("membership: %v %v", ids, err)
+	}
+	nodes := explain(t, tx, sql, fragment.Parameters...)
+	if !slices.ContainsFunc(nodes, func(n planNode) bool {
+		return n.Index == "leases_expires_at_idx" && strings.Contains(n.Cond, "expires_at >")
+	}) {
+		t.Fatalf("missing native timestamp index condition: %+v", nodes)
+	}
+}

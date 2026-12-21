@@ -1,0 +1,10 @@
+@database("postgres")
+
+@table("user_grants", user_id: "text", document_id: "text")
+declare grantee(user: User, document: Document);
+
+@table("service_grants", service_id: "text", document_id: "text")
+declare grantee(service: ServiceAccount, document: Document);
+
+allow(actor, document) if
+  grantee(actor, document);
