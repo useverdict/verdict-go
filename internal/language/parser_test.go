@@ -225,3 +225,24 @@ four(x) if source(x);
 		}
 	}
 }
+
+func TestRuleComparisonGrammar(t *testing.T) {
+	for _, rule := range []string{
+		`allow(user: User, "read", doc: Document) if doc == $target;`,
+		`p(x) if q(x) and not x == 1;`,
+	} {
+		t.Run(rule, func(t *testing.T) {
+			_, err := Parse(`@database("postgres") ` + rule)
+			if err == nil || !strings.Contains(err.Error(), `expected comparison, got "=="`) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+		})
+	}
+	source := `@database("postgres")
+ @table("documents", id: "id") @where(active == true and deleted != null) declare document(Document);
+ declare $target: Document;
+ allow(user: User, "read", doc: Document) if doc = $target;`
+	if _, err := Parse(source); err != nil {
+		t.Fatal(err)
+	}
+}

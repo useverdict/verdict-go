@@ -296,7 +296,7 @@ func (p *parser) goal() Goal {
 	left := p.term(false)
 	op := p.next()
 	switch op {
-	case "=", "==", "!=", "<", "<=", ">", ">=":
+	case "=", "!=", "<", "<=", ">", ">=":
 	default:
 		p.fail("expected comparison, got %q", op)
 	}

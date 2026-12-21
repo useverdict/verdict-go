@@ -55,7 +55,7 @@ func (b *builder) actionDomain(term values.Term, rules []language.Rule, index in
 				continue
 			}
 			if goal.Comparison != "" {
-				if goal.Comparison == "==" {
+				if goal.Comparison == "=" {
 					for _, terms := range [][2]values.Term{{goal.Left, goal.Right}, {goal.Right, goal.Left}} {
 						if v, ok := terms[0].(values.Variable); ok && v.Name == variable.Name {
 							if literal, ok := terms[1].(values.GroundTerm); ok {

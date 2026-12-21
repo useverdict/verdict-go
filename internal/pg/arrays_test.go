@@ -140,7 +140,7 @@ func TestContextUUIDArraysFollowRequestShape(t *testing.T) {
 		@table("reports", id: "uuid", organization_id: "uuid") declare report(Report, Organization);
 		session_action("org:admin");
 		session_action("org:member");
-		allow(u, "access", org) if session_role(u, role, $org_id) and session_action(role) and org == $org_id;
+		allow(u, "access", org) if session_role(u, role, $org_id) and session_action(role) and org = $org_id;
 		allow(u, "view", r) if report(r, org) and session_role(u, role, org) and session_action(role);
 		deny(u: User, _, _) if suspended(u);
 	`)

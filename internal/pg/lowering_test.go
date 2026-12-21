@@ -79,7 +79,7 @@ func TestFilterKeepsResourceDependentActorJoin(t *testing.T) {
 	c := specializationCompiler(t, `
 		@table("active_users", id: "text") declare active(User);
 		@table("account_members", id: "text") declare member(User);
-		allow(actor, "view", resource) if active(actor) and member(actor) and resource == actor;
+		allow(actor, "view", resource) if active(actor) and member(actor) and resource = actor;
 	`)
 	req := authorizationRequest("view", "User", "alice")
 	req.Mode, req.Distinct = Bindings, true
