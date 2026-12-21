@@ -11,13 +11,13 @@ case "$MODE" in
 esac
 
 ORACLE_VERSION="0.1.0"
-CONFORMANCE_VERSION="0.1.0"
+CONFORMANCE_VERSION="0.1.1"
 
 ORACLE_URL="https://registry.npmjs.org/@useverdict/oracle/-/oracle-${ORACLE_VERSION}.tgz"
 ORACLE_SHA512="dd9e33c8fedfbe757578bcc3b3a0f5c10c6459a9f77ba636fe31d2403f113bef6491a5cd9692e33eee0f0ea421ac52d25e952528148309b9296ab2b47cc56f76"
 
 CONFORMANCE_URL="https://registry.npmjs.org/@useverdict/conformance/-/conformance-${CONFORMANCE_VERSION}.tgz"
-CONFORMANCE_SHA512="3d6e57b79793173fdce4c871c10ad5d6b3ad7cb7302e42bd66ac2918299b9b1d1a9b40d14add79bedc0648ff94d566aa747924e6a5788ad5e8d4e7412b7ae03e"
+CONFORMANCE_SHA512="e0f8bc53f072361c33ccd1bd4b76aab8f6c8b623b3f82dac4b5c4d3f870ba21be5daba04f1eae8f9668ed05bf7d26fc18cd7ad11d595f119a9bbbdc00baaea0e"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verdict-conformance-${CONFORMANCE_VERSION}"
