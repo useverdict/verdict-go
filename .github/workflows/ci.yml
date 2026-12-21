@@ -86,5 +86,16 @@ jobs:
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "24"
+      - name: Test conformance reporter
+        run: node --test scripts/conformance-report.test.mjs
       - name: Run conformance suite
+        env:
+          CONFORMANCE_REPORT_DIR: ${{ runner.temp }}/conformance-report
+          CONFORMANCE_PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: bash scripts/run-conformance.sh ${{ github.event_name == 'pull_request' && 'smoke' || 'full' }}
+      - name: Upload conformance report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: conformance-report
+          path: ${{ runner.temp }}/conformance-report/*.json
