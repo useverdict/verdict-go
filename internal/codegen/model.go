@@ -3,7 +3,6 @@ package codegen
 import (
 	"encoding/json"
 	"fmt"
-	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -221,45 +220,7 @@ func (b *builder) runtimeDependencies(atom values.Atom) map[string]bool {
 
 func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 	r := resource{Name: goName(name), Tag: "identity:" + name, Operations: cfg.Operations, Actions: cfg.Actions.Explicit}
-	finite, actors := map[string]bool{}, map[string]bool{}
-	open := false
-	for _, predicate := range []string{"allow", "deny"} {
-		id := engine.Relation{Name: predicate, Arity: 3}
-		for _, def := range b.plan.Reachable(id) {
-			if def.Relation != id {
-				continue
-			}
-			record := func(resourceTags, actorTags []string, domain actionSet) {
-				if len(resourceTags) != 0 && !slices.Contains(resourceTags, r.Tag) && !slices.Contains(resourceTags, "any") {
-					return
-				}
-				if predicate == "allow" || !cfg.Actions.All {
-					maps.Copy(finite, domain.Literals)
-					open = open || domain.Open
-				}
-				if cfg.Actions.All || domain.Open || slices.ContainsFunc(r.Actions, func(a string) bool { return domain.Literals[a] }) {
-					for _, tag := range actorTags {
-						if strings.HasPrefix(tag, "identity:") {
-							actors[tag] = true
-						}
-					}
-				}
-			}
-			for _, clause := range def.Clauses {
-				domain := b.actionDomain(clause.Head.Terms[1], def.Rules, clause.Index, make(map[actionPosition]bool))
-				record(b.plan.ClauseTags(clause, 2), b.plan.ClauseTags(clause, 0), domain)
-			}
-			for _, fact := range def.Facts {
-				record([]string{fact.Terms[2].Tag()}, []string{fact.Terms[0].Tag()}, literalAction(fact.Terms[1]))
-			}
-			for _, source := range def.Sources {
-				record([]string{source.Columns[2].Tag}, []string{source.Columns[0].Tag}, mappedAction(source.Columns[1].Literal))
-			}
-			for _, context := range def.Context {
-				record([]string{context.Terms[2].Tag}, []string{context.Terms[0].Tag}, mappedAction(context.Terms[1].Literal))
-			}
-		}
-	}
+	finite, open, actors := b.authorizationDomain(r.Tag, r.Actions, cfg.Actions.All)
 	if cfg.Actions.All {
 		r.Actions = sortedKeys(finite)
 		if open || len(r.Actions) == 0 {

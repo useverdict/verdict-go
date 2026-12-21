@@ -2,6 +2,8 @@ package codegen
 
 import (
 	"maps"
+	"slices"
+	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
@@ -127,4 +129,89 @@ func (b *builder) relationActions(pos actionPosition, seen map[actionPosition]bo
 		return result
 	}
 	return actionSet{Open: true}
+}
+
+func (b *builder) authorizationDomain(tag string, selected []string, allOnlyAllow bool) (map[string]bool, bool, map[string]bool) {
+	finite, actors := map[string]bool{}, map[string]bool{}
+	open := false
+	for _, predicate := range []string{"allow", "deny"} {
+		id := engine.Relation{Name: predicate, Arity: 3}
+		for _, def := range b.plan.Reachable(id) {
+			if def.Relation != id {
+				continue
+			}
+			record := func(resourceTags, actorTags []string, domain actionSet) {
+				if len(resourceTags) != 0 && !slices.Contains(resourceTags, tag) && !slices.Contains(resourceTags, "any") {
+					return
+				}
+				if predicate == "allow" || !allOnlyAllow {
+					maps.Copy(finite, domain.Literals)
+					open = open || domain.Open
+				}
+				if allOnlyAllow || domain.Open || slices.ContainsFunc(selected, func(a string) bool { return domain.Literals[a] }) {
+					for _, tag := range actorTags {
+						if strings.HasPrefix(tag, "identity:") {
+							actors[tag] = true
+						}
+					}
+				}
+			}
+			for _, clause := range def.Clauses {
+				domain := b.actionDomain(clause.Head.Terms[1], def.Rules, clause.Index, make(map[actionPosition]bool))
+				record(b.plan.ClauseTags(clause, 2), b.plan.ClauseTags(clause, 0), domain)
+			}
+			for _, fact := range def.Facts {
+				record([]string{fact.Terms[2].Tag()}, []string{fact.Terms[0].Tag()}, literalAction(fact.Terms[1]))
+			}
+			for _, source := range def.Sources {
+				record([]string{source.Columns[2].Tag}, []string{source.Columns[0].Tag}, mappedAction(source.Columns[1].Literal))
+			}
+			for _, context := range def.Context {
+				record([]string{context.Terms[2].Tag}, []string{context.Terms[0].Tag}, mappedAction(context.Terms[1].Literal))
+			}
+		}
+	}
+	return finite, open, actors
+}
+
+// SelectTestableActions returns the sorted authorization actions that verdict-gen
+// accepts in explicit authorize.<resource>.actions config for resourceName on the
+// given policy source, combining statically discovered action literals with
+// candidateActions only when the resource has an open action domain. It returns
+// nil when no actions are reachable or no identity actor tag applies.
+func SelectTestableActions(source, resourceName string, candidateActions []string) ([]string, error) {
+	program, err := language.Parse(source)
+	if err != nil {
+		return nil, err
+	}
+	plan, err := engine.Build(program, true, 64)
+	if err != nil {
+		return nil, err
+	}
+	b := &builder{plan: plan}
+	tag := "identity:" + resourceName
+	finite, open, _ := b.authorizationDomain(tag, nil, false)
+	if open {
+		for _, action := range candidateActions {
+			if action != "" {
+				finite[action] = true
+			}
+		}
+	}
+	selected := sortedKeys(finite)
+	if len(selected) == 0 {
+		return nil, nil
+	}
+	_, _, actors := b.authorizationDomain(tag, selected, false)
+	if len(actors) == 0 {
+		return nil, nil
+	}
+	var identifiers []string
+	for _, action := range selected {
+		identifiers = append(identifiers, goName(action))
+	}
+	if err := unique(identifiers, resourceName+" action name"); err != nil {
+		return nil, err
+	}
+	return selected, nil
 }
