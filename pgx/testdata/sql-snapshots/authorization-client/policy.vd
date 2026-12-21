@@ -1,0 +1,27 @@
+@database("postgres")
+
+@table("direct_grants", user_id: "text", document_id: "text")
+declare direct_grant(user: User, document: Document);
+
+@table("shared_grants", user_id: "text", document_id: "text")
+declare shared_grant(user: User, document: Document);
+
+@table("parents", child: "text", parent: "text")
+declare parent(child: Document, ancestor: Document);
+
+@table("blocks", user_id: "text", document_id: "text")
+declare blocked(user: User, document: Document);
+
+readable(user, document) if
+  direct_grant(user, document) or
+  shared_grant(user, document);
+
+readable(user, document) if
+  parent(document, ancestor) and
+  readable(user, ancestor);
+
+allow(user, "read", document) if
+  readable(user, document);
+
+deny(user, "read", document) if
+  blocked(user, document);

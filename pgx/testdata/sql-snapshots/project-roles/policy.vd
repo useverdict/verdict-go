@@ -1,0 +1,24 @@
+@database("postgres")
+
+@table("project_roles", actor_id: "text", project_id: "text", role: "text")
+declare role(actor: User, project: Project, role: string);
+
+@table("project_documents", document_id: "text", project_id: "text")
+declare belongs_to(document: Document, project: Project);
+
+@table("document_blocks", actor_id: "text", document_id: "text")
+declare blocked(actor: User, document: Document);
+
+can_read(actor, project) if
+  role(actor, project, "viewer") or
+  role(actor, project, "editor");
+
+allow(actor, "read", document) if
+  belongs_to(document, project) and
+  can_read(actor, project) and
+  not blocked(actor, document);
+
+allow(actor, "write", document) if
+  belongs_to(document, project) and
+  role(actor, project, "editor") and
+  not blocked(actor, document);

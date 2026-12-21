@@ -1,0 +1,10 @@
+@database("postgres")
+
+@table("secrets", id: "text", env_id: "text", archived: "boolean")
+declare secret(Secret, Environment, boolean);
+
+visible(secret_id) if
+  secret(secret_id, _, false);
+
+blocked(secret_id, _, _: Environment) if
+  secret(secret_id, _: Environment, false);

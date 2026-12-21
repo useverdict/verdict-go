@@ -1,0 +1,12 @@
+-- Parameters: ["00000000-0000-0000-0000-000000000001","closed","17"]
+
+SELECT EXISTS (
+  SELECT 1
+  FROM "approvers" AS approver_row
+  CROSS JOIN "invoice_status" AS invoice_status_row
+  WHERE approver_row."user_id" = $1::uuid
+  AND approver_row."invoice_id" = $2::text
+  AND invoice_status_row."invoice_id" = $2::text
+  AND invoice_status_row."amount" = $3::text::bigint
+  AND invoice_status_row."open" = 'true'::text::boolean
+) AS result
