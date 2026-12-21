@@ -3,16 +3,7 @@ set -euo pipefail
 
 MODE="${1:-smoke}"
 case "$MODE" in
-  smoke)
-    LEVEL_SEEDS=25
-    AOT_SEEDS=3
-    NEGATIVE_SEEDS=150
-    ;;
-  full)
-    LEVEL_SEEDS=250
-    AOT_SEEDS=25
-    NEGATIVE_SEEDS=500
-    ;;
+  smoke|full) ;;
   *)
     echo "Usage: $0 [smoke|full]" >&2
     exit 2
@@ -87,36 +78,6 @@ export VERDICT_GO_MODULE_DIR="$REPO_ROOT"
 export CONFORMANCE_WORKER_BIN="$WORK_BIN"
 export VERDICT_TEST_POSTGRES_URL="${VERDICT_TEST_POSTGRES_URL:-${VERDICT_PG_TEST_URL:-postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable}}"
 
-echo "==> Running conformance reproducers (suite=go)"
-"$CLI_BIN" reproducers \
-  --suite go \
-  --worker 'go-sqlgen-inline="$CONFORMANCE_WORKER_BIN" --stdio --adapter pgx --sqlgen-inline' \
-  --negative-worker 'go-negative="$CONFORMANCE_WORKER_BIN" --negative-stdio'
-
-echo "==> Running conformance level1 (${MODE}: seeds=${LEVEL_SEEDS}, aot-seeds=${AOT_SEEDS})"
-"$CLI_BIN" level1 \
-  --strict \
-  --worker 'go-dynamic="$CONFORMANCE_WORKER_BIN" --stdio' \
-  --aot-worker 'go-aot="$CONFORMANCE_WORKER_BIN" --aot-batch --aot-mode both --aot-driver pgx' \
-  --seeds "$LEVEL_SEEDS" \
-  --aot-seeds "$AOT_SEEDS" \
-  --out-dir "$OUT_DIR"
-
-echo "==> Running conformance level2 (${MODE}: dialect=pg, seeds=${LEVEL_SEEDS}, aot-seeds=${AOT_SEEDS})"
-"$CLI_BIN" level2 \
-  --dialect pg \
-  --strict \
-  --worker 'go-pgx="$CONFORMANCE_WORKER_BIN" --stdio --adapter pgx' \
-  --worker 'go-stdsql="$CONFORMANCE_WORKER_BIN" --stdio --adapter stdsql' \
-  --worker 'go-sqlgen-inline="$CONFORMANCE_WORKER_BIN" --stdio --adapter pgx --sqlgen-inline' \
-  --aot-worker 'go-aot="$CONFORMANCE_WORKER_BIN" --aot-batch --aot-mode both --aot-driver pgx' \
-  --seeds "$LEVEL_SEEDS" \
-  --aot-seeds "$AOT_SEEDS" \
-  --out-dir "$OUT_DIR"
-
-echo "==> Running conformance negative (${MODE}: seeds=${NEGATIVE_SEEDS})"
-"$CLI_BIN" negative \
-  --strict \
-  --worker 'go-negative="$CONFORMANCE_WORKER_BIN" --negative-stdio' \
-  --seeds "$NEGATIVE_SEEDS" \
-  --out-dir "$OUT_DIR"
+export CONFORMANCE_OUT_DIR="${CONFORMANCE_OUT_DIR:-$OUT_DIR}"
+export VERDICT_CONFORMANCE_BIN="$CLI_BIN"
+node "$REPO_ROOT/scripts/run-conformance.mjs" "$MODE"

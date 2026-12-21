@@ -1,0 +1,73 @@
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pathToFileURL } from 'node:url';
+import { buildConformanceReport, shouldFailConformance, formatWorkflowAnnotation, renderJobSummary } from './conformance-report.mjs';
+
+const worker = process.env.CONFORMANCE_WORKER_BIN;
+const outDir = process.env.CONFORMANCE_OUT_DIR ?? join(tmpdir(), 'verdict-go-conformance-reproducers');
+const dynamic = (name, flags = '--stdio') => ['--worker', `${name}="${worker}" ${flags}`];
+const aot = (suite) => ['--aot-worker', `go-${suite}-aot="${worker}" --aot-batch --aot-mode both --aot-driver pgx`];
+function runPass(pass) {
+  const start = performance.now();
+  const level = pass === 'full' ? 250 : 25, aotCount = pass === 'full' ? 25 : 3, negative = pass === 'full' ? 500 : 150;
+  const aotNames = (suite) => [[`go-${suite}-aot-specialized`, aotCount, true], [`go-${suite}-aot-shared`, aotCount, true]];
+  const campaign = (args, count) => [...args, '--seeds', String(count), '--out-dir', outDir];
+  const specs = [
+    ['reproducers', 'Go reproducers', 2, ['reproducers', '--suite', 'go', ...dynamic('go-sqlgen-inline', '--stdio --adapter pgx --sqlgen-inline'), '--negative-worker', `go-negative="${worker}" --negative-stdio`], [['go-reproducers', 2]]],
+    ['level1', 'Level 1', level, campaign(['level1', ...dynamic('go-dynamic'), ...aot('l1'), '--aot-seeds', String(aotCount)], level), [['go-dynamic', level], ...aotNames('l1')]],
+    ['level2-pg', 'Level 2 PostgreSQL', level, campaign(['level2', '--dialect', 'pg', ...dynamic('go-pgx', '--stdio --adapter pgx'), ...dynamic('go-stdsql', '--stdio --adapter stdsql'), ...dynamic('go-sqlgen-inline', '--stdio --adapter pgx --sqlgen-inline'), ...aot('l2'), '--aot-seeds', String(aotCount)], level), [['go-pgx', level], ['go-stdsql', level], ['go-sqlgen-inline', level], ...aotNames('l2')]],
+    ['negative', 'Negative strict', negative, campaign(['negative', '--strict', ...dynamic('go-negative', '--negative-stdio')], negative), [['go-negative', negative]]],
+  ];
+  const suites = specs.map(([id, label, requested, args, names]) => {
+    const started = performance.now();
+    console.log(`==> ${label} (${requested} requested)`);
+    const result = spawnSync(process.env.VERDICT_CONFORMANCE_BIN, [...args, '--json'], {encoding:'utf8', maxBuffer:16*1024*1024});
+    const suite = normalizeSuiteSummary(id, label, requested, names, result, performance.now()-started);
+    if (suite.diagnostics.length) console.error(suite.diagnostics.join("\n"));
+    console.log(`${label}: ${suite.completed}/${requested} completed`);
+    for (const t of suite.targets) console.log(`${t.target}: ${t.passed} passed / ${t.partial} partial / ${t.failed} failed / ${t.skipped} skipped / ${JSON.stringify(t.signatures)} signatures`);
+    return suite;
+  });
+  const report = buildConformanceReport({mode:pass, headSha:process.env.GITHUB_SHA, prNumber:prNumber(), elapsedMs:performance.now()-start, suites});
+  if (process.env.CONFORMANCE_REPORT_DIR) { mkdirSync(process.env.CONFORMANCE_REPORT_DIR, {recursive:true}); writeFileSync(join(process.env.CONFORMANCE_REPORT_DIR, `conformance-${pass}.json`), JSON.stringify(report, null, 2)+'\n'); }
+  return report;
+}
+function prNumber() {
+  let eventNumber;
+  try { if (process.env.GITHUB_EVENT_PATH) eventNumber = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8')).pull_request?.number; } catch {}
+  return Number(process.env.CONFORMANCE_PR_NUMBER || eventNumber || /^refs\/pull\/(\d+)\//.exec(process.env.GITHUB_REF ?? '')?.[1]) || null;
+}
+
+export function normalizeSuiteSummary(id, label, requested, names, result, elapsedMs) {
+  const diagnostics = [result.stderr, result.error?.message].filter(Boolean);
+  let summary;
+  try {
+    if (result.error || result.signal) throw new Error('process failed');
+    summary = JSON.parse(result.stdout);
+    if (!Number.isSafeInteger(summary.completed) || summary.completed < 0 || summary.completed > requested || typeof summary.fatal !== 'boolean' || (result.status !== 0 && !summary.fatal)) throw new Error('invalid summary');
+    if (id !== 'reproducers' && (summary.requested !== requested || !names.every(([name, , isAot]) => { const score = summary.scores?.[name]; return score === undefined && isAot && summary.fatal || score && [score.passed, score.partial ?? 0, score.failed, score.skipped ?? 0].every(n => Number.isSafeInteger(n) && n >= 0); }))) throw new Error('invalid scores');
+  } catch (error) {
+    diagnostics.push(`Invalid or missing suite JSON: ${error.message}`);
+    summary = {completed:0, fatal:true, scores:Object.fromEntries(names.map(([name]) => [name, {passed:0, partial:0, failed:1, skipped:0, signatures:{'suite-execution-failed':1}}]))};
+  }
+  const targets = names.map(([target, count]) => {
+    const score = summary.scores?.[target] ?? (id === 'reproducers' ? {passed:summary.completed} : {});
+    const completed = Math.min(count, (score.passed ?? 0) + (score.partial ?? 0) + (score.failed ?? 0) + (score.skipped ?? 0));
+    return {target, suiteId:id, suiteLabel:label, requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
+  });
+  return {id, label, requested, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+const mode = process.argv[2] ?? 'smoke';
+if (!['smoke', 'full'].includes(mode)) throw new Error('Expected smoke or full');
+const passes = (mode === 'full' && process.env.CONFORMANCE_REPORT_DIR ? ['smoke', 'full'] : [mode]).map(runPass);
+const primary = passes.at(-1);
+console.log(`${primary.totalPassed} passed / ${primary.totalPartial} partial / ${primary.totalFailed} failed / ${primary.totalSkipped} skipped`);
+if (process.env.GITHUB_ACTIONS === 'true' || process.env.CONFORMANCE_EMIT_ANNOTATIONS === '1') console.log(formatWorkflowAnnotation(primary));
+if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, renderJobSummary(primary, {headSha:process.env.GITHUB_SHA}));
+if (passes.some(shouldFailConformance)) process.exitCode = 1;
+
+}
