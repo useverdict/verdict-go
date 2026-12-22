@@ -15,8 +15,9 @@ func emitFake(m *model, path string) string {
 		client, root = "SQLClient", "SQLRoot"
 	}
 	var tags []string
-	needsAOT := false
+	needsAOT := m.Config.Driver != "none"
 	needsFmt := len(m.Queries) > 0
+	needsErrors := false
 	fakeUUID := make(map[string]bool)
 	for _, r := range m.Resources {
 		tags = append(tags, r.Tag)
@@ -24,19 +25,26 @@ func emitFake(m *model, path string) string {
 			tags = append(tags, r.Actors[0])
 		}
 		for _, op := range r.Operations {
-			switch op {
-			case "enforce":
-				fakeUUID[m.base(r.Tag)] = true
-				if len(r.Actors) == 1 {
-					fakeUUID[m.base(r.Actors[0])] = true
-				}
+			fakeUUID[m.base(r.Tag)] = true
+			if sqlOperation(op) {
 				needsAOT = true
-			case "sql.is_authorized", "sql.authorized_ids":
-				fakeUUID[m.base(r.Tag)] = true
-				needsAOT = true
+				continue
+			}
+			needsErrors = needsErrors || op == "enforce" || op == "enumerate"
+			if len(r.Actors) == 1 {
+				fakeUUID[m.base(r.Actors[0])] = true
+			}
+			for _, binding := range m.Bindings {
+				base := m.base(binding.Tag)
+				fakeUUID[base] = true
+				needsFmt = needsFmt || base == "int64" || base == "bool"
 			}
 		}
 	}
+	if needsErrors {
+		p.line(`"errors"`)
+	}
+
 	if needsAOT {
 		p.line(`"useverdict.dev/go/verdict/aot"`)
 	}
@@ -102,15 +110,35 @@ func emitFake(m *model, path string) string {
 	}
 	`, client)
 	if m.Config.Driver != "none" {
-		p.line(`func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
-		f.Transactions = append(f.Transactions, tx)
-		return f
+		p.line(`type fakeView struct {
+			*Fake
+			opts aot.ClientOptions
+		}
+
+		func (f *Fake) WithOptions(options ...sdk.Option) sdk.Client {
+			return (fakeView{Fake: f}).WithOptions(options...)
+		}
+		func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
+			return (fakeView{Fake: f}).WithTx(tx)
+		}
+		func (v fakeView) WithOptions(options ...sdk.Option) sdk.Client {
+			v.opts = aot.ApplyOptions(v.opts, options...)
+			return v
+		}
+		func (v fakeView) WithTx(tx sdk.Tx) sdk.Client {
+			v.Transactions = append(v.Transactions, tx)
+			return v
+		}
+		func (v fakeView) Bind(bindings sdk.Bindings) sdk.Client {
+			v.Bindings = bindings
+			return v
+		}
+		func (f *Fake) VerifyTables(ctx context.Context) error {
+			if f.OnVerifyTables != nil { return f.OnVerifyTables(ctx) }
+			return nil
+		}`)
 	}
-	func (f *Fake) VerifyTables(ctx context.Context) error {
-		if f.OnVerifyTables != nil { return f.OnVerifyTables(ctx) }
-		return nil
-	}`)
-	}
+
 	for _, r := range m.Resources {
 		emitFakeResource(&p, m, r)
 	}
@@ -137,15 +165,21 @@ func emitFakeResource(p *printer, m *model, r resource) {
 	if m.Config.Driver == "none" {
 		client = n + "SQLClient"
 	}
+	view := "*Fake"
+	rootView := "f"
+	if m.Config.Driver != "none" {
+		view, rootView = "fakeView", "fakeView{Fake: f}"
+		p.line("func (v fakeView) %s() sdk.%sClient { return fake%s{v} }", n, n, n)
+	}
 	p.line(`type grant%[1]s struct {
 		actor %[2]s
 		action sdk.%[1]sAction
 		id %[3]s
 		allow bool
 	}
-	type fake%[1]s struct { *Fake }
+	type fake%[1]s struct { %[5]s }
 	var _ sdk.%[4]s = fake%[1]s{}
-	func (f *Fake) %[1]s() sdk.%[4]s { return fake%[1]s{f} }
+	func (f *Fake) %[1]s() sdk.%[4]s { return fake%[1]s{%[6]s} }
 	func Allow%[1]s(actor %[2]s, action sdk.%[1]sAction, id %[3]s) Grant {
 		return func(f *Fake) {
 			f.grants%[1]s = append(f.grants%[1]s, grant%[1]s{actor, action, id, true})
@@ -172,31 +206,46 @@ func emitFakeResource(p *printer, m *model, r resource) {
 			if f.decision(actor, action, grant.id) == allow { result = append(result, grant.id) }
 		}
 		return result
-	}`, n, actor, typ, client)
+	}`, n, actor, typ, client, view, rootView)
 	for _, op := range r.Operations {
 		spec := methods[op]
-		ctx := "ctx, "
-		if strings.HasPrefix(op, "sql.") {
-			ctx = ""
-		}
 		hook := "f.On" + n + spec.Name
-		p.line(`func (f fake%s) %s {
-			if %s != nil { return %s(%sactor, action%s, opts...) }`, n, m.signature(r, op, "sdk."), hook, hook, ctx, spec.Args)
+		ctx := ""
+		if sqlOperation(op) {
+			p.line("func (f fake%s) %s {", n, m.signature(r, op, "sdk."))
+		} else {
+			ctx = "ctx, "
+			p.line("func (f fake%s) %s {", n, decisionSignature(m, r, op, "sdk."))
+			if op == "enforce" {
+				p.line(`var hasContext bool
+					var denial error
+					var denied bool
+					if len(opts) > 0 { hasContext, denial = sdk.DecisionCallMetadata(opts...) }
+					if denial == nil { denial = f.opts.Denial }`)
+			} else {
+				p.line(`var hasContext bool
+					if len(f.opts.Hooks) > 0 && len(opts) > 0 { hasContext, _ = sdk.DecisionCallMetadata(opts...) }`)
+			}
+			emitDecisionHooks(p, m, r, op, "f.opts.Hooks", "f.Bindings.", "hasContext", true)
+		}
+		p.line("if %s != nil { return %s(%sactor, action%s, opts...) }", hook, hook, ctx, spec.Args)
+
 		switch op {
 		case "authorize":
 			p.line("return f.decision(actor, action, id), nil")
 		case "enforce":
 			p.line("if f.decision(actor, action, id) { return nil }")
 			if len(r.Actors) == 1 {
-				p.line("kind, actorID := %q, %s", entity(r.Actors[0]), m.fakeText(r.Actors[0], "actor"))
+				p.line("kind, actorID := %q, %s", entity(r.Actors[0]), m.decisionText(r.Actors[0], "actor"))
 			} else {
 				p.line("kind, actorID, err := actor.Identity(); if err != nil { return err }")
 			}
-			p.line("return aot.Denied(kind, actorID, string(action), %q, %s)", entity(r.Tag), m.fakeText(r.Tag, "id"))
+			p.line("denied = true; if denial != nil { return denial }")
+			p.line("return aot.Denied(kind, actorID, string(action), %q, %s)", entity(r.Tag), m.decisionText(r.Tag, "id"))
 		case "enumerate":
 			p.line("return f.list(actor, action, true), false, nil")
 		case "filter":
-			p.line(`result := make([]%s, 0, len(ids))
+			p.line(`result = make([]%s, 0, len(ids))
 				for _, id := range ids { if f.decision(actor, action, id) { result = append(result, id) } }
 				return result, nil`, typ)
 		case "sql.is_authorized":
@@ -207,7 +256,7 @@ func emitFakeResource(p *printer, m *model, r resource) {
 				for i, id := range ids { args[i] = %s }
 				return aot.Fragment(aot.Template{SQL: sql, ParameterOrigins: []string{"grants"}},
 					[]any{aot.EncodeArray(args)}, startParam, %q, %q, col)`,
-				outerColumn+" = ANY($1::text::"+m.physical(r.Tag)+"[])", m.fakeText(r.Tag, "id"), m.physical(r.Tag), outerColumn)
+				outerColumn+" = ANY($1::text::"+m.physical(r.Tag)+"[])", m.decisionText(r.Tag, "id"), m.physical(r.Tag), outerColumn)
 		case "sql.authorized_ids":
 			p.line(`ids := f.list(actor, action, true)
 				args := make([]string, len(ids))
@@ -215,18 +264,9 @@ func emitFakeResource(p *printer, m *model, r resource) {
 				fragment, err := aot.Fragment(aot.Template{SQL: %q, ParameterOrigins: []string{"grants"}},
 					[]any{aot.EncodeArray(args)}, startParam, %q, "", "")
 				if err == nil { fragment.Column = "value" }
-				return fragment, err`, m.fakeText(r.Tag, "id"),
+				return fragment, err`, m.decisionText(r.Tag, "id"),
 				"SELECT value FROM unnest($1::text::"+m.physical(r.Tag)+"[]) AS grants(value)", m.physical(r.Tag))
 		}
 		p.line("}")
 	}
-}
-
-func (m *model) fakeText(tag, variable string) string {
-	// Nominal UUID types preserve the array/struct representation but lack String.
-	// Convert with their base type before formatting.
-	if typ := m.base(tag); typ != "string" {
-		return typ + "(" + variable + ").String()"
-	}
-	return "string(" + variable + ")"
 }

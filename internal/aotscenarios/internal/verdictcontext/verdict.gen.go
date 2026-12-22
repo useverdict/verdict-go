@@ -25,7 +25,7 @@ type QueryLimitExceededError = aot.QueryLimitExceededError
 type TableVerificationError = aot.TableVerificationError
 type TableMismatchIssue = aot.TableMismatchIssue
 type Bindings struct {
-	OrgID uuid.UUID
+	OrgID OrganizationID
 }
 type SQLRoot interface{ Bind(Bindings) SQLClient }
 
@@ -50,26 +50,53 @@ func (c client) Bind(bindings Bindings) Client {
 
 type Client interface {
 	WithTx(Tx) Client
+	// WithOptions returns a client with additional options.
+	WithOptions(...Option) Client
 	VerifyTables(context.Context) error
 	Organization() OrganizationClient
 	Report() ReportClient
 }
+type DecisionOperation = aot.DecisionOperation
+type DecisionOutcome = aot.DecisionOutcome
+type DecisionStart = aot.DecisionStart
+type DecisionEvent = aot.DecisionEvent
+type DecisionHook = aot.DecisionHook
+type DecisionObserver = aot.DecisionObserver
+
+const (
+	OpAuthorize    = aot.OpAuthorize
+	OpEnforce      = aot.OpEnforce
+	OpFilter       = aot.OpFilter
+	OpEnumerate    = aot.OpEnumerate
+	OutcomeAllowed = aot.OutcomeAllowed
+	OutcomeDenied  = aot.OutcomeDenied
+	OutcomeError   = aot.OutcomeError
+)
+
 type client struct {
 	db       aot.Adapter
 	bindings Bindings
-	denial   error
+	opts     aot.ClientOptions
 }
 
-type Option func(*client)
+type Option = aot.Option
 
-func WithDenialError(err error) Option {
-	return func(c *client) { c.denial = err }
+// WithDenialError sets the default error returned by Enforce on denial.
+func WithDenialError(err error) Option { return aot.WithDenialError(err) }
+
+// WithHook adds a decision hook to the client.
+func WithHook(hook DecisionHook) Option { return aot.WithHook(hook) }
+
+// WithObserver adds a callback for completed authorization operations.
+func WithObserver(observer DecisionObserver) Option { return aot.WithObserver(observer) }
+
+func (c client) WithOptions(options ...Option) Client {
+	c.opts = aot.ApplyOptions(c.opts, options...)
+	return c
 }
 func New(db DBTX, options ...Option) Root {
 	c := client{db: aotpgx.Wrap(db)}
-	for _, option := range options {
-		option(&c)
-	}
+	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
@@ -84,6 +111,7 @@ type callOptions struct {
 	limit, chunkSize            int
 	throw, truncate, correlated bool
 	denial, err                 error
+	hasContext                  bool
 	HasSessionRole              [][]string
 }
 type CallOption func(*callOptions)
@@ -116,7 +144,9 @@ func collectOptions(options []CallOption) callOptions {
 		HasSessionRole: make([][]string, 3),
 	}
 	for _, option := range options {
-		option(&call)
+		if option != nil {
+			option(&call)
+		}
 	}
 	if (call.throw || call.truncate) && call.limit < 1 {
 		call.err = fmt.Errorf("overflow requires a positive limit")
@@ -126,9 +156,9 @@ func collectOptions(options []CallOption) callOptions {
 }
 
 type HasSessionRoleContextRow struct {
-	Value1 uuid.UUID
+	Value1 UserID
 	Value2 string
-	Value3 uuid.UUID
+	Value3 OrganizationID
 }
 
 func WithHasSessionRole(rows []HasSessionRoleContextRow) CallOption {
@@ -156,20 +186,24 @@ func WithHasSessionRole(rows []HasSessionRoleContextRow) CallOption {
 	}
 	return func(c *callOptions) {
 		c.HasSessionRole = columns
+		c.hasContext = c.hasContext || len(rows) > 0
 		if inputErr != nil {
 			c.err = inputErr
 		}
 	}
 }
-func encodeIdentityOrganization(value uuid.UUID) (string, error) {
+
+type OrganizationID uuid.UUID
+
+func encodeIdentityOrganization(value OrganizationID) (string, error) {
 	id := uuid.UUID(value)
 	if id == uuid.Nil {
 		return "", fmt.Errorf("empty UUID")
 	}
 	return id.String(), nil
 }
-func decodeIdentityOrganization(term aot.GroundTerm) (uuid.UUID, error) {
-	var zero uuid.UUID
+func decodeIdentityOrganization(term aot.GroundTerm) (OrganizationID, error) {
+	var zero OrganizationID
 	if term.Tag() != "identity:Organization" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Organization", term.Tag())
 	}
@@ -177,17 +211,20 @@ func decodeIdentityOrganization(term aot.GroundTerm) (uuid.UUID, error) {
 	if err != nil || value.String() != term.Text() {
 		return zero, fmt.Errorf("invalid UUID %q", term.Text())
 	}
-	return uuid.UUID(value), nil
+	return OrganizationID(value), nil
 }
-func encodeIdentityReport(value uuid.UUID) (string, error) {
+
+type ReportID uuid.UUID
+
+func encodeIdentityReport(value ReportID) (string, error) {
 	id := uuid.UUID(value)
 	if id == uuid.Nil {
 		return "", fmt.Errorf("empty UUID")
 	}
 	return id.String(), nil
 }
-func decodeIdentityReport(term aot.GroundTerm) (uuid.UUID, error) {
-	var zero uuid.UUID
+func decodeIdentityReport(term aot.GroundTerm) (ReportID, error) {
+	var zero ReportID
 	if term.Tag() != "identity:Report" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Report", term.Tag())
 	}
@@ -195,17 +232,20 @@ func decodeIdentityReport(term aot.GroundTerm) (uuid.UUID, error) {
 	if err != nil || value.String() != term.Text() {
 		return zero, fmt.Errorf("invalid UUID %q", term.Text())
 	}
-	return uuid.UUID(value), nil
+	return ReportID(value), nil
 }
-func encodeIdentityUser(value uuid.UUID) (string, error) {
+
+type UserID uuid.UUID
+
+func encodeIdentityUser(value UserID) (string, error) {
 	id := uuid.UUID(value)
 	if id == uuid.Nil {
 		return "", fmt.Errorf("empty UUID")
 	}
 	return id.String(), nil
 }
-func decodeIdentityUser(term aot.GroundTerm) (uuid.UUID, error) {
-	var zero uuid.UUID
+func decodeIdentityUser(term aot.GroundTerm) (UserID, error) {
+	var zero UserID
 	if term.Tag() != "identity:User" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:User", term.Tag())
 	}
@@ -213,7 +253,7 @@ func decodeIdentityUser(term aot.GroundTerm) (uuid.UUID, error) {
 	if err != nil || value.String() != term.Text() {
 		return zero, fmt.Errorf("invalid UUID %q", term.Text())
 	}
-	return uuid.UUID(value), nil
+	return UserID(value), nil
 }
 func encodeScalarString(value string) (string, error) {
 	text := string(value)
@@ -266,12 +306,12 @@ const (
 )
 
 type OrganizationClient interface {
-	Authorize(ctx context.Context, actor uuid.UUID, action OrganizationAction, id uuid.UUID, opts ...CallOption) (bool, error)
+	Authorize(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, opts ...CallOption) (bool, error)
 }
 type clientOrganization struct{ c client }
 
 func (c client) Organization() OrganizationClient { return clientOrganization{c: c} }
-func (r clientOrganization) check(ctx context.Context, actor uuid.UUID, action OrganizationAction, id uuid.UUID, call callOptions) (bool, error) {
+func (r clientOrganization) check(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, call callOptions) (bool, error) {
 	if call.err != nil {
 		return false, call.err
 	}
@@ -297,8 +337,30 @@ func (r clientOrganization) check(ctx context.Context, actor uuid.UUID, action O
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientOrganization) Authorize(ctx context.Context, actor uuid.UUID, action OrganizationAction, id uuid.UUID, opts ...CallOption) (bool, error) {
-	return r.check(ctx, actor, action, id, collectOptions(opts))
+func (r clientOrganization) Authorize(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, opts ...CallOption) (allowed bool, err error) {
+	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
+		start.ResourceID = uuid.UUID(id).String()
+		start.Bindings = map[string]string{
+			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
+	return r.check(ctx, actor, action, id, call)
 }
 
 type ReportAction string
@@ -308,12 +370,12 @@ const (
 )
 
 type ReportSQLClient interface {
-	IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	IsAuthorizedSQL(actor UserID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
 }
 type sqlClientReport struct{ bindings Bindings }
 
 func (c sqlClient) Report() ReportSQLClient { return sqlClientReport{bindings: c.bindings} }
-func (r sqlClientReport) IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
+func (r sqlClientReport) IsAuthorizedSQL(actor UserID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error) {
 	call := collectOptions(opts)
 	if call.err != nil {
 		return SQLFragment{}, call.err
@@ -340,8 +402,8 @@ func (r sqlClientReport) IsAuthorizedSQL(actor uuid.UUID, action ReportAction, c
 }
 
 type ReportClient interface {
-	Authorize(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, opts ...CallOption) (bool, error)
-	IsAuthorizedSQL(actor uuid.UUID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
+	Authorize(ctx context.Context, actor UserID, action ReportAction, id ReportID, opts ...CallOption) (bool, error)
+	IsAuthorizedSQL(actor UserID, action ReportAction, col string, startParam int, opts ...CallOption) (SQLFragment, error)
 }
 type clientReport struct {
 	c client
@@ -351,7 +413,7 @@ type clientReport struct {
 func (c client) Report() ReportClient {
 	return clientReport{c: c, sqlClientReport: sqlClientReport{bindings: c.bindings}}
 }
-func (r clientReport) check(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, call callOptions) (bool, error) {
+func (r clientReport) check(ctx context.Context, actor UserID, action ReportAction, id ReportID, call callOptions) (bool, error) {
 	if call.err != nil {
 		return false, call.err
 	}
@@ -377,6 +439,28 @@ func (r clientReport) check(ctx context.Context, actor uuid.UUID, action ReportA
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientReport) Authorize(ctx context.Context, actor uuid.UUID, action ReportAction, id uuid.UUID, opts ...CallOption) (bool, error) {
-	return r.check(ctx, actor, action, id, collectOptions(opts))
+func (r clientReport) Authorize(ctx context.Context, actor UserID, action ReportAction, id ReportID, opts ...CallOption) (allowed bool, err error) {
+	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
+		start.ResourceID = uuid.UUID(id).String()
+		start.Bindings = map[string]string{
+			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
+	return r.check(ctx, actor, action, id, call)
 }

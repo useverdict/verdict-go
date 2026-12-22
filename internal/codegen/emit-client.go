@@ -87,17 +87,21 @@ func emitResource(p *printer, m *model, r resource) {
 		}
 	}
 	if slices.Contains(r.Operations, "authorize") {
-		p.line(`func (r client%s) %s {
-			return r.check(ctx, actor, action, id, collectOptions(opts))
-		}`, name, m.signature(r, "authorize", ""))
+		p.line("func (r client%s) %s {", name, decisionSignature(m, r, "authorize", ""))
+		p.line("call := collectOptions(opts)")
+		emitDecisionHooks(p, m, r, "authorize", "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+		p.line("return r.check(ctx, actor, action, id, call)\n}")
 	}
 	if slices.Contains(r.Operations, "enforce") {
-		p.line(`func (r client%s) %s {
-			call := collectOptions(opts)
-			allowed, err := r.check(ctx, actor, action, id, call)
+		p.line("func (r client%s) %s {", name, decisionSignature(m, r, "enforce", ""))
+		p.line("call := collectOptions(opts); var denied bool")
+		emitDecisionHooks(p, m, r, "enforce", "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+		p.line(`allowed, err := r.check(ctx, actor, action, id, call)
 			if allowed || err != nil { return err }
+			denied = true
 			if call.denial != nil { return call.denial }
-			if r.c.denial != nil { return r.c.denial }`, name, m.signature(r, "enforce", ""))
+			if r.c.opts.Denial != nil { return r.c.opts.Denial }`)
+
 		if len(r.Actors) == 1 {
 			p.line("kind := %q; actorID, _ := encode%s(actor)", entity(r.Actors[0]), codec(r.Actors[0]))
 		} else {
@@ -111,6 +115,9 @@ func emitResource(p *printer, m *model, r resource) {
 
 func emitOperation(p *printer, m *model, r resource, op string) {
 	sig := m.signature(r, op, "")
+	if op == "filter" || op == "enumerate" {
+		sig = decisionSignature(m, r, op, "")
+	}
 	if op == "authorize" {
 		sig = strings.Replace(sig, "Authorize(", "check(", 1)
 		sig = strings.Replace(sig, "opts ...CallOption", "call callOptions", 1)
@@ -125,10 +132,19 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	}
 	p.line("func (r %s%s) %s {", receiver, r.Name, sig)
 	if op == "filter" {
-		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
+		p.line("if len(ids) == 0 && len(r.c.opts.Hooks) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
 	if op != "authorize" {
 		p.line("call := collectOptions(opts)")
+	}
+	if op == "enumerate" {
+		p.line("var limited bool")
+	}
+	if op == "filter" || op == "enumerate" {
+		emitDecisionHooks(p, m, r, op, "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+	}
+	if op == "filter" {
+		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
 	p.line("if call.err != nil { return %scall.err }", zero)
 	if len(r.Actors) > 1 {
@@ -173,11 +189,11 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 		case "authorize":
 			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)
 		case "enumerate":
-			p.line(`result, truncated, err := aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
-				if err == nil && truncated && call.throw {
+			p.line(`result, limited, err = aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
+				if err == nil && limited && call.throw {
 					return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
 				}
-				return result, truncated && call.truncate, err`, template, args, r.Name)
+				return result, limited && call.truncate, err`, template, args, r.Name)
 		case "filter":
 			decoder := "decode" + r.Name + "Resource"
 			if c.NativeProjection {

@@ -50,26 +50,53 @@ func (c client) Bind(bindings Bindings) Client {
 
 type Client interface {
 	WithTx(Tx) Client
+	// WithOptions returns a client with additional options.
+	WithOptions(...Option) Client
 	VerifyTables(context.Context) error
 	Document() DocumentClient
 	Folder() FolderClient
 }
+type DecisionOperation = aot.DecisionOperation
+type DecisionOutcome = aot.DecisionOutcome
+type DecisionStart = aot.DecisionStart
+type DecisionEvent = aot.DecisionEvent
+type DecisionHook = aot.DecisionHook
+type DecisionObserver = aot.DecisionObserver
+
+const (
+	OpAuthorize    = aot.OpAuthorize
+	OpEnforce      = aot.OpEnforce
+	OpFilter       = aot.OpFilter
+	OpEnumerate    = aot.OpEnumerate
+	OutcomeAllowed = aot.OutcomeAllowed
+	OutcomeDenied  = aot.OutcomeDenied
+	OutcomeError   = aot.OutcomeError
+)
+
 type client struct {
 	db       aot.Adapter
 	bindings Bindings
-	denial   error
+	opts     aot.ClientOptions
 }
 
-type Option func(*client)
+type Option = aot.Option
 
-func WithDenialError(err error) Option {
-	return func(c *client) { c.denial = err }
+// WithDenialError sets the default error returned by Enforce on denial.
+func WithDenialError(err error) Option { return aot.WithDenialError(err) }
+
+// WithHook adds a decision hook to the client.
+func WithHook(hook DecisionHook) Option { return aot.WithHook(hook) }
+
+// WithObserver adds a callback for completed authorization operations.
+func WithObserver(observer DecisionObserver) Option { return aot.WithObserver(observer) }
+
+func (c client) WithOptions(options ...Option) Client {
+	c.opts = aot.ApplyOptions(c.opts, options...)
+	return c
 }
 func New(db DBTX, options ...Option) Root {
 	c := client{db: aotpgx.Wrap(db)}
-	for _, option := range options {
-		option(&c)
-	}
+	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
@@ -84,6 +111,7 @@ type callOptions struct {
 	limit, chunkSize            int
 	throw, truncate, correlated bool
 	denial, err                 error
+	hasContext                  bool
 	Emergency                   [][]string
 }
 type CallOption func(*callOptions)
@@ -116,13 +144,22 @@ func collectOptions(options []CallOption) callOptions {
 		Emergency: make([][]string, 2),
 	}
 	for _, option := range options {
-		option(&call)
+		if option != nil {
+			option(&call)
+		}
 	}
 	if (call.throw || call.truncate) && call.limit < 1 {
 		call.err = fmt.Errorf("overflow requires a positive limit")
 	}
 	call.limit = max(0, call.limit)
 	return call
+}
+
+// DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
+// Use it when implementing a test client.
+func DecisionCallMetadata(options ...CallOption) (hasContext bool, denial error) {
+	call := collectOptions(options)
+	return call.hasContext, call.denial
 }
 
 type EmergencyContextRow struct {
@@ -149,6 +186,7 @@ func WithEmergency(rows []EmergencyContextRow) CallOption {
 	}
 	return func(c *callOptions) {
 		c.Emergency = columns
+		c.hasContext = c.hasContext || len(rows) > 0
 		if inputErr != nil {
 			c.err = inputErr
 		}
@@ -508,8 +546,33 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) ([]string, bool, error) {
+func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) (result []string, truncated bool, err error) {
 	call := collectOptions(opts)
+	var limited bool
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.EnumeratedField = "resource"
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Truncated = limited
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = string(id)
+				}
+			}
+			finish(event)
+		}()
+	}
 	if call.err != nil {
 		return nil, false, call.err
 	}
@@ -525,25 +588,56 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 	_ = valueOrg
 	switch {
 	case kind == "ServiceAccount" && action == DocumentRead:
-		result, truncated, err := aot.Read(ctx, r.c.db, templates[1], []any{actorID, valueOrg}, call.limit, decodeDocumentResource)
-		if err == nil && truncated && call.throw {
+		result, limited, err = aot.Read(ctx, r.c.db, templates[1], []any{actorID, valueOrg}, call.limit, decodeDocumentResource)
+		if err == nil && limited && call.throw {
 			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
 		}
-		return result, truncated && call.truncate, err
+		return result, limited && call.truncate, err
 	case kind == "User" && action == DocumentRead:
-		result, truncated, err := aot.Read(ctx, r.c.db, templates[7], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, call.limit, decodeDocumentResource)
-		if err == nil && truncated && call.throw {
+		result, limited, err = aot.Read(ctx, r.c.db, templates[7], []any{actorID, valueOrg, aot.EncodeArray(call.Emergency[0]), aot.EncodeArray(call.Emergency[1])}, call.limit, decodeDocumentResource)
+		if err == nil && limited && call.throw {
 			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
 		}
-		return result, truncated && call.truncate, err
+		return result, limited && call.truncate, err
 	}
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) ([]string, error) {
-	if len(ids) == 0 {
+func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) (result []string, err error) {
+	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 {
 		return []string{}, nil
 	}
 	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		if len(ids) > 0 {
+			start.CandidateIDs = make([]string, len(ids))
+			for i, id := range ids {
+				start.CandidateIDs[i] = string(id)
+			}
+		}
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = string(id)
+				}
+			}
+			finish(event)
+		}()
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
 	if call.err != nil {
 		return nil, call.err
 	}
@@ -592,20 +686,65 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (bool, error) {
-	return r.check(ctx, actor, action, id, collectOptions(opts))
-}
-func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) error {
+func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ResourceID = string(id)
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
+	return r.check(ctx, actor, action, id, call)
+}
+func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) (err error) {
+	call := collectOptions(opts)
+	var denied bool
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ResourceID = string(id)
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if denied {
+				event.Outcome = aot.OutcomeDenied
+			}
+			event.Allowed = err == nil
+			finish(event)
+		}()
+	}
 	allowed, err := r.check(ctx, actor, action, id, call)
 	if allowed || err != nil {
 		return err
 	}
+	denied = true
 	if call.denial != nil {
 		return call.denial
 	}
-	if r.c.denial != nil {
-		return r.c.denial
+	if r.c.opts.Denial != nil {
+		return r.c.opts.Denial
 	}
 	kind, actorID, _ := actor.Identity()
 	resourceID, _ := encodeIdentityDocument(id)
@@ -698,8 +837,33 @@ func (r clientFolder) check(ctx context.Context, actor string, action FolderActi
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) ([]uuid.UUID, bool, error) {
+func (r clientFolder) Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) (result []uuid.UUID, truncated bool, err error) {
 	call := collectOptions(opts)
+	var limited bool
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		start.EnumeratedField = "resource"
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Truncated = limited
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = uuid.UUID(id).String()
+				}
+			}
+			finish(event)
+		}()
+	}
 	if call.err != nil {
 		return nil, false, call.err
 	}
@@ -716,19 +880,50 @@ func (r clientFolder) Enumerate(ctx context.Context, actor string, action Folder
 	_ = valueOrg
 	switch {
 	case kind == "User" && action == FolderRead:
-		result, truncated, err := aot.Read(ctx, r.c.db, templates[13], []any{actorID}, call.limit, decodeFolderResource)
-		if err == nil && truncated && call.throw {
+		result, limited, err = aot.Read(ctx, r.c.db, templates[13], []any{actorID}, call.limit, decodeFolderResource)
+		if err == nil && limited && call.throw {
 			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
 		}
-		return result, truncated && call.truncate, err
+		return result, limited && call.truncate, err
 	}
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) FilterIDs(ctx context.Context, actor string, action FolderAction, ids []uuid.UUID, opts ...CallOption) ([]uuid.UUID, error) {
-	if len(ids) == 0 {
+func (r clientFolder) FilterIDs(ctx context.Context, actor string, action FolderAction, ids []uuid.UUID, opts ...CallOption) (result []uuid.UUID, err error) {
+	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 {
 		return []uuid.UUID{}, nil
 	}
 	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		if len(ids) > 0 {
+			start.CandidateIDs = make([]string, len(ids))
+			for i, id := range ids {
+				start.CandidateIDs[i] = uuid.UUID(id).String()
+			}
+		}
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = uuid.UUID(id).String()
+				}
+			}
+			finish(event)
+		}()
+	}
+	if len(ids) == 0 {
+		return []uuid.UUID{}, nil
+	}
 	if call.err != nil {
 		return nil, call.err
 	}
@@ -765,6 +960,28 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 	}
 	return nil, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
-func (r clientFolder) Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (bool, error) {
-	return r.check(ctx, actor, action, id, collectOptions(opts))
+func (r clientFolder) Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (allowed bool, err error) {
+	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		start.ResourceID = uuid.UUID(id).String()
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
+	return r.check(ctx, actor, action, id, call)
 }

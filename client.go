@@ -21,10 +21,12 @@ import (
 
 // Config supplies program input, the database backend, and request defaults.
 type Config struct {
-	Program        string
-	Backend        Backend
-	Key            string
-	DefaultError   func(actor GroundTerm, action string, resource GroundTerm) error
+	Program      string
+	Backend      Backend
+	Key          string
+	DefaultError func(actor GroundTerm, action string, resource GroundTerm) error
+	// DecisionHooks observe authorization operations on clients created from this config.
+	DecisionHooks  []DecisionHook
 	RuntimeOptions *RuntimeOptions
 	// DefensiveCollation applies binary equality to text from nondeterministic collations.
 	DefensiveCollation bool
@@ -61,6 +63,7 @@ type preparedProgram struct {
 type AuthorizationClient struct {
 	*evaluationClient
 	defaultError func(GroundTerm, string, GroundTerm) error
+	hooks        []DecisionHook
 }
 
 type evaluationClient = GeneralClient
@@ -74,7 +77,7 @@ func NewAuthorizationClient(cfg Config) (*AuthorizationClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &AuthorizationClient{client, cfg.DefaultError}, nil
+	return (&AuthorizationClient{evaluationClient: client, defaultError: cfg.DefaultError}).WithDecisionHooks(cfg.DecisionHooks...), nil
 }
 
 func newClient(cfg Config, authorization bool) (*GeneralClient, error) {

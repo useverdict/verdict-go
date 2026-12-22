@@ -6,6 +6,7 @@ package fakeverdict
 
 import (
 	"context"
+	"errors"
 	"github.com/google/uuid"
 	"useverdict.dev/go/verdict/aot"
 	sdk "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdict"
@@ -51,9 +52,28 @@ func (f *Fake) Bind(bindings sdk.Bindings) sdk.Client {
 	return f
 }
 
+type fakeView struct {
+	*Fake
+	opts aot.ClientOptions
+}
+
+func (f *Fake) WithOptions(options ...sdk.Option) sdk.Client {
+	return (fakeView{Fake: f}).WithOptions(options...)
+}
 func (f *Fake) WithTx(tx sdk.Tx) sdk.Client {
-	f.Transactions = append(f.Transactions, tx)
-	return f
+	return (fakeView{Fake: f}).WithTx(tx)
+}
+func (v fakeView) WithOptions(options ...sdk.Option) sdk.Client {
+	v.opts = aot.ApplyOptions(v.opts, options...)
+	return v
+}
+func (v fakeView) WithTx(tx sdk.Tx) sdk.Client {
+	v.Transactions = append(v.Transactions, tx)
+	return v
+}
+func (v fakeView) Bind(bindings sdk.Bindings) sdk.Client {
+	v.Bindings = bindings
+	return v
 }
 func (f *Fake) VerifyTables(ctx context.Context) error {
 	if f.OnVerifyTables != nil {
@@ -61,6 +81,7 @@ func (f *Fake) VerifyTables(ctx context.Context) error {
 	}
 	return nil
 }
+func (v fakeView) Document() sdk.DocumentClient { return fakeDocument{v} }
 
 type grantDocument struct {
 	actor  sdk.DocumentActor
@@ -68,11 +89,11 @@ type grantDocument struct {
 	id     string
 	allow  bool
 }
-type fakeDocument struct{ *Fake }
+type fakeDocument struct{ fakeView }
 
 var _ sdk.DocumentClient = fakeDocument{}
 
-func (f *Fake) Document() sdk.DocumentClient { return fakeDocument{f} }
+func (f *Fake) Document() sdk.DocumentClient { return fakeDocument{fakeView{Fake: f}} }
 func AllowDocument(actor sdk.DocumentActor, action sdk.DocumentAction, id string) Grant {
 	return func(f *Fake) {
 		f.grantsDocument = append(f.grantsDocument, grantDocument{actor, action, id, true})
@@ -106,13 +127,69 @@ func (f fakeDocument) list(actor sdk.DocumentActor, action sdk.DocumentAction, a
 	}
 	return result
 }
-func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.CallOption) (bool, error) {
+func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.CallOption) (allowed bool, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ResourceID = string(id)
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
 	if f.OnDocumentAuthorize != nil {
 		return f.OnDocumentAuthorize(ctx, actor, action, id, opts...)
 	}
 	return f.decision(actor, action, id), nil
 }
-func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.EnforceOption) error {
+func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.EnforceOption) (err error) {
+	var hasContext bool
+	var denial error
+	var denied bool
+	if len(opts) > 0 {
+		hasContext, denial = sdk.DecisionCallMetadata(opts...)
+	}
+	if denial == nil {
+		denial = f.opts.Denial
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ResourceID = string(id)
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			var deniedErr *sdk.AuthorizationDeniedError
+			if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) {
+				event.Outcome = aot.OutcomeDenied
+			}
+			event.Allowed = err == nil
+			finish(event)
+		}()
+	}
 	if f.OnDocumentEnforce != nil {
 		return f.OnDocumentEnforce(ctx, actor, action, id, opts...)
 	}
@@ -123,19 +200,84 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 	if err != nil {
 		return err
 	}
+	denied = true
+	if denial != nil {
+		return denial
+	}
 	return aot.Denied(kind, actorID, string(action), "Document", string(id))
 }
-func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) ([]string, bool, error) {
+func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) (result []string, truncated bool, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.EnumeratedField = "resource"
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			var exceeded *sdk.EnumerationLimitExceededError
+			event.Truncated = truncated || errors.As(err, &exceeded)
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = string(id)
+				}
+			}
+			finish(event)
+		}()
+	}
 	if f.OnDocumentEnumerate != nil {
 		return f.OnDocumentEnumerate(ctx, actor, action, opts...)
 	}
 	return f.list(actor, action, true), false, nil
 }
-func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, ids []string, opts ...sdk.CallOption) ([]string, error) {
+func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, ids []string, opts ...sdk.CallOption) (result []string, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start.ActorKind, start.ActorID, _ = actor.Identity()
+		if len(ids) > 0 {
+			start.CandidateIDs = make([]string, len(ids))
+			for i, id := range ids {
+				start.CandidateIDs[i] = string(id)
+			}
+		}
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = string(id)
+				}
+			}
+			finish(event)
+		}()
+	}
 	if f.OnDocumentFilterIDs != nil {
 		return f.OnDocumentFilterIDs(ctx, actor, action, ids, opts...)
 	}
-	result := make([]string, 0, len(ids))
+	result = make([]string, 0, len(ids))
 	for _, id := range ids {
 		if f.decision(actor, action, id) {
 			result = append(result, id)
@@ -175,6 +317,7 @@ func (f fakeDocument) AuthorizedIDsSQL(actor sdk.DocumentActor, action sdk.Docum
 	}
 	return fragment, err
 }
+func (v fakeView) Folder() sdk.FolderClient { return fakeFolder{v} }
 
 type grantFolder struct {
 	actor  string
@@ -182,11 +325,11 @@ type grantFolder struct {
 	id     uuid.UUID
 	allow  bool
 }
-type fakeFolder struct{ *Fake }
+type fakeFolder struct{ fakeView }
 
 var _ sdk.FolderClient = fakeFolder{}
 
-func (f *Fake) Folder() sdk.FolderClient { return fakeFolder{f} }
+func (f *Fake) Folder() sdk.FolderClient { return fakeFolder{fakeView{Fake: f}} }
 func AllowFolder(actor string, action sdk.FolderAction, id uuid.UUID) Grant {
 	return func(f *Fake) {
 		f.grantsFolder = append(f.grantsFolder, grantFolder{actor, action, id, true})
@@ -220,23 +363,109 @@ func (f fakeFolder) list(actor string, action sdk.FolderAction, allow bool) []uu
 	}
 	return result
 }
-func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.FolderAction, id uuid.UUID, opts ...sdk.CallOption) (bool, error) {
+func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.FolderAction, id uuid.UUID, opts ...sdk.CallOption) (allowed bool, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		start.ResourceID = uuid.UUID(id).String()
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			event.Allowed = err == nil && allowed
+			if err == nil && !allowed {
+				event.Outcome = aot.OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
 	if f.OnFolderAuthorize != nil {
 		return f.OnFolderAuthorize(ctx, actor, action, id, opts...)
 	}
 	return f.decision(actor, action, id), nil
 }
-func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) ([]uuid.UUID, bool, error) {
+func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) (result []uuid.UUID, truncated bool, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		start.EnumeratedField = "resource"
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			var exceeded *sdk.EnumerationLimitExceededError
+			event.Truncated = truncated || errors.As(err, &exceeded)
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = uuid.UUID(id).String()
+				}
+			}
+			finish(event)
+		}()
+	}
 	if f.OnFolderEnumerate != nil {
 		return f.OnFolderEnumerate(ctx, actor, action, opts...)
 	}
 	return f.list(actor, action, true), false, nil
 }
-func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.FolderAction, ids []uuid.UUID, opts ...sdk.CallOption) ([]uuid.UUID, error) {
+func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.FolderAction, ids []uuid.UUID, opts ...sdk.CallOption) (result []uuid.UUID, err error) {
+	var hasContext bool
+	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
+		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	}
+	if len(f.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		if len(ids) > 0 {
+			start.CandidateIDs = make([]string, len(ids))
+			for i, id := range ids {
+				start.CandidateIDs[i] = uuid.UUID(id).String()
+			}
+		}
+		start.Bindings = map[string]string{
+			"org": string(f.Bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = uuid.UUID(id).String()
+				}
+			}
+			finish(event)
+		}()
+	}
 	if f.OnFolderFilterIDs != nil {
 		return f.OnFolderFilterIDs(ctx, actor, action, ids, opts...)
 	}
-	result := make([]uuid.UUID, 0, len(ids))
+	result = make([]uuid.UUID, 0, len(ids))
 	for _, id := range ids {
 		if f.decision(actor, action, id) {
 			result = append(result, id)
