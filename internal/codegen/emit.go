@@ -183,6 +183,14 @@ func (m *model) validateNames() error {
 		"WithOverflowTruncate", "WithChunkSize", "WithCorrelated", "WithDenied", "WithDenialError",
 		"AuthorizationDeniedError", "PostgresBackendError", "EnumerationLimitExceededError",
 		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue"}
+	if m.Config.Driver != "none" {
+		names = append(names, "DecisionOperation", "DecisionOutcome", "DecisionStart", "DecisionEvent",
+			"DecisionHook", "DecisionObserver", "OpAuthorize", "OpEnforce", "OpFilter", "OpEnumerate",
+			"OutcomeAllowed", "OutcomeDenied", "OutcomeError", "WithHook", "WithObserver")
+		if m.Config.EmitTestFake {
+			names = append(names, "DecisionCallMetadata")
+		}
+	}
 	if m.Config.Driver == "stdsql" {
 		names = append(names, "NewConn", "NewTx")
 	}
@@ -334,6 +342,8 @@ func emitInterfaces(p *printer, m *model, d driver) {
 	}
 	p.line(`type Client interface {
 		WithTx(Tx) Client
+		// WithOptions returns a client with additional options.
+		WithOptions(...Option) Client
 		VerifyTables(context.Context) error`)
 	for _, r := range m.Resources {
 		p.line("%s() %sClient", r.Name, r.Name)
@@ -342,21 +352,48 @@ func emitInterfaces(p *printer, m *model, d driver) {
 		p.line("%s", m.querySignature(q, ""))
 	}
 	p.line("}")
-	p.line(`type client struct {
+	p.line(`type DecisionOperation = aot.DecisionOperation
+	type DecisionOutcome = aot.DecisionOutcome
+	type DecisionStart = aot.DecisionStart
+	type DecisionEvent = aot.DecisionEvent
+	type DecisionHook = aot.DecisionHook
+	type DecisionObserver = aot.DecisionObserver
+
+	const (
+		OpAuthorize = aot.OpAuthorize
+		OpEnforce = aot.OpEnforce
+		OpFilter = aot.OpFilter
+		OpEnumerate = aot.OpEnumerate
+		OutcomeAllowed = aot.OutcomeAllowed
+		OutcomeDenied = aot.OutcomeDenied
+		OutcomeError = aot.OutcomeError
+	)
+
+	type client struct {
 		db aot.Adapter
 		bindings Bindings
-		denial error
+		opts aot.ClientOptions
 	}
 
-	type Option func(*client)
+	type Option = aot.Option
 
-	func WithDenialError(err error) Option {
-		return func(c *client) { c.denial = err }
+	// WithDenialError sets the default error returned by Enforce on denial.
+	func WithDenialError(err error) Option { return aot.WithDenialError(err) }
+
+	// WithHook adds a decision hook to the client.
+	func WithHook(hook DecisionHook) Option { return aot.WithHook(hook) }
+
+	// WithObserver adds a callback for completed authorization operations.
+	func WithObserver(observer DecisionObserver) Option { return aot.WithObserver(observer) }
+
+	func (c client) WithOptions(options ...Option) Client {
+		c.opts = aot.ApplyOptions(c.opts, options...)
+		return c
 	}`)
 	constructor := func(name, arg, adapter string) {
 		p.line(`func %s(%s, options ...Option) %s {
 			c := client{db: %s}
-			for _, option := range options { option(&c) }
+			c.opts = aot.ApplyOptions(c.opts, options...)
 			return c
 		}`, name, arg, root, adapter)
 	}
@@ -398,6 +435,9 @@ func emitOptions(p *printer, m *model) {
 		limit, chunkSize int
 		throw, truncate, correlated bool
 		denial, err error`)
+	if m.Config.Driver != "none" {
+		p.line("hasContext bool")
+	}
 	for _, key := range sortedKeys(m.Context) {
 		p.line("%s [][]string", m.Context[key].Name)
 	}
@@ -432,14 +472,26 @@ func emitOptions(p *printer, m *model) {
 		ctx := m.Context[key]
 		p.line("%s: make([][]string, %d),", ctx.Name, max(1, len(ctx.Terms)))
 	}
-	p.line(`}
-		for _, option := range options { option(&call) }
-		if (call.throw || call.truncate) && call.limit < 1 {
+	p.line("}")
+	if m.Config.Driver != "none" {
+		p.line("for _, option := range options { if option != nil { option(&call) } }")
+	} else {
+		p.line("for _, option := range options { option(&call) }")
+	}
+	p.line(`if (call.throw || call.truncate) && call.limit < 1 {
 			call.err = fmt.Errorf("overflow requires a positive limit")
 		}
 		call.limit = max(0, call.limit)
 		return call
 	}`)
+	if m.Config.Driver != "none" && m.Config.EmitTestFake {
+		p.line(`// DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
+		// Use it when implementing a test client.
+		func DecisionCallMetadata(options ...CallOption) (hasContext bool, denial error) {
+			call := collectOptions(options)
+			return call.hasContext, call.denial
+		}`)
+	}
 	for _, key := range sortedKeys(m.Context) {
 		ctx := m.Context[key]
 		row := "struct{}"
@@ -472,11 +524,11 @@ func emitOptions(p *printer, m *model) {
 			}
 			p.line("}")
 		}
-		p.line(`return func(c *callOptions) {
-			c.%s = columns
-			if inputErr != nil { c.err = inputErr }
+		p.line("return func(c *callOptions) { c.%s = columns", ctx.Name)
+		if m.Config.Driver != "none" {
+			p.line("c.hasContext = c.hasContext || len(rows) > 0")
 		}
-		}`, ctx.Name)
+		p.line("if inputErr != nil { c.err = inputErr }\n}\n}")
 	}
 }
 

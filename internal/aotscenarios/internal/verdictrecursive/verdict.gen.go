@@ -38,25 +38,52 @@ func (c client) Bind(bindings Bindings) Client {
 
 type Client interface {
 	WithTx(Tx) Client
+	// WithOptions returns a client with additional options.
+	WithOptions(...Option) Client
 	VerifyTables(context.Context) error
 	Folder() FolderClient
 }
+type DecisionOperation = aot.DecisionOperation
+type DecisionOutcome = aot.DecisionOutcome
+type DecisionStart = aot.DecisionStart
+type DecisionEvent = aot.DecisionEvent
+type DecisionHook = aot.DecisionHook
+type DecisionObserver = aot.DecisionObserver
+
+const (
+	OpAuthorize    = aot.OpAuthorize
+	OpEnforce      = aot.OpEnforce
+	OpFilter       = aot.OpFilter
+	OpEnumerate    = aot.OpEnumerate
+	OutcomeAllowed = aot.OutcomeAllowed
+	OutcomeDenied  = aot.OutcomeDenied
+	OutcomeError   = aot.OutcomeError
+)
+
 type client struct {
 	db       aot.Adapter
 	bindings Bindings
-	denial   error
+	opts     aot.ClientOptions
 }
 
-type Option func(*client)
+type Option = aot.Option
 
-func WithDenialError(err error) Option {
-	return func(c *client) { c.denial = err }
+// WithDenialError sets the default error returned by Enforce on denial.
+func WithDenialError(err error) Option { return aot.WithDenialError(err) }
+
+// WithHook adds a decision hook to the client.
+func WithHook(hook DecisionHook) Option { return aot.WithHook(hook) }
+
+// WithObserver adds a callback for completed authorization operations.
+func WithObserver(observer DecisionObserver) Option { return aot.WithObserver(observer) }
+
+func (c client) WithOptions(options ...Option) Client {
+	c.opts = aot.ApplyOptions(c.opts, options...)
+	return c
 }
 func New(db DBTX, options ...Option) Root {
 	c := client{db: aotpgx.Wrap(db)}
-	for _, option := range options {
-		option(&c)
-	}
+	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
@@ -71,6 +98,7 @@ type callOptions struct {
 	limit, chunkSize            int
 	throw, truncate, correlated bool
 	denial, err                 error
+	hasContext                  bool
 	Emergency                   [][]string
 }
 type CallOption func(*callOptions)
@@ -103,7 +131,9 @@ func collectOptions(options []CallOption) callOptions {
 		Emergency: make([][]string, 2),
 	}
 	for _, option := range options {
-		option(&call)
+		if option != nil {
+			option(&call)
+		}
 	}
 	if (call.throw || call.truncate) && call.limit < 1 {
 		call.err = fmt.Errorf("overflow requires a positive limit")
@@ -136,6 +166,7 @@ func WithEmergency(rows []EmergencyContextRow) CallOption {
 	}
 	return func(c *callOptions) {
 		c.Emergency = columns
+		c.hasContext = c.hasContext || len(rows) > 0
 		if inputErr != nil {
 			c.err = inputErr
 		}
@@ -294,11 +325,42 @@ func decodeFolderNativeResource(rows aot.Rows) (string, error) {
 	}
 	return string(value), nil
 }
-func (r clientFolder) FilterIDs(ctx context.Context, actor string, action FolderAction, ids []string, opts ...CallOption) ([]string, error) {
-	if len(ids) == 0 {
+func (r clientFolder) FilterIDs(ctx context.Context, actor string, action FolderAction, ids []string, opts ...CallOption) (result []string, err error) {
+	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 {
 		return []string{}, nil
 	}
 	call := collectOptions(opts)
+	if len(r.c.opts.Hooks) > 0 {
+		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
+		start.ActorKind, start.ActorID = "User", string(actor)
+		if len(ids) > 0 {
+			start.CandidateIDs = make([]string, len(ids))
+			for i, id := range ids {
+				start.CandidateIDs[i] = string(id)
+			}
+		}
+		start.Bindings = map[string]string{
+			"org": string(r.c.bindings.Org),
+		}
+		var finish func(aot.DecisionEvent)
+		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
+		defer func() {
+			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			if err != nil {
+				event.Outcome = aot.OutcomeError
+			}
+			if len(result) > 0 {
+				event.AllowedIDs = make([]string, len(result))
+				for i, id := range result {
+					event.AllowedIDs[i] = string(id)
+				}
+			}
+			finish(event)
+		}()
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
+	}
 	if call.err != nil {
 		return nil, call.err
 	}

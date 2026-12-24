@@ -49,7 +49,7 @@ INSERT INTO reports VALUES
 	otherOrg := uuid.MustParse("c0000000-0000-0000-0000-000000000002")
 	report := uuid.MustParse("b0000000-0000-0000-0000-000000000001")
 	otherReport := uuid.MustParse("b0000000-0000-0000-0000-000000000002")
-	generated := sdk.New(conn).Bind(sdk.Bindings{OrgID: org})
+	generated := sdk.New(conn).Bind(sdk.Bindings{OrgID: sdk.OrganizationID(org)})
 	bindings := func(id string) map[string]verdict.GroundTerm {
 		return map[string]verdict.GroundTerm{"org_id": verdict.Identity("Organization", id)}
 	}
@@ -70,9 +70,9 @@ INSERT INTO reports VALUES
 		{"unrecognized role", active, org, "org:observer", false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			rows := sdk.WithHasSessionRole([]sdk.HasSessionRoleContextRow{{Value1: tc.actor, Value2: tc.role, Value3: org}})
+			rows := sdk.WithHasSessionRole([]sdk.HasSessionRoleContextRow{{Value1: sdk.UserID(tc.actor), Value2: tc.role, Value3: sdk.OrganizationID(org)}})
 			trace.sql = nil
-			got, err := generated.Organization().Authorize(ctx, tc.actor, sdk.OrganizationAccess, tc.org, rows)
+			got, err := generated.Organization().Authorize(ctx, sdk.UserID(tc.actor), sdk.OrganizationAccess, sdk.OrganizationID(tc.org), rows)
 			if err != nil || got != tc.allowed {
 				t.Fatalf("generated organization Authorize = %v, %v; want %t", got, err, tc.allowed)
 			}
@@ -116,11 +116,11 @@ INSERT INTO reports VALUES
 		}
 	})
 
-	rows := sdk.WithHasSessionRole([]sdk.HasSessionRoleContextRow{{Value1: active, Value2: "org:admin", Value3: org}})
+	rows := sdk.WithHasSessionRole([]sdk.HasSessionRoleContextRow{{Value1: sdk.UserID(active), Value2: "org:admin", Value3: sdk.OrganizationID(org)}})
 	facts := []verdict.Fact{roleFact(active.String(), "org:admin", org.String())}
 	for _, id := range []uuid.UUID{report, otherReport} {
 		want := id == report
-		got, err := generated.Report().Authorize(ctx, active, sdk.ReportRead, id, rows)
+		got, err := generated.Report().Authorize(ctx, sdk.UserID(active), sdk.ReportRead, sdk.ReportID(id), rows)
 		if err != nil || got != want {
 			t.Fatalf("generated Report.Authorize(%s) = %v, %v; want %t", id, got, err, want)
 		}
@@ -139,7 +139,7 @@ INSERT INTO reports VALUES
 		if correlated {
 			opts = append(opts, sdk.WithCorrelated())
 		}
-		fragment, err := generated.Report().IsAuthorizedSQL(active, sdk.ReportRead, "r.id", 2, opts...)
+		fragment, err := generated.Report().IsAuthorizedSQL(sdk.UserID(active), sdk.ReportRead, "r.id", 2, opts...)
 		if err != nil {
 			t.Fatal(err)
 		}

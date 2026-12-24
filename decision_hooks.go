@@ -1,0 +1,89 @@
+package verdict
+
+import (
+	"context"
+
+	"useverdict.dev/go/verdict/aot"
+	"useverdict.dev/go/verdict/internal/db"
+)
+
+// DecisionOperation identifies an authorization operation.
+type DecisionOperation = aot.DecisionOperation
+
+// DecisionOutcome describes the result of an authorization operation.
+type DecisionOutcome = aot.DecisionOutcome
+
+// DecisionStart describes an authorization operation before it runs.
+type DecisionStart = aot.DecisionStart
+
+// DecisionEvent describes a completed authorization operation.
+type DecisionEvent = aot.DecisionEvent
+
+// DecisionHook observes an authorization operation.
+type DecisionHook = aot.DecisionHook
+
+// DecisionObserver observes a completed authorization operation.
+type DecisionObserver = aot.DecisionObserver
+
+const (
+	OpAuthorize    = aot.OpAuthorize
+	OpEnforce      = aot.OpEnforce
+	OpFilter       = aot.OpFilter
+	OpEnumerate    = aot.OpEnumerate
+	OutcomeAllowed = aot.OutcomeAllowed
+	OutcomeDenied  = aot.OutcomeDenied
+	OutcomeError   = aot.OutcomeError
+)
+
+// WithDecisionHooks returns a client with additional hooks.
+func (c *AuthorizationClient) WithDecisionHooks(hooks ...DecisionHook) *AuthorizationClient {
+	clone := *c
+	clone.hooks = append([]DecisionHook(nil), c.hooks...)
+	for _, h := range hooks {
+		if !db.IsNil(h) {
+			clone.hooks = append(clone.hooks, h)
+		}
+	}
+	return &clone
+}
+
+// WithDecisionObservers returns a client with additional observers.
+func (c *AuthorizationClient) WithDecisionObservers(observers ...DecisionObserver) *AuthorizationClient {
+	var hooks []DecisionHook
+	for _, observer := range observers {
+		if observer != nil {
+			hooks = append(hooks, observer)
+		}
+	}
+	return c.WithDecisionHooks(hooks...)
+}
+
+func (c *AuthorizationClient) decisionStart(ctx context.Context, o options, start DecisionStart) (context.Context, func(DecisionEvent)) {
+	hooks := c.hooks
+	if len(o.hooks) > 0 {
+		hooks = append(append([]DecisionHook(nil), hooks...), o.hooks...)
+	}
+	if len(o.runtime) > 0 {
+		start.Bindings = make(map[string]string, len(o.runtime))
+		for k, v := range o.runtime {
+			start.Bindings[k] = v.Text()
+		}
+	}
+	start.HasContext = len(o.context) > 0
+	return aot.StartHooks(ctx, hooks, start)
+}
+
+func (c *AuthorizationClient) startFilterDecision(ctx context.Context, o options, actor GroundTerm, action string, keys []GroundTerm) (context.Context, func(DecisionEvent)) {
+	start := DecisionStart{Operation: OpFilter, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action}
+	if len(keys) > 0 {
+		start.ResourceKind = keys[0].IdentityType()
+		start.CandidateIDs = make([]string, len(keys))
+		for i, key := range keys {
+			start.CandidateIDs[i] = key.Text()
+			if key.IdentityType() != start.ResourceKind {
+				start.ResourceKind = ""
+			}
+		}
+	}
+	return c.decisionStart(ctx, o, start)
+}

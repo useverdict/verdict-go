@@ -1,5 +1,7 @@
 package verdict
 
+import "useverdict.dev/go/verdict/internal/db"
+
 // Overflow selects the result when a positive limit excludes additional matches.
 type Overflow uint8
 
@@ -10,6 +12,7 @@ const (
 )
 
 type options struct {
+	hooks        []DecisionHook
 	context      []Fact
 	runtime      map[string]GroundTerm
 	sqlRuntime   map[string]string
@@ -84,7 +87,7 @@ func WithMapResource[T any](mapper func(T) GroundTerm) FilterOption[T] {
 	return FilterOption[T]{func(o *filterOptions[T]) { o.mapResource = mapper }}
 }
 
-// WithFilterOptions supplies per-call adapter, context, and runtime options to Filter.
+// WithFilterOptions passes call options, including decision hooks, to Filter.
 func WithFilterOptions[T any](opts ...CallOption) FilterOption[T] {
 	return FilterOption[T]{func(o *filterOptions[T]) {
 		for _, opt := range opts {
@@ -104,4 +107,21 @@ func collect(opts []applyOption) options {
 		opt.apply(&result)
 	}
 	return result
+}
+
+// WithDecisionHook adds a hook to one authorization call.
+func WithDecisionHook(hook DecisionHook) CallOption {
+	return optionFunc(func(o *options) {
+		if !db.IsNil(hook) {
+			o.hooks = append(o.hooks, hook)
+		}
+	})
+}
+
+// WithDecisionObserver adds an observer to one authorization call.
+func WithDecisionObserver(observer DecisionObserver) CallOption {
+	if observer == nil {
+		return optionFunc(func(*options) {})
+	}
+	return WithDecisionHook(observer)
 }

@@ -10,17 +10,53 @@ import (
 )
 
 // Authorize checks whether an actor may perform an action on a resource.
-func (c *AuthorizationClient) Authorize(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...CallOption) (bool, error) {
-	return c.Check(ctx, authorizationQuery(actor, String(action), resource), opts...)
+func (c *AuthorizationClient) Authorize(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...CallOption) (allowed bool, err error) {
+	o := collect(opts)
+	if len(c.hooks)+len(o.hooks) > 0 {
+		start := DecisionStart{Operation: OpAuthorize, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action, ResourceKind: resource.IdentityType(), ResourceID: resource.Text()}
+		var finish func(DecisionEvent)
+		ctx, finish = c.decisionStart(ctx, o, start)
+		defer func() {
+			event := DecisionEvent{Allowed: allowed && err == nil, Err: err}
+			if err != nil {
+				event.Outcome = OutcomeError
+			} else if allowed {
+				event.Outcome = OutcomeAllowed
+			} else {
+				event.Outcome = OutcomeDenied
+			}
+			finish(event)
+		}()
+	}
+	return c.check(ctx, evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check), o)
 }
 
 // Enforce evaluates authorization and returns a configured error on denial.
-func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...EnforceOption) error {
-	allowed, err := c.Authorize(ctx, actor, action, resource, opts...)
-	if err != nil || allowed {
-		return err
+func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...EnforceOption) (err error) {
+	o := collect(opts)
+	var allowed bool
+	var evaluationErr error
+	if len(c.hooks)+len(o.hooks) > 0 {
+		start := DecisionStart{Operation: OpEnforce, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action, ResourceKind: resource.IdentityType(), ResourceID: resource.Text()}
+		var finish func(DecisionEvent)
+		ctx, finish = c.decisionStart(ctx, o, start)
+		defer func() {
+			event := DecisionEvent{Allowed: allowed && err == nil, Err: err}
+			if evaluationErr != nil {
+				event.Outcome = OutcomeError
+			} else if allowed {
+				event.Outcome = OutcomeAllowed
+			} else {
+				event.Outcome = OutcomeDenied
+			}
+			finish(event)
+		}()
 	}
-	factory := collect(opts).enforceError
+	allowed, evaluationErr = c.check(ctx, evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check), o)
+	if evaluationErr != nil || allowed {
+		return evaluationErr
+	}
+	factory := o.enforceError
 	if factory == nil {
 		factory = c.defaultError
 	}
@@ -58,8 +94,53 @@ type EnumerateResult struct {
 }
 
 // Enumerate projects the finite distinct values for one authorization argument.
-func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, resource EnumArg, opts ...EnumerateOption) (EnumerateResult, error) {
+func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, resource EnumArg, opts ...EnumerateOption) (result EnumerateResult, err error) {
 	o := collect(opts)
+	var limited bool
+	if len(c.hooks)+len(o.hooks) > 0 {
+		start := DecisionStart{Operation: OpEnumerate}
+		for i, arg := range []EnumArg{actor, action, resource} {
+			switch v := arg.(type) {
+			case placeholder:
+				switch i {
+				case 0:
+					start.EnumeratedField = "actor"
+					start.ActorKind = string(v)
+				case 1:
+					start.EnumeratedField = "action"
+					start.Action = string(v)
+				case 2:
+					start.EnumeratedField = "resource"
+					start.ResourceKind = string(v)
+				}
+			case GroundTerm:
+				switch i {
+				case 0:
+					start.ActorKind, start.ActorID = v.IdentityType(), v.Text()
+				case 1:
+					start.Action = v.Text()
+				case 2:
+					start.ResourceKind, start.ResourceID = v.IdentityType(), v.Text()
+				}
+			case string:
+				if i == 1 {
+					start.Action = v
+				}
+			}
+		}
+		var finish func(DecisionEvent)
+		ctx, finish = c.decisionStart(ctx, o, start)
+		defer func() {
+			event := DecisionEvent{Outcome: OutcomeAllowed, Truncated: limited, Err: err}
+			if err != nil {
+				event.Outcome = OutcomeError
+			}
+			for _, v := range result.Values {
+				event.AllowedIDs = append(event.AllowedIDs, v.Text())
+			}
+			finish(event)
+		}()
+	}
 	limit, err := requestLimit(o)
 	if err != nil {
 		return EnumerateResult{}, err
@@ -104,8 +185,9 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 	if err != nil {
 		return EnumerateResult{}, err
 	}
-	result := EnumerateResult{Values: make([]GroundTerm, 0, len(bindings))}
+	result = EnumerateResult{Values: make([]GroundTerm, 0, len(bindings))}
 	if o.limit > 0 && len(bindings) > o.limit {
+		limited = true
 		if o.overflow == OverflowThrow {
 			return EnumerateResult{}, &EnumerationLimitExceededError{Limit: o.limit}
 		}
@@ -119,11 +201,28 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 }
 
 // Filter keeps authorized items in caller order, preserving duplicates.
-func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm, action string, items []T, opts ...FilterOption[T]) ([]T, error) {
-	result := make([]T, 0, len(items))
+func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm, action string, items []T, opts ...FilterOption[T]) (result []T, err error) {
+	result = make([]T, 0, len(items))
 	o := filterOptions[T]{chunkSize: 100}
 	for _, opt := range opts {
 		opt.apply(&o)
+	}
+	hasHooks := len(c.hooks)+len(o.hooks) > 0
+	var finish func(DecisionEvent)
+	var keys []GroundTerm
+	var mapped int
+	var allowedIDs []string
+	if hasHooks {
+		defer func() {
+			if finish == nil {
+				_, finish = c.startFilterDecision(ctx, o.options, actor, action, keys[:mapped])
+			}
+			event := DecisionEvent{Outcome: OutcomeAllowed, AllowedIDs: allowedIDs, Err: err}
+			if err != nil {
+				event.Outcome = OutcomeError
+			}
+			finish(event)
+		}()
 	}
 	if o.chunkSize < 1 {
 		return nil, engine.Invalid("invalid-chunk-size", "filter chunk size must be positive")
@@ -137,7 +236,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	if len(items) == 0 {
 		return result, nil
 	}
-	keys := make([]GroundTerm, len(items))
+	keys = make([]GroundTerm, len(items))
 	var candidates []GroundTerm
 	seen := make(map[GroundTerm]bool)
 	for i, item := range items {
@@ -146,6 +245,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		} else {
 			key, ok := any(item).(GroundTerm)
 			if !ok {
+				mapped = i
 				return nil, engine.Invalid("missing-resource-mapper", "filter requires a resource mapper for application items")
 			}
 			keys[i] = key
@@ -154,6 +254,9 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 			candidates = append(candidates, keys[i])
 			seen[keys[i]] = true
 		}
+	}
+	if hasHooks {
+		ctx, finish = c.startFilterDecision(ctx, o.options, actor, action, keys)
 	}
 	session, err := c.bind(o.options)
 	if err != nil {
@@ -198,6 +301,9 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	for i, item := range items {
 		if allowed[keys[i]] {
 			result = append(result, item)
+			if hasHooks {
+				allowedIDs = append(allowedIDs, keys[i].Text())
+			}
 		}
 	}
 	return result, nil

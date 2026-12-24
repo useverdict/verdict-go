@@ -4,6 +4,7 @@ go:
   package: verdictcontext
   out: ../internal/verdictcontext
   uuid_type: google/uuid
+  id_types: newtype
   sql_comments: true
   authorize:
     Organization:

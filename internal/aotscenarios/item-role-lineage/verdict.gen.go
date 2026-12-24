@@ -26,26 +26,53 @@ type Bindings struct {
 }
 type Client interface {
 	WithTx(Tx) Client
+	// WithOptions returns a client with additional options.
+	WithOptions(...Option) Client
 	VerifyTables(context.Context) error
 	SameKeyFolder(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error)
 	DistinctShareRows(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error)
 }
+type DecisionOperation = aot.DecisionOperation
+type DecisionOutcome = aot.DecisionOutcome
+type DecisionStart = aot.DecisionStart
+type DecisionEvent = aot.DecisionEvent
+type DecisionHook = aot.DecisionHook
+type DecisionObserver = aot.DecisionObserver
+
+const (
+	OpAuthorize    = aot.OpAuthorize
+	OpEnforce      = aot.OpEnforce
+	OpFilter       = aot.OpFilter
+	OpEnumerate    = aot.OpEnumerate
+	OutcomeAllowed = aot.OutcomeAllowed
+	OutcomeDenied  = aot.OutcomeDenied
+	OutcomeError   = aot.OutcomeError
+)
+
 type client struct {
 	db       aot.Adapter
 	bindings Bindings
-	denial   error
+	opts     aot.ClientOptions
 }
 
-type Option func(*client)
+type Option = aot.Option
 
-func WithDenialError(err error) Option {
-	return func(c *client) { c.denial = err }
+// WithDenialError sets the default error returned by Enforce on denial.
+func WithDenialError(err error) Option { return aot.WithDenialError(err) }
+
+// WithHook adds a decision hook to the client.
+func WithHook(hook DecisionHook) Option { return aot.WithHook(hook) }
+
+// WithObserver adds a callback for completed authorization operations.
+func WithObserver(observer DecisionObserver) Option { return aot.WithObserver(observer) }
+
+func (c client) WithOptions(options ...Option) Client {
+	c.opts = aot.ApplyOptions(c.opts, options...)
+	return c
 }
 func New(db DBTX, options ...Option) Client {
 	c := client{db: aotpgx.Wrap(db)}
-	for _, option := range options {
-		option(&c)
-	}
+	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
@@ -60,6 +87,7 @@ type callOptions struct {
 	limit, chunkSize            int
 	throw, truncate, correlated bool
 	denial, err                 error
+	hasContext                  bool
 }
 type CallOption func(*callOptions)
 type EnumerateOption = CallOption
@@ -89,7 +117,9 @@ func WithDenied(err error) EnforceOption {
 func collectOptions(options []CallOption) callOptions {
 	call := callOptions{chunkSize: 100}
 	for _, option := range options {
-		option(&call)
+		if option != nil {
+			option(&call)
+		}
 	}
 	if (call.throw || call.truncate) && call.limit < 1 {
 		call.err = fmt.Errorf("overflow requires a positive limit")

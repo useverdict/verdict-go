@@ -18,6 +18,7 @@ const outerColumn = `"verdict_aot_outer"."verdict_aot_input"`
 
 type parameter struct {
 	Name     string
+	Original string
 	Tag      string
 	Entities []string
 }
@@ -165,7 +166,7 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 	}
 	for _, name := range sortedKeys(shared) {
 		if shared[name] {
-			b.Bindings = append(b.Bindings, parameter{Name: goName(name), Tag: program.RuntimeTypes[name]})
+			b.Bindings = append(b.Bindings, parameter{Name: goName(name), Original: name, Tag: program.RuntimeTypes[name]})
 		}
 	}
 	for _, name := range sortedKeys(cfg.Authorize) {
@@ -175,7 +176,7 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 		}
 		b.Resources = append(b.Resources, resource)
 	}
-	names := []string{"WithTx", "VerifyTables", "Bind"}
+	names := []string{"WithTx", "WithOptions", "VerifyTables", "Bind"}
 	for _, resource := range b.Resources {
 		names = append(names, resource.Name)
 	}
