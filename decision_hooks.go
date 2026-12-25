@@ -62,7 +62,7 @@ func (c *AuthorizationClient) WithDecisionObservers(observers ...DecisionObserve
 	return c.WithDecisionHooks(hooks...)
 }
 
-func (c *AuthorizationClient) decisionStart(ctx context.Context, o options, start DecisionStart) (context.Context, func(DecisionEvent)) {
+func (c *AuthorizationClient) decisionStart(ctx context.Context, o options, start *DecisionStart) (context.Context, func(DecisionEvent)) {
 	hooks := c.hooks
 	if len(o.hooks) > 0 {
 		hooks = append(append([]DecisionHook(nil), hooks...), o.hooks...)
@@ -74,10 +74,10 @@ func (c *AuthorizationClient) decisionStart(ctx context.Context, o options, star
 		}
 	}
 	start.HasContext = len(o.context) > 0
-	return aot.StartHooks(ctx, hooks, start)
+	return aot.StartHooks(ctx, hooks, *start)
 }
 
-func (c *AuthorizationClient) startFilterDecision(ctx context.Context, o options, actor GroundTerm, action string, keys []GroundTerm) (context.Context, func(DecisionEvent)) {
+func filterDecisionStart(actor GroundTerm, action string, keys []GroundTerm) DecisionStart {
 	start := DecisionStart{Operation: OpFilter, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action}
 	if len(keys) > 0 {
 		start.ResourceKind = keys[0].IdentityType()
@@ -89,7 +89,7 @@ func (c *AuthorizationClient) startFilterDecision(ctx context.Context, o options
 			}
 		}
 	}
-	return c.decisionStart(ctx, o, start)
+	return start
 }
 
 func decisionID(term GroundTerm) DecisionID {

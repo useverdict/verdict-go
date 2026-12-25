@@ -27,7 +27,9 @@ type Config struct {
 	Key          string
 	DefaultError func(actor GroundTerm, action string, resource GroundTerm) error
 	// DecisionHooks observe authorization operations on clients created from this config.
-	DecisionHooks  []DecisionHook
+	DecisionHooks []DecisionHook
+	// DecisionGuards can deny authorization operations before SQL runs.
+	DecisionGuards []DecisionGuard
 	RuntimeOptions *RuntimeOptions
 	// DefensiveCollation applies binary equality to text from nondeterministic collations.
 	DefensiveCollation bool
@@ -65,6 +67,7 @@ type AuthorizationClient struct {
 	*evaluationClient
 	defaultError func(GroundTerm, string, GroundTerm) error
 	hooks        []DecisionHook
+	guards       []DecisionGuard
 }
 
 type evaluationClient = GeneralClient
@@ -78,7 +81,7 @@ func NewAuthorizationClient(cfg Config) (*AuthorizationClient, error) {
 	if err != nil {
 		return nil, err
 	}
-	return (&AuthorizationClient{evaluationClient: client, defaultError: cfg.DefaultError}).WithDecisionHooks(cfg.DecisionHooks...), nil
+	return (&AuthorizationClient{evaluationClient: client, defaultError: cfg.DefaultError}).WithDecisionHooks(cfg.DecisionHooks...).WithDecisionGuards(cfg.DecisionGuards...), nil
 }
 
 func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
@@ -414,6 +417,10 @@ func (c *preparedProgram) rejectConstantOverrides(bindings map[string]GroundTerm
 }
 
 func (c *preparedProgram) validateRequest(request pg.Request) error {
+	return c.validateRequestInputs(request, false)
+}
+
+func (c *preparedProgram) validateRequestInputs(request pg.Request, allowAbsentIDs bool) error {
 	if err := c.rejectConstantOverrides(request.Runtime); err != nil {
 		return err
 	}
@@ -428,6 +435,9 @@ func (c *preparedProgram) validateRequest(request pg.Request) error {
 		case values.Parameter:
 			return engine.Invalid("invalid-parameter", "SQL parameters require the SQL compiler")
 		case values.GroundTerm:
+			if allowAbsentIDs && t.Tag() == "" {
+				continue
+			}
 			if err := t.Validate(); err != nil {
 				return engine.Invalid("invalid-term", "%v", err)
 			}

@@ -144,12 +144,16 @@ func (f fakeDocument) list(actor sdk.DocumentActor, action sdk.DocumentAction, a
 	return result
 }
 func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, ids []string, opts ...sdk.CallOption) (result []string, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpFilter, opts...)
+	}
+	var guardDenied bool
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
@@ -167,6 +171,9 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -175,9 +182,31 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []string{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]string, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if f.txErr != nil {
 		return nil, f.txErr
+	}
+	if call.err != nil {
+		return nil, call.err
 	}
 	if f.OnDocumentFilterIDs != nil {
 		return f.OnDocumentFilterIDs(ctx, actor, action, ids, opts...)

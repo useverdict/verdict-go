@@ -146,12 +146,15 @@ func (f fakeDocument) list(actor sdk.DocumentActor, action sdk.DocumentAction, a
 	return result
 }
 func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.CallOption) (allowed bool, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpAuthorize, opts...)
+	}
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.ResourceID = verdicttypes.NewDecisionID(id)
 		start.Bindings = map[string]string{
@@ -170,9 +173,18 @@ func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, ac
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
 	}
 	if f.txErr != nil {
 		return false, f.txErr
+	}
+	if call.err != nil {
+		return false, call.err
 	}
 	if f.OnDocumentAuthorize != nil {
 		return f.OnDocumentAuthorize(ctx, actor, action, id, opts...)
@@ -180,17 +192,20 @@ func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, ac
 	return f.decision(actor, action, id), nil
 }
 func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.EnforceOption) (err error) {
-	var hasContext bool
-	var denial error
-	var denied bool
-	if len(opts) > 0 {
-		hasContext, denial = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpEnforce, opts...)
+	}
+	var denied bool
+	denial := call.denial
 	if denial == nil {
 		denial = f.opts.Denial
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.ResourceID = verdicttypes.NewDecisionID(id)
 		start.Bindings = map[string]string{
@@ -204,24 +219,34 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 				event.Outcome = verdicttypes.OutcomeError
 			}
 			var deniedErr *verdicttypes.AuthorizationDeniedError
-			if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) {
+			if denied || f.txErr == nil && call.err == nil && err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) {
 				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			event.Allowed = err == nil
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			denied = guard.Denied
+			if denied && guard.Err != nil {
+				return guard.Err
+			}
+		}
 	}
 	if f.txErr != nil {
 		return f.txErr
 	}
-	if f.OnDocumentEnforce != nil {
+	if call.err != nil {
+		return call.err
+	}
+	if !denied && f.OnDocumentEnforce != nil {
 		return f.OnDocumentEnforce(ctx, actor, action, id, opts...)
 	}
-	if f.decision(actor, action, id) {
+	if !denied && f.decision(actor, action, id) {
 		return nil
 	}
 	kind, actorID, err := actor.Identity()
-	if err != nil {
+	if err != nil && !denied {
 		return err
 	}
 	denied = true
@@ -231,12 +256,16 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 	return aot.Denied(kind, actorID, string(action), "Document", string(id))
 }
 func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, opts ...sdk.EnumerateOption) (result []string, truncated bool, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpEnumerate, opts...)
+	}
+	var guardDenied bool
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
@@ -249,6 +278,9 @@ func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, ac
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			var exceeded *verdicttypes.EnumerationLimitExceededError
 			event.Truncated = truncated || errors.As(err, &exceeded)
 			if len(result) > 0 {
@@ -259,9 +291,19 @@ func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, ac
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return nil, false, nil
+			}
+		}
 	}
 	if f.txErr != nil {
 		return nil, false, f.txErr
+	}
+	if call.err != nil {
+		return nil, false, call.err
 	}
 	if f.OnDocumentEnumerate != nil {
 		return f.OnDocumentEnumerate(ctx, actor, action, opts...)
@@ -269,12 +311,16 @@ func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, ac
 	return f.list(actor, action, true), false, nil
 }
 func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, ids []string, opts ...sdk.CallOption) (result []string, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpFilter, opts...)
+	}
+	var guardDenied bool
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
@@ -292,6 +338,9 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -300,9 +349,31 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []string{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]string, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if f.txErr != nil {
 		return nil, f.txErr
+	}
+	if call.err != nil {
+		return nil, call.err
 	}
 	if f.OnDocumentFilterIDs != nil {
 		return f.OnDocumentFilterIDs(ctx, actor, action, ids, opts...)
@@ -394,12 +465,15 @@ func (f fakeFolder) list(actor string, action sdk.FolderAction, allow bool) []uu
 	return result
 }
 func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.FolderAction, id uuid.UUID, opts ...sdk.CallOption) (allowed bool, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpAuthorize, opts...)
+	}
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.ResourceID = verdicttypes.NewDecisionID(id)
 		start.Bindings = map[string]string{
@@ -418,9 +492,18 @@ func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.Fold
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
 	}
 	if f.txErr != nil {
 		return false, f.txErr
+	}
+	if call.err != nil {
+		return false, call.err
 	}
 	if f.OnFolderAuthorize != nil {
 		return f.OnFolderAuthorize(ctx, actor, action, id, opts...)
@@ -428,12 +511,16 @@ func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.Fold
 	return f.decision(actor, action, id), nil
 }
 func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.FolderAction, opts ...sdk.EnumerateOption) (result []uuid.UUID, truncated bool, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpEnumerate, opts...)
+	}
+	var guardDenied bool
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
@@ -446,6 +533,9 @@ func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.Fold
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			var exceeded *verdicttypes.EnumerationLimitExceededError
 			event.Truncated = truncated || errors.As(err, &exceeded)
 			if len(result) > 0 {
@@ -456,9 +546,19 @@ func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.Fold
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return nil, false, nil
+			}
+		}
 	}
 	if f.txErr != nil {
 		return nil, false, f.txErr
+	}
+	if call.err != nil {
+		return nil, false, call.err
 	}
 	if f.OnFolderEnumerate != nil {
 		return f.OnFolderEnumerate(ctx, actor, action, opts...)
@@ -466,12 +566,16 @@ func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.Fold
 	return f.list(actor, action, true), false, nil
 }
 func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.FolderAction, ids []uuid.UUID, opts ...sdk.CallOption) (result []uuid.UUID, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpFilter, opts...)
+	}
+	var guardDenied bool
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
@@ -489,6 +593,9 @@ func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.Fold
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -497,9 +604,31 @@ func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.Fold
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []uuid.UUID{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]uuid.UUID, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if f.txErr != nil {
 		return nil, f.txErr
+	}
+	if call.err != nil {
+		return nil, call.err
 	}
 	if f.OnFolderFilterIDs != nil {
 		return f.OnFolderFilterIDs(ctx, actor, action, ids, opts...)

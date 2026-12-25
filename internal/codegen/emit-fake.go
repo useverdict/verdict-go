@@ -256,36 +256,35 @@ func emitFakeResource(p *printer, m *model, r resource) {
 		} else {
 			ctx = "ctx, "
 			p.line("func (f fake%s) %s {", n, decisionSignature(m, r, op, "sdk."))
-			if op == "enforce" {
-				p.line(`var hasContext bool
-					var denial error
-					var denied bool
-					if len(opts) > 0 { hasContext, denial = sdk.DecisionCallMetadata(opts...) }
+			p.line(`var call struct { hasContext bool; denial, err error }
+				if len(opts) > 0 { call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.Op%s, opts...) }`, operationName(op))
+			switch op {
+			case "enforce":
+				p.line(`var denied bool
+					denial := call.denial
 					if denial == nil { denial = f.opts.Denial }`)
-			} else {
-				p.line(`var hasContext bool
-					if len(f.opts.Hooks) > 0 && len(opts) > 0 { hasContext, _ = sdk.DecisionCallMetadata(opts...) }`)
+			case "filter", "enumerate":
+				p.line("var guardDenied bool")
 			}
-			emitDecisionHooks(p, m, r, op, "f.opts.Hooks", "f.Bindings.", "hasContext", true)
-			fakeZero := map[string]string{
-				"authorize": "false, f.txErr",
-				"enforce":   "f.txErr",
-				"enumerate": "nil, false, f.txErr",
-				"filter":    "nil, f.txErr",
-			}[op]
-			p.line("if f.txErr != nil { return %s }", fakeZero)
+			emitDecisionMiddleware(p, m, r, op, "f.opts", "f.Bindings.", "f.txErr", true)
+			p.line("if f.txErr != nil { return %sf.txErr }", spec.Zero)
+			p.line("if call.err != nil { return %scall.err }", spec.Zero)
 		}
-		p.line("if %s != nil { return %s(%sactor, action%s, opts...) }", hook, hook, ctx, spec.Args)
+		if op == "enforce" {
+			p.line("if !denied && %s != nil { return %s(ctx, actor, action, id, opts...) }", hook, hook)
+		} else {
+			p.line("if %s != nil { return %s(%sactor, action%s, opts...) }", hook, hook, ctx, spec.Args)
+		}
 
 		switch op {
 		case "authorize":
 			p.line("return f.decision(actor, action, id), nil")
 		case "enforce":
-			p.line("if f.decision(actor, action, id) { return nil }")
+			p.line("if !denied && f.decision(actor, action, id) { return nil }")
 			if len(r.Actors) == 1 {
 				p.line("kind, actorID := %q, %s", entity(r.Actors[0]), m.decisionText(r.Actors[0], "actor"))
 			} else {
-				p.line("kind, actorID, err := actor.Identity(); if err != nil { return err }")
+				p.line("kind, actorID, err := actor.Identity(); if err != nil && !denied { return err }")
 			}
 			p.line("denied = true; if denial != nil { return denial }")
 			p.line("return aot.Denied(kind, actorID, string(action), %q, %s)", entity(r.Tag), m.decisionText(r.Tag, "id"))

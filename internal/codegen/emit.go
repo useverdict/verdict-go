@@ -182,13 +182,14 @@ func (m *model) validateNames() error {
 		"CallOption", "EnforceOption", "EnumerateOption", "Option", "WithLimit", "WithOverflowThrow",
 		"WithOverflowTruncate", "WithChunkSize", "WithCorrelated", "WithDenied", "WithDenialError",
 		"AuthorizationDeniedError", "PostgresBackendError", "EnumerationLimitExceededError",
-		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue", "DecisionID"}
+		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue", "DecisionID",
+		"GuardResult", "DecisionGuard", "DecisionGuardFunc", "WithGuard", "DenyZeroIDs"}
 	if m.Config.Driver != "none" {
 		names = append(names, "DecisionOperation", "DecisionOutcome", "DecisionStart", "DecisionEvent",
 			"DecisionHook", "DecisionObserver", "OpAuthorize", "OpEnforce", "OpFilter", "OpEnumerate",
 			"OutcomeAllowed", "OutcomeDenied", "OutcomeError", "WithHook", "WithObserver")
 		if m.Config.EmitTestFake {
-			names = append(names, "DecisionCallMetadata")
+			names = append(names, "DecisionCallMetadata", "ValidateDecisionCall")
 		}
 	}
 	if m.Config.Driver == "stdsql" {
@@ -272,6 +273,22 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 	}
 	p.line(`// DecisionID holds the typed ID supplied to or returned by an authorization operation.
 type DecisionID = verdicttypes.DecisionID
+
+// GuardResult can deny a call or exclude FilterIDs candidates.
+type GuardResult = verdicttypes.GuardResult
+
+// DecisionGuard can restrict an authorization operation before policy evaluation.
+type DecisionGuard = verdicttypes.DecisionGuard
+
+// DecisionGuardFunc adapts a function that can deny an entire call.
+type DecisionGuardFunc = verdicttypes.DecisionGuardFunc
+
+// WithGuard adds a guard to a client's authorization operations.
+func WithGuard(guard DecisionGuard) aot.Option { return aot.WithGuard(guard) }
+
+// DenyZeroIDs rejects absent IDs, empty strings, and zero or invalid UUIDs.
+// FilterIDs excludes matching candidates individually.
+func DenyZeroIDs() DecisionGuard { return verdicttypes.DenyZeroIDs() }
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -511,12 +528,26 @@ func emitOptions(p *printer, m *model) {
 		call.limit = max(0, call.limit)
 		return call
 	}`)
+	if m.Config.Driver != "none" {
+		p.line(`func (call *callOptions) validateFilter() {
+			if call.err == nil && call.chunkSize <= 0 {
+				call.err = fmt.Errorf("filter chunk size must be positive")
+			}
+		}`)
+	}
 	if m.Config.Driver != "none" && m.Config.EmitTestFake {
-		p.line(`// DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
+		p.line(`// ValidateDecisionCall checks options and returns decision metadata for a test client.
+		func ValidateDecisionCall(operation DecisionOperation, options ...CallOption) (hasContext bool, denial, err error) {
+			call := collectOptions(options)
+			if operation == OpFilter { call.validateFilter() }
+			return call.hasContext, call.denial, call.err
+		}
+
+		// DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
 		// Use it when implementing a test client.
 		func DecisionCallMetadata(options ...CallOption) (hasContext bool, denial error) {
-			call := collectOptions(options)
-			return call.hasContext, call.denial
+			hasContext, denial, _ = ValidateDecisionCall("", options...)
+			return hasContext, denial
 		}`)
 	}
 	for _, key := range sortedKeys(m.Context) {

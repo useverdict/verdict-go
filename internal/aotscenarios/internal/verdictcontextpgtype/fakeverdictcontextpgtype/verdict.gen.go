@@ -136,12 +136,15 @@ func (f fakeReport) list(actor sdk.UserID, action sdk.ReportAction, allow bool) 
 	return result
 }
 func (f fakeReport) Authorize(ctx context.Context, actor sdk.UserID, action sdk.ReportAction, id sdk.ReportID, opts ...sdk.CallOption) (allowed bool, err error) {
-	var hasContext bool
-	if len(f.opts.Hooks) > 0 && len(opts) > 0 {
-		hasContext, _ = sdk.DecisionCallMetadata(opts...)
+	var call struct {
+		hasContext  bool
+		denial, err error
 	}
-	if len(f.opts.Hooks) > 0 {
-		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: hasContext}
+	if len(opts) > 0 {
+		call.hasContext, call.denial, call.err = sdk.ValidateDecisionCall(verdicttypes.OpAuthorize, opts...)
+	}
+	if len(f.opts.Hooks)+len(f.opts.Guards) > 0 {
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewFormattedDecisionID(actor, func(value any) string { return pgtype.UUID(value.(sdk.UserID)).String() })
 		start.ResourceID = verdicttypes.NewFormattedDecisionID(id, func(value any) string { return pgtype.UUID(value.(sdk.ReportID)).String() })
 		start.Bindings = map[string]string{
@@ -160,9 +163,18 @@ func (f fakeReport) Authorize(ctx context.Context, actor sdk.UserID, action sdk.
 			}
 			finish(event)
 		}()
+		if f.txErr == nil && call.err == nil && len(f.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, f.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
 	}
 	if f.txErr != nil {
 		return false, f.txErr
+	}
+	if call.err != nil {
+		return false, call.err
 	}
 	if f.OnReportAuthorize != nil {
 		return f.OnReportAuthorize(ctx, actor, action, id, opts...)

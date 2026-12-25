@@ -32,6 +32,9 @@ func TestSharedTypeIdentity(t *testing.T) {
 	requireSharedType[types.DecisionEvent]((*verdict.DecisionEvent)(nil), (*aot.DecisionEvent)(nil), (*sdk.DecisionEvent)(nil))
 	requireSharedType[types.DecisionHook]((*verdict.DecisionHook)(nil), (*aot.DecisionHook)(nil), (*sdk.DecisionHook)(nil))
 	requireSharedType[types.DecisionObserver]((*verdict.DecisionObserver)(nil), (*aot.DecisionObserver)(nil), (*sdk.DecisionObserver)(nil))
+	requireSharedType[types.GuardResult]((*verdict.GuardResult)(nil), (*aot.GuardResult)(nil), (*sdk.GuardResult)(nil), (*connectionless.GuardResult)(nil))
+	requireSharedType[types.DecisionGuard]((*verdict.DecisionGuard)(nil), (*aot.DecisionGuard)(nil), (*sdk.DecisionGuard)(nil), (*connectionless.DecisionGuard)(nil))
+	requireSharedType[types.DecisionGuardFunc]((*verdict.DecisionGuardFunc)(nil), (*aot.DecisionGuardFunc)(nil), (*sdk.DecisionGuardFunc)(nil), (*connectionless.DecisionGuardFunc)(nil))
 }
 
 func TestSharedHookObservesFakeDenial(t *testing.T) {
