@@ -35,12 +35,13 @@ func TestSQLSnapshots(t *testing.T) {
 		mode                   verdict.CompileMode
 		want                   []string
 		options                []verdict.CallOption
+		recursive              *bool
 	}
 	check := func(suite, name, predicate string, want bool, terms ...verdict.Term) scenario {
-		return scenario{suite, name, predicate, terms, verdict.CompileCheck, []string{fmt.Sprint(want)}, nil}
+		return scenario{suite, name, predicate, terms, verdict.CompileCheck, []string{fmt.Sprint(want)}, nil, nil}
 	}
 	bindings := func(suite, name, predicate string, want []string, terms ...verdict.Term) scenario {
-		return scenario{suite, name, predicate, terms, verdict.CompileBindings, want, nil}
+		return scenario{suite, name, predicate, terms, verdict.CompileBindings, want, nil, nil}
 	}
 	authenticated := check("document-context", "authenticated", "allow", true, alice, doc("draft"))
 	authenticated.options = []verdict.CallOption{verdict.WithContextFacts([]verdict.Fact{{Name: "authenticated", Terms: []verdict.GroundTerm{alice}}})}
@@ -75,12 +76,30 @@ func TestSQLSnapshots(t *testing.T) {
 		tc.options = []verdict.CallOption{runtime}
 		cases = append(cases, tc)
 	}
+	// Stratified permission delegation: acyclic cross-entity and same-entity
+	// cross-action delegation compile to flat SQL, while the cyclic folder
+	// ancestry on the same has_permission predicate requires WITH RECURSIVE.
+	delegation := func(tc scenario, recursive bool) scenario {
+		tc.recursive = &recursive
+		return tc
+	}
+	cases = append(cases,
+		delegation(check("permission-delegation", "task-read", "authorize", true, alice, str("read"), id("Task", "agenda")), false),
+		delegation(check("permission-delegation", "task-read-denied", "authorize", false, id("User", "carol"), str("read"), id("Task", "agenda")), false),
+		delegation(bindings("permission-delegation", "task-enumerate", "authorize", []string{"identity:Task/agenda", "identity:Task/minutes"}, alice, str("read"), verdict.TypedVar("Task", "task")), false),
+		delegation(check("permission-delegation", "folder-write-from-admin", "authorize", true, alice, str("write"), id("Folder", "team")), false),
+		delegation(check("permission-delegation", "folder-write-without-admin", "authorize", false, id("User", "bob"), str("write"), id("Folder", "team")), false),
+		delegation(check("permission-delegation", "folder-inherited-read", "authorize", true, id("User", "bob"), str("read"), id("Folder", "grandchild")), true),
+	)
 	for _, tc := range cases {
 		t.Run(tc.suite+"/"+tc.name, func(t *testing.T) {
 			compiler, ddl := snapshotCompiler(t, tc.suite)
 			statement, err := compiler.Compile(verdict.Query{Name: tc.predicate, Terms: tc.terms}, tc.mode, tc.options...)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if tc.recursive != nil && strings.Contains(statement.SQL, "WITH RECURSIVE") != *tc.recursive {
+				t.Fatalf("WITH RECURSIVE present = %t, want %t\n%s", !*tc.recursive, *tc.recursive, statement.SQL)
 			}
 			assertSQLSnapshot(t, tc.suite, tc.name, statement.SQL, statement.Parameters)
 			t.Run("postgres", func(t *testing.T) { assertSnapshotRows(t, ddl, statement.SQL, statement.Parameters, tc.want) })
@@ -101,7 +120,7 @@ func snapshotCompiler(t *testing.T, suite string) (*verdict.SQLCompiler, string)
 		}
 		return string(b)
 	}
-	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: read("policy.vd"), UseSearchPath: true, Authorization: suite == "authorization-client" || suite == "item-role-lineage" || suite == "sql-composition"})
+	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: read("policy.vd"), UseSearchPath: true, Authorization: suite == "authorization-client" || suite == "item-role-lineage" || suite == "permission-delegation" || suite == "sql-composition"})
 	if err != nil {
 		t.Fatal(err)
 	}

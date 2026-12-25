@@ -1,0 +1,49 @@
+@database("postgres")
+
+// Cross-entity delegation: household membership flows through meetings to tasks.
+@table("household_members", household_id: "text", member_id: "text")
+declare household_member(household: Household, member: User);
+
+@table("meetings", meeting_id: "text", household_id: "text")
+declare meeting(meeting: Meeting, household: Household);
+
+@table("tasks", task_id: "text", meeting_id: "text")
+declare task(task: Task, meeting: Meeting);
+
+// Same-entity cross-action delegation: folder admins can write.
+@table("folder_admins", actor: "text", folder: "text")
+declare folder_admin(user: User, folder: Folder);
+
+// Genuinely cyclic folder ancestry over the same predicate and action.
+@table("folder_grants", actor: "text", folder: "text")
+declare folder_grant(user: User, folder: Folder);
+
+@table("folder_parents", child: "text", parent: "text")
+declare parent(child: Folder, ancestor: Folder);
+
+has_permission(user, "read", household) if
+  household_member(household, user);
+
+has_permission(user, "read", meeting) if
+  meeting(meeting, household) and
+  has_permission(user, "read", household);
+
+has_permission(user, "read", task) if
+  task(task, meeting) and
+  has_permission(user, "read", meeting);
+
+has_permission(user, "admin", folder) if
+  folder_admin(user, folder);
+
+has_permission(user, "write", folder) if
+  has_permission(user, "admin", folder);
+
+has_permission(user, "read", folder) if
+  folder_grant(user, folder);
+
+has_permission(user, "read", folder) if
+  parent(folder, ancestor) and
+  has_permission(user, "read", ancestor);
+
+allow(user, action, resource) if
+  has_permission(user, action, resource);
