@@ -11,17 +11,18 @@ import (
 	"github.com/jackc/pgx/v5"
 	"useverdict.dev/go/verdict/aot"
 	aotpgx "useverdict.dev/go/verdict/aot/pgx"
+	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 }
 type Client interface {
@@ -32,21 +33,21 @@ type Client interface {
 	SameKeyFolder(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error)
 	DistinctShareRows(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error)
 }
-type DecisionOperation = aot.DecisionOperation
-type DecisionOutcome = aot.DecisionOutcome
-type DecisionStart = aot.DecisionStart
-type DecisionEvent = aot.DecisionEvent
-type DecisionHook = aot.DecisionHook
-type DecisionObserver = aot.DecisionObserver
+type DecisionOperation = verdicttypes.DecisionOperation
+type DecisionOutcome = verdicttypes.DecisionOutcome
+type DecisionStart = verdicttypes.DecisionStart
+type DecisionEvent = verdicttypes.DecisionEvent
+type DecisionHook = verdicttypes.DecisionHook
+type DecisionObserver = verdicttypes.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = verdicttypes.OpAuthorize
+	OpEnforce      = verdicttypes.OpEnforce
+	OpFilter       = verdicttypes.OpFilter
+	OpEnumerate    = verdicttypes.OpEnumerate
+	OutcomeAllowed = verdicttypes.OutcomeAllowed
+	OutcomeDenied  = verdicttypes.OutcomeDenied
+	OutcomeError   = verdicttypes.OutcomeError
 )
 
 type client struct {
@@ -134,7 +135,7 @@ func encodeIdentityItem(value uuid.UUID) (string, error) {
 	}
 	return id.String(), nil
 }
-func decodeIdentityItem(term aot.GroundTerm) (uuid.UUID, error) {
+func decodeIdentityItem(term verdicttypes.GroundTerm) (uuid.UUID, error) {
 	var zero uuid.UUID
 	if term.Tag() != "identity:Item" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Item", term.Tag())

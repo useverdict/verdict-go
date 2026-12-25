@@ -253,6 +253,7 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 	}
 	p.line(`"fmt"`)
 	p.line(`"useverdict.dev/go/verdict/aot"`)
+	p.line(`verdicttypes "useverdict.dev/go/verdict/types"`)
 	driver := driverConfig[m.Config.Driver]
 	p.line("%s", driver.imports)
 	tags := m.tags()
@@ -269,13 +270,13 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 		p.line("type DBTX = %s", driver.db)
 		p.line("type Tx = %s", driver.tx)
 	}
-	p.line(`type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue`)
+	p.line(`type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue`)
 	emitInterfaces(&p, m, driver)
 	emitOptions(&p, m)
 	for _, tag := range tags {
@@ -352,21 +353,21 @@ func emitInterfaces(p *printer, m *model, d driver) {
 		p.line("%s", m.querySignature(q, ""))
 	}
 	p.line("}")
-	p.line(`type DecisionOperation = aot.DecisionOperation
-	type DecisionOutcome = aot.DecisionOutcome
-	type DecisionStart = aot.DecisionStart
-	type DecisionEvent = aot.DecisionEvent
-	type DecisionHook = aot.DecisionHook
-	type DecisionObserver = aot.DecisionObserver
+	p.line(`type DecisionOperation = verdicttypes.DecisionOperation
+	type DecisionOutcome = verdicttypes.DecisionOutcome
+	type DecisionStart = verdicttypes.DecisionStart
+	type DecisionEvent = verdicttypes.DecisionEvent
+	type DecisionHook = verdicttypes.DecisionHook
+	type DecisionObserver = verdicttypes.DecisionObserver
 
 	const (
-		OpAuthorize = aot.OpAuthorize
-		OpEnforce = aot.OpEnforce
-		OpFilter = aot.OpFilter
-		OpEnumerate = aot.OpEnumerate
-		OutcomeAllowed = aot.OutcomeAllowed
-		OutcomeDenied = aot.OutcomeDenied
-		OutcomeError = aot.OutcomeError
+		OpAuthorize = verdicttypes.OpAuthorize
+		OpEnforce = verdicttypes.OpEnforce
+		OpFilter = verdicttypes.OpFilter
+		OpEnumerate = verdicttypes.OpEnumerate
+		OutcomeAllowed = verdicttypes.OutcomeAllowed
+		OutcomeDenied = verdicttypes.OutcomeDenied
+		OutcomeError = verdicttypes.OutcomeError
 	)
 
 	type client struct {
@@ -562,7 +563,7 @@ func emitCodec(p *printer, m *model, tag string) {
 		p.line("return text, nil")
 	}
 	p.line("}")
-	p.line(`func decode%s(term aot.GroundTerm) (%s, error) {
+	p.line(`func decode%s(term verdicttypes.GroundTerm) (%s, error) {
 		var zero %s
 		if term.Tag() != %q { return zero, fmt.Errorf("expected %%s, got %%s", %q, term.Tag()) }`, stem, typ, typ, tag, tag)
 	switch base {

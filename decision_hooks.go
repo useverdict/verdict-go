@@ -5,34 +5,35 @@ import (
 
 	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/types"
 )
 
 // DecisionOperation identifies an authorization operation.
-type DecisionOperation = aot.DecisionOperation
+type DecisionOperation = types.DecisionOperation
 
 // DecisionOutcome describes the result of an authorization operation.
-type DecisionOutcome = aot.DecisionOutcome
+type DecisionOutcome = types.DecisionOutcome
 
 // DecisionStart describes an authorization operation before it runs.
-type DecisionStart = aot.DecisionStart
+type DecisionStart = types.DecisionStart
 
 // DecisionEvent describes a completed authorization operation.
-type DecisionEvent = aot.DecisionEvent
+type DecisionEvent = types.DecisionEvent
 
 // DecisionHook observes an authorization operation.
-type DecisionHook = aot.DecisionHook
+type DecisionHook = types.DecisionHook
 
 // DecisionObserver observes a completed authorization operation.
-type DecisionObserver = aot.DecisionObserver
+type DecisionObserver = types.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = types.OpAuthorize
+	OpEnforce      = types.OpEnforce
+	OpFilter       = types.OpFilter
+	OpEnumerate    = types.OpEnumerate
+	OutcomeAllowed = types.OutcomeAllowed
+	OutcomeDenied  = types.OutcomeDenied
+	OutcomeError   = types.OutcomeError
 )
 
 // WithDecisionHooks returns a client with additional hooks.

@@ -7,21 +7,11 @@ import (
 	"strings"
 
 	"useverdict.dev/go/verdict/internal/sqllex"
+	"useverdict.dev/go/verdict/types"
 )
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
-type SQLFragment struct {
-	SQL              string   `json:"sql"`
-	Parameters       []any    `json:"parameters"`
-	ParameterOrigins []string `json:"parameterOrigins"`
-	StartParameter   int      `json:"startParameter"`
-	NextParameter    int      `json:"nextParameter"`
-	PhysicalType     string   `json:"physicalType"`
-	Dialect          string   `json:"dialect"`
-	Column           string   `json:"column,omitempty"`
-	// ParameterPlaceholders gives the SQL token for each symbolic or bound slot.
-	ParameterPlaceholders []string `json:"parameterPlaceholders,omitempty"`
-}
+type SQLFragment = types.SQLFragment
 
 // Fragment composes a template starting at the caller’s first available bind index. A zero index defaults to one.
 // columnMarker, when supplied, identifies the generated correlated column placeholder.

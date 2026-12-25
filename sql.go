@@ -10,6 +10,7 @@ import (
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
 	"useverdict.dev/go/verdict/internal/values"
+	"useverdict.dev/go/verdict/types"
 )
 
 // SQLColumn is a validated reference to a caller-owned outer query column.
@@ -66,7 +67,7 @@ type SQLOptions struct {
 }
 
 // SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
-type SQLFragment = aot.SQLFragment
+type SQLFragment = types.SQLFragment
 
 // SQLCompilerConfig supplies a program and mappings for connection-free compilation.
 type SQLCompilerConfig struct {
@@ -425,9 +426,9 @@ func fragmentQuery(args []EnumArg, bothColumns bool) ([]Term, string, int, error
 
 func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (string, error) {
 	if requested == "" {
-		types := pg.ReachablePhysicalTypes(c.program.plan, request)[tag]
-		if len(types) == 1 {
-			for physical := range types {
+		physicalTypes := pg.ReachablePhysicalTypes(c.program.plan, request)[tag]
+		if len(physicalTypes) == 1 {
+			for physical := range physicalTypes {
 				return physical, nil
 			}
 		}

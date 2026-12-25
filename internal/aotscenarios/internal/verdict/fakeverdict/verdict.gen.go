@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 	"useverdict.dev/go/verdict/aot"
 	sdk "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdict"
+	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
 var _ sdk.Client = (*Fake)(nil)
@@ -133,22 +134,22 @@ func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, ac
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
 		start.ActorKind, start.ActorID, _ = actor.Identity()
 		start.ResourceID = string(id)
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Allowed = err == nil && allowed
 			if err == nil && !allowed {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			finish(event)
 		}()
@@ -169,22 +170,22 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 		denial = f.opts.Denial
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
 		start.ActorKind, start.ActorID, _ = actor.Identity()
 		start.ResourceID = string(id)
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
-			var deniedErr *sdk.AuthorizationDeniedError
+			var deniedErr *verdicttypes.AuthorizationDeniedError
 			if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			event.Allowed = err == nil
 			finish(event)
@@ -212,20 +213,20 @@ func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, ac
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
 		start.ActorKind, start.ActorID, _ = actor.Identity()
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
-			var exceeded *sdk.EnumerationLimitExceededError
+			var exceeded *verdicttypes.EnumerationLimitExceededError
 			event.Truncated = truncated || errors.As(err, &exceeded)
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))
@@ -247,7 +248,7 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
 		start.ActorKind, start.ActorID, _ = actor.Identity()
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]string, len(ids))
@@ -258,12 +259,12 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))
@@ -369,22 +370,22 @@ func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.Fold
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		start.ResourceID = uuid.UUID(id).String()
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Allowed = err == nil && allowed
 			if err == nil && !allowed {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			finish(event)
 		}()
@@ -400,20 +401,20 @@ func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.Fold
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
-			var exceeded *sdk.EnumerationLimitExceededError
+			var exceeded *verdicttypes.EnumerationLimitExceededError
 			event.Truncated = truncated || errors.As(err, &exceeded)
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))
@@ -435,7 +436,7 @@ func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.Fold
 		hasContext, _ = sdk.DecisionCallMetadata(opts...)
 	}
 	if len(f.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]string, len(ids))
@@ -446,12 +447,12 @@ func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.Fold
 		start.Bindings = map[string]string{
 			"org": string(f.Bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, f.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))

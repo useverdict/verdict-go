@@ -191,7 +191,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 		case "enumerate":
 			p.line(`result, limited, err = aot.Read(ctx, r.c.db, %s, %s, call.limit, decode%sResource)
 				if err == nil && limited && call.throw {
-					return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
+					return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 				}
 				return result, limited && call.truncate, err`, template, args, r.Name)
 		case "filter":
@@ -287,7 +287,7 @@ func emitQuery(p *printer, m *model, q customQuery) {
 			p.line("return aot.Check(ctx, c.db, %s, %s)", template, args)
 		} else {
 			p.line(`rows, truncated, err := aot.Read(ctx, c.db, %s, %s, call.limit, decode%sRow)
-				if err == nil && truncated && call.throw { return nil, &QueryLimitExceededError{Limit: call.limit} }
+				if err == nil && truncated && call.throw { return nil, &verdicttypes.QueryLimitExceededError{Limit: call.limit} }
 				return rows, err`, template, args, q.Name)
 		}
 	}

@@ -8,6 +8,7 @@ import (
 	_ "embed"
 	"fmt"
 	"useverdict.dev/go/verdict/aot"
+	verdicttypes "useverdict.dev/go/verdict/types"
 
 	"strconv"
 	"strings"
@@ -16,13 +17,13 @@ import (
 
 type DBTX = aot.Adapter
 type Tx = aot.Adapter
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 }
 type Client interface {
@@ -33,21 +34,21 @@ type Client interface {
 	ImpactedServices(ctx context.Context, inputIncident string, opts ...CallOption) ([]ImpactedServicesRow, error)
 	HasImpact(ctx context.Context, inputIncident string, inputService string, inputTier int64, opts ...CallOption) (bool, error)
 }
-type DecisionOperation = aot.DecisionOperation
-type DecisionOutcome = aot.DecisionOutcome
-type DecisionStart = aot.DecisionStart
-type DecisionEvent = aot.DecisionEvent
-type DecisionHook = aot.DecisionHook
-type DecisionObserver = aot.DecisionObserver
+type DecisionOperation = verdicttypes.DecisionOperation
+type DecisionOutcome = verdicttypes.DecisionOutcome
+type DecisionStart = verdicttypes.DecisionStart
+type DecisionEvent = verdicttypes.DecisionEvent
+type DecisionHook = verdicttypes.DecisionHook
+type DecisionObserver = verdicttypes.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = verdicttypes.OpAuthorize
+	OpEnforce      = verdicttypes.OpEnforce
+	OpFilter       = verdicttypes.OpFilter
+	OpEnumerate    = verdicttypes.OpEnumerate
+	OutcomeAllowed = verdicttypes.OutcomeAllowed
+	OutcomeDenied  = verdicttypes.OutcomeDenied
+	OutcomeError   = verdicttypes.OutcomeError
 )
 
 type client struct {
@@ -138,7 +139,7 @@ func encodeIdentityIncident(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityIncident(term aot.GroundTerm) (string, error) {
+func decodeIdentityIncident(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Incident" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Incident", term.Tag())
@@ -155,7 +156,7 @@ func encodeIdentityService(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityService(term aot.GroundTerm) (string, error) {
+func decodeIdentityService(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Service" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Service", term.Tag())
@@ -165,7 +166,7 @@ func decodeIdentityService(term aot.GroundTerm) (string, error) {
 func encodeScalarInteger(value int64) (string, error) {
 	return strconv.FormatInt(value, 10), nil
 }
-func decodeScalarInteger(term aot.GroundTerm) (int64, error) {
+func decodeScalarInteger(term verdicttypes.GroundTerm) (int64, error) {
 	var zero int64
 	if term.Tag() != "integer" {
 		return zero, fmt.Errorf("expected %s, got %s", "integer", term.Tag())
@@ -226,7 +227,7 @@ func (c client) ImpactedServices(ctx context.Context, inputIncident string, opts
 	_ = valueIncident
 	rows, truncated, err := aot.Read(ctx, c.db, templates[0], []any{valueIncident}, call.limit, decodeImpactedServicesRow)
 	if err == nil && truncated && call.throw {
-		return nil, &QueryLimitExceededError{Limit: call.limit}
+		return nil, &verdicttypes.QueryLimitExceededError{Limit: call.limit}
 	}
 	return rows, err
 }

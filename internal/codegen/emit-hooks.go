@@ -19,7 +19,7 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 	operation := map[string]string{
 		"authorize": "Authorize", "enforce": "Enforce", "filter": "Filter", "enumerate": "Enumerate",
 	}
-	p.line("start := aot.DecisionStart{Operation: aot.Op%s, Action: string(action), ResourceKind: %q, HasContext: %s}", operation[op], entity(r.Tag), hasContext)
+	p.line("start := verdicttypes.DecisionStart{Operation: verdicttypes.Op%s, Action: string(action), ResourceKind: %q, HasContext: %s}", operation[op], entity(r.Tag), hasContext)
 	if len(r.Actors) == 1 {
 		tag := r.Actors[0]
 		p.line("start.ActorKind, start.ActorID = %q, %s", entity(tag), m.decisionText(tag, "actor"))
@@ -44,26 +44,26 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 		}
 		p.line("}")
 	}
-	p.line(`var finish func(aot.DecisionEvent)
+	p.line(`var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, %s, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
-			if err != nil { event.Outcome = aot.OutcomeError }`, hooks)
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
+			if err != nil { event.Outcome = verdicttypes.OutcomeError }`, hooks)
 	switch op {
 	case "authorize":
 		p.line(`event.Allowed = err == nil && allowed
-			if err == nil && !allowed { event.Outcome = aot.OutcomeDenied }`)
+			if err == nil && !allowed { event.Outcome = verdicttypes.OutcomeDenied }`)
 	case "enforce":
 		if fake {
-			p.line(`var deniedErr *sdk.AuthorizationDeniedError
-				if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) { event.Outcome = aot.OutcomeDenied }`)
+			p.line(`var deniedErr *verdicttypes.AuthorizationDeniedError
+				if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) { event.Outcome = verdicttypes.OutcomeDenied }`)
 		} else {
-			p.line("if denied { event.Outcome = aot.OutcomeDenied }")
+			p.line("if denied { event.Outcome = verdicttypes.OutcomeDenied }")
 		}
 		p.line("event.Allowed = err == nil")
 	case "enumerate":
 		if fake {
-			p.line(`var exceeded *sdk.EnumerationLimitExceededError
+			p.line(`var exceeded *verdicttypes.EnumerationLimitExceededError
 				event.Truncated = truncated || errors.As(err, &exceeded)`)
 		} else {
 			p.line("event.Truncated = limited")
