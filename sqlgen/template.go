@@ -30,7 +30,7 @@ type templateNamed struct {
 // InlineSQL expands Verdict calls in a PostgreSQL template. Errors identify the
 // filename, line, and column of the call. SQL outside the calls keeps its original text.
 func (g *Generator) InlineSQL(filename, sqlText string) (string, error) {
-	expanded, err := rewriteTemplate(filename, sqlText, g.inlineCall)
+	expanded, err := rewriteTemplate(filename, sqlText, g.inlineCall, g.lintRecursive)
 	if err != nil {
 		return "", err
 	}
@@ -40,9 +40,10 @@ func (g *Generator) InlineSQL(filename, sqlText string) (string, error) {
 	return expanded, nil
 }
 
-func rewriteTemplate(filename, sqlText string, expand func(templateCall) (string, error)) (string, error) {
+func rewriteTemplate(filename, sqlText string, expand func(templateCall) (string, error), lintRecursive func(string, string, string, []sqlReplacement) error) (string, error) {
 	tokens := templateTokens(sqlText)
 	var out strings.Builder
+	var replacements []sqlReplacement
 	last := 0
 	for i := 0; i+3 < len(tokens); i++ {
 		if (i > 0 && tokens[i-1].is(".")) || tokens[i].identifier() != "verdict" ||
@@ -64,6 +65,7 @@ func rewriteTemplate(filename, sqlText string, expand func(templateCall) (string
 		}
 		i += 4 + close
 		out.WriteString(sqlText[last:start])
+		outputStart := out.Len()
 		out.WriteByte('(')
 		indent := templateIndent(sqlText, start)
 		body := strings.TrimSuffix(sqllex.FormatIndented(fragment, indent+"  "), "\n")
@@ -77,9 +79,36 @@ func rewriteTemplate(filename, sqlText string, expand func(templateCall) (string
 		}
 		out.WriteByte(')')
 		last = tokens[i].End
+		replacements = append(replacements, sqlReplacement{start, last, outputStart, out.Len()})
 	}
 	out.WriteString(sqlText[last:])
-	return out.String(), nil
+	expanded := out.String()
+	if lintRecursive != nil {
+		if err := lintRecursive(filename, sqlText, expanded, replacements); err != nil {
+			return "", err
+		}
+	}
+	return expanded, nil
+}
+
+type sqlReplacement struct {
+	sourceStart, sourceEnd int
+	outputStart, outputEnd int
+}
+
+// templateOffset maps generated SQL back to the corresponding template call.
+func templateOffset(offset int, replacements []sqlReplacement) int {
+	source := offset
+	for _, replacement := range replacements {
+		if offset < replacement.outputStart {
+			break
+		}
+		if offset < replacement.outputEnd {
+			return replacement.sourceStart
+		}
+		source += (replacement.sourceEnd - replacement.sourceStart) - (replacement.outputEnd - replacement.outputStart)
+	}
+	return source
 }
 
 func templateIndent(sql string, start int) string {

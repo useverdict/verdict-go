@@ -24,7 +24,7 @@ SELECT 'verdict.missing()', E'verdict.missing()\'',
 	got, err := rewriteTemplate("query.sql", prefix+call+suffix, func(call templateCall) (string, error) {
 		calls = append(calls, call)
 		return "SELECT allowed", nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestRewriteTemplateReportsCallPositions(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			_, err := rewriteTemplate("query.sql", "SELECT 1;\nSELECT "+tt.call, func(templateCall) (string, error) {
 				return "", errors.New("missing runtime global")
-			})
+			}, nil)
 			if err == nil || !strings.HasPrefix(err.Error(), "query.sql:2:8: ") || !strings.Contains(err.Error(), tt.want) {
 				t.Errorf("got %v, want query.sql:2:8 with %q", err, tt.want)
 			}
@@ -76,7 +76,7 @@ func TestBypassExpressionParsing(t *testing.T) {
 			t.Errorf("expression = %q", got)
 		}
 		return "TRUE", nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestBypassArrayExpression(t *testing.T) {
 			t.Errorf("unexpected arguments: %#v", c.named)
 		}
 		return "TRUE", nil
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

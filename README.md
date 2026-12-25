@@ -297,6 +297,8 @@ sql:
       out: "gen/"
 ```
 
+Set `sql.lint.recursive-in-subquery: error` in `verdict.gen.yaml` to catch generated `WITH RECURSIVE` clauses inside `IN` or `NOT IN` subqueries. Some SQL parsers, including sqlc, cannot parse this shape; hoist the CTE or use `correlated => true` to produce a compatible query.
+
 Run `go tool verdict-gen`, point `sqlc`'s `queries` setting at `gen/`, then run `sqlc generate`. This example produces `gen/list.gen.sql`, which you can also embed and execute directly with `pgx` or `database/sql`. To name a single output explicitly, set `out` to a `.gen.sql` file matching one source. Run `go tool verdict-gen --check` in CI to catch drift; a single `verdict.gen.yaml` can declare both `go:` and `sql:` targets. Diagnostics report exact `file:line:col` locations.
 
 `verdict.is_authorized` expands to a boolean expression for row filters, joins, and capability projections (such as `AS can_edit` on already-filtered rows). With one outer column, Verdict defaults to a set-based semi-join check. Set `correlated => true` to emit an `EXISTS` check against the current row, and pass two outer columns (for example, `verdict.is_authorized(User(u.id), 'push', Device(d.id))`) for automatic two-column correlation in fan-out joins.

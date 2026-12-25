@@ -181,7 +181,11 @@ func (g *Generator) generate(operation string, actor Input, action string, resou
 		}
 		call.named = append(call.named, templateNamed{name: name, explicitGlobal: true, value: value})
 	}
-	return g.inlineCall(call)
+	sql, err := g.inlineCall(call)
+	if err != nil {
+		return "", err
+	}
+	return sql, nil
 }
 
 func (g *Generator) inlineCall(call templateCall) (string, error) {
