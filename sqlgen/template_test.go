@@ -69,3 +69,27 @@ func TestRewriteTemplateReportsCallPositions(t *testing.T) {
 		})
 	}
 }
+
+func TestBypassExpressionParsing(t *testing.T) {
+	_, err := rewriteTemplate("query.sql", "SELECT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => sqlc.arg(is_sudo)::boolean OR role = 'admin')", func(c templateCall) (string, error) {
+		if got := c.named[0].value.expr; got != "sqlc.arg(is_sudo)::boolean OR role = 'admin'" {
+			t.Errorf("expression = %q", got)
+		}
+		return "TRUE", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestBypassArrayExpression(t *testing.T) {
+	_, err := rewriteTemplate("query.sql", "SELECT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => role = ANY(ARRAY['admin', 'owner']) OR flags @> ARRAY[1, 2])", func(c templateCall) (string, error) {
+		if len(c.named) != 1 || !strings.Contains(c.named[0].value.expr, "ARRAY[1, 2]") {
+			t.Errorf("unexpected arguments: %#v", c.named)
+		}
+		return "TRUE", nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+}

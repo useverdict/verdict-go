@@ -301,6 +301,8 @@ Run `go tool verdict-gen`, point `sqlc`'s `queries` setting at `gen/`, then run 
 
 `verdict.is_authorized` expands to a boolean expression for row filters, joins, and capability projections (such as `AS can_edit` on already-filtered rows). With one outer column, Verdict defaults to a set-based semi-join check. Set `correlated => true` to emit an `EXISTS` check against the current row, and pass two outer columns (for example, `verdict.is_authorized(User(u.id), 'push', Device(d.id))`) for automatic two-column correlation in fan-out joins.
 
+Pass `bypass_when => sqlc.arg(is_sudo)::boolean` to `verdict.is_authorized` to allow the row when a SQL boolean expression is true; otherwise the policy predicate applies. The option also works with `correlated => true`. `verdict.authorized_ids` returns an ID set and does not accept `bypass_when`.
+
 `verdict.authorized_ids` expands to a one-column subquery of distinct IDs. Use a bare entity type in the slot to project, then use the subquery with `IN` or join to it as `permitted(id)`:
 
 ```sql
