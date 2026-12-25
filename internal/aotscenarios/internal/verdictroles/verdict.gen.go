@@ -20,6 +20,23 @@ type Tx = pgx.Tx
 
 // DecisionID holds the typed ID supplied to or returned by an authorization operation.
 type DecisionID = verdicttypes.DecisionID
+
+// GuardResult can deny a call or exclude FilterIDs candidates.
+type GuardResult = verdicttypes.GuardResult
+
+// DecisionGuard can restrict an authorization operation before policy evaluation.
+type DecisionGuard = verdicttypes.DecisionGuard
+
+// DecisionGuardFunc adapts a function that can deny an entire call.
+type DecisionGuardFunc = verdicttypes.DecisionGuardFunc
+
+// WithGuard adds a guard to a client's authorization operations.
+func WithGuard(guard DecisionGuard) aot.Option { return aot.WithGuard(guard) }
+
+// DenyZeroIDs rejects absent IDs, empty strings, and zero or invalid UUIDs.
+// FilterIDs excludes matching candidates individually.
+func DenyZeroIDs() DecisionGuard { return verdicttypes.DenyZeroIDs() }
+
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -167,6 +184,11 @@ func collectOptions(options []CallOption) callOptions {
 	}
 	call.limit = max(0, call.limit)
 	return call
+}
+func (call *callOptions) validateFilter() {
+	if call.err == nil && call.chunkSize <= 0 {
+		call.err = fmt.Errorf("filter chunk size must be positive")
+	}
 }
 func encodeIdentityItem(value string) (string, error) {
 	text := string(value)
@@ -575,11 +597,10 @@ func (r clientItem) check(ctx context.Context, actor string, action ItemAction, 
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemAction, ids []string, opts ...CallOption) (result []string, err error) {
-	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil {
-		return []string{}, nil
-	}
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	call.validateFilter()
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		if len(ids) > 0 {
@@ -598,6 +619,9 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -606,15 +630,34 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []string{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]string, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, r.c.txErr
 	}
-	if len(ids) == 0 {
-		return []string{}, nil
-	}
 	if call.err != nil {
 		return nil, call.err
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
 	}
 	kind := "User"
 	actorID, err := encodeIdentityUser(actor)
@@ -678,7 +721,8 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemAction, opts ...EnumerateOption) (result []string, truncated bool, err error) {
 	call := collectOptions(opts)
 	var limited bool
-	if len(r.c.opts.Hooks) > 0 {
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.EnumeratedField = "resource"
@@ -692,6 +736,9 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			event.Truncated = limited
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
@@ -701,6 +748,13 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return nil, false, nil
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, false, r.c.txErr
@@ -743,7 +797,7 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 }
 func (r clientItem) Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.ResourceID = verdicttypes.NewDecisionID(id)
@@ -763,6 +817,15 @@ func (r clientItem) Authorize(ctx context.Context, actor string, action ItemActi
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
+	}
+	if r.c.txErr != nil {
+		return false, r.c.txErr
 	}
 	return r.check(ctx, actor, action, id, call)
 }

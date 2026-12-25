@@ -57,6 +57,7 @@ const (
 type ClientOptions struct {
 	Denial error
 	Hooks  []DecisionHook
+	Guards []DecisionGuard
 }
 
 // Option changes generated client defaults.
@@ -85,12 +86,14 @@ func WithObserver(observer DecisionObserver) Option {
 // ApplyOptions returns a copy of base with the supplied options applied.
 func ApplyOptions(base ClientOptions, opts ...Option) ClientOptions {
 	base.Hooks = slices.Clone(base.Hooks)
+	base.Guards = slices.Clone(base.Guards)
 	for _, opt := range opts {
 		if opt != nil {
 			opt(&base)
 		}
 	}
 	base.Hooks = slices.DeleteFunc(base.Hooks, func(hook DecisionHook) bool { return db.IsNil(hook) })
+	base.Guards = slices.DeleteFunc(base.Guards, func(guard DecisionGuard) bool { return db.IsNil(guard) })
 	return base
 }
 

@@ -21,6 +21,23 @@ type Tx = pgx.Tx
 
 // DecisionID holds the typed ID supplied to or returned by an authorization operation.
 type DecisionID = verdicttypes.DecisionID
+
+// GuardResult can deny a call or exclude FilterIDs candidates.
+type GuardResult = verdicttypes.GuardResult
+
+// DecisionGuard can restrict an authorization operation before policy evaluation.
+type DecisionGuard = verdicttypes.DecisionGuard
+
+// DecisionGuardFunc adapts a function that can deny an entire call.
+type DecisionGuardFunc = verdicttypes.DecisionGuardFunc
+
+// WithGuard adds a guard to a client's authorization operations.
+func WithGuard(guard DecisionGuard) aot.Option { return aot.WithGuard(guard) }
+
+// DenyZeroIDs rejects absent IDs, empty strings, and zero or invalid UUIDs.
+// FilterIDs excludes matching candidates individually.
+func DenyZeroIDs() DecisionGuard { return verdicttypes.DenyZeroIDs() }
+
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -172,6 +189,11 @@ func collectOptions(options []CallOption) callOptions {
 	}
 	call.limit = max(0, call.limit)
 	return call
+}
+func (call *callOptions) validateFilter() {
+	if call.err == nil && call.chunkSize <= 0 {
+		call.err = fmt.Errorf("filter chunk size must be positive")
+	}
 }
 
 type HasSessionRoleContextRow struct {
@@ -361,7 +383,7 @@ func (r clientOrganization) check(ctx context.Context, actor UserID, action Orga
 }
 func (r clientOrganization) Authorize(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewFormattedDecisionID(actor, func(value any) string { return uuid.UUID(value.(UserID)).String() })
 		start.ResourceID = verdicttypes.NewFormattedDecisionID(id, func(value any) string { return uuid.UUID(value.(OrganizationID)).String() })
@@ -381,6 +403,15 @@ func (r clientOrganization) Authorize(ctx context.Context, actor UserID, action 
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
+	}
+	if r.c.txErr != nil {
+		return false, r.c.txErr
 	}
 	return r.check(ctx, actor, action, id, call)
 }
@@ -466,7 +497,7 @@ func (r clientReport) check(ctx context.Context, actor UserID, action ReportActi
 }
 func (r clientReport) Authorize(ctx context.Context, actor UserID, action ReportAction, id ReportID, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewFormattedDecisionID(actor, func(value any) string { return uuid.UUID(value.(UserID)).String() })
 		start.ResourceID = verdicttypes.NewFormattedDecisionID(id, func(value any) string { return uuid.UUID(value.(ReportID)).String() })
@@ -486,6 +517,15 @@ func (r clientReport) Authorize(ctx context.Context, actor UserID, action Report
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
+	}
+	if r.c.txErr != nil {
+		return false, r.c.txErr
 	}
 	return r.check(ctx, actor, action, id, call)
 }

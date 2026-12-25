@@ -15,6 +15,23 @@ import (
 
 // DecisionID holds the typed ID supplied to or returned by an authorization operation.
 type DecisionID = verdicttypes.DecisionID
+
+// GuardResult can deny a call or exclude FilterIDs candidates.
+type GuardResult = verdicttypes.GuardResult
+
+// DecisionGuard can restrict an authorization operation before policy evaluation.
+type DecisionGuard = verdicttypes.DecisionGuard
+
+// DecisionGuardFunc adapts a function that can deny an entire call.
+type DecisionGuardFunc = verdicttypes.DecisionGuardFunc
+
+// WithGuard adds a guard to a client's authorization operations.
+func WithGuard(guard DecisionGuard) aot.Option { return aot.WithGuard(guard) }
+
+// DenyZeroIDs rejects absent IDs, empty strings, and zero or invalid UUIDs.
+// FilterIDs excludes matching candidates individually.
+func DenyZeroIDs() DecisionGuard { return verdicttypes.DenyZeroIDs() }
+
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError

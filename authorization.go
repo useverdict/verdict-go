@@ -12,10 +12,11 @@ import (
 // Authorize checks whether an actor may perform an action on a resource.
 func (c *AuthorizationClient) Authorize(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...CallOption) (allowed bool, err error) {
 	o := collect(opts)
-	if len(c.hooks)+len(o.hooks) > 0 {
+	request := evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check)
+	if len(c.hooks)+len(o.hooks)+len(c.guards)+len(o.guards) > 0 {
 		start := DecisionStart{Operation: OpAuthorize, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action, ResourceKind: resource.IdentityType(), ResourceID: decisionID(resource)}
 		var finish func(DecisionEvent)
-		ctx, finish = c.decisionStart(ctx, o, start)
+		ctx, finish = c.decisionStart(ctx, o, &start)
 		defer func() {
 			event := DecisionEvent{Allowed: allowed && err == nil, Err: err}
 			if err != nil {
@@ -27,8 +28,16 @@ func (c *AuthorizationClient) Authorize(ctx context.Context, actor GroundTerm, a
 			}
 			finish(event)
 		}()
+		if len(c.guards)+len(o.guards) > 0 {
+			if err := c.validateGuardInputs(o, request); err != nil {
+				return false, err
+			}
+			if c.evaluateGuards(ctx, o, start).Denied {
+				return false, nil
+			}
+		}
 	}
-	return c.check(ctx, evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check), o)
+	return c.check(ctx, request, o)
 }
 
 // Enforce evaluates authorization and returns a configured error on denial.
@@ -36,10 +45,12 @@ func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, act
 	o := collect(opts)
 	var allowed bool
 	var evaluationErr error
-	if len(c.hooks)+len(o.hooks) > 0 {
+	var guard GuardResult
+	request := evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check)
+	if len(c.hooks)+len(o.hooks)+len(c.guards)+len(o.guards) > 0 {
 		start := DecisionStart{Operation: OpEnforce, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action, ResourceKind: resource.IdentityType(), ResourceID: decisionID(resource)}
 		var finish func(DecisionEvent)
-		ctx, finish = c.decisionStart(ctx, o, start)
+		ctx, finish = c.decisionStart(ctx, o, &start)
 		defer func() {
 			event := DecisionEvent{Allowed: allowed && err == nil, Err: err}
 			if evaluationErr != nil {
@@ -51,10 +62,23 @@ func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, act
 			}
 			finish(event)
 		}()
+		if len(c.guards)+len(o.guards) > 0 {
+			evaluationErr = c.validateGuardInputs(o, request)
+			if evaluationErr != nil {
+				return evaluationErr
+			}
+			guard = c.evaluateGuards(ctx, o, start)
+		}
 	}
-	allowed, evaluationErr = c.check(ctx, evaluationRequest(authorizationQuery(actor, String(action), resource), o, pg.Check), o)
-	if evaluationErr != nil || allowed {
-		return evaluationErr
+	if guard.Denied {
+		if guard.Err != nil {
+			return guard.Err
+		}
+	} else {
+		allowed, evaluationErr = c.check(ctx, request, o)
+		if evaluationErr != nil || allowed {
+			return evaluationErr
+		}
 	}
 	factory := o.enforceError
 	if factory == nil {
@@ -96,9 +120,10 @@ type EnumerateResult struct {
 // Enumerate projects the finite distinct values for one authorization argument.
 func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, resource EnumArg, opts ...EnumerateOption) (result EnumerateResult, err error) {
 	o := collect(opts)
-	var limited bool
-	if len(c.hooks)+len(o.hooks) > 0 {
-		start := DecisionStart{Operation: OpEnumerate}
+	var limited, denied bool
+	var start DecisionStart
+	if len(c.hooks)+len(o.hooks)+len(c.guards)+len(o.guards) > 0 {
+		start.Operation = OpEnumerate
 		for i, arg := range []EnumArg{actor, action, resource} {
 			switch v := arg.(type) {
 			case placeholder:
@@ -129,11 +154,13 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 			}
 		}
 		var finish func(DecisionEvent)
-		ctx, finish = c.decisionStart(ctx, o, start)
+		ctx, finish = c.decisionStart(ctx, o, &start)
 		defer func() {
 			event := DecisionEvent{Outcome: OutcomeAllowed, Truncated: limited, Err: err}
 			if err != nil {
 				event.Outcome = OutcomeError
+			} else if denied {
+				event.Outcome = OutcomeDenied
 			}
 			for _, v := range result.Values {
 				event.AllowedIDs = append(event.AllowedIDs, decisionID(v))
@@ -169,6 +196,15 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 	}
 	request := evaluationRequest(authorizationQuery(terms[0], terms[1], terms[2]), o, pg.Bindings)
 	request.Limit, request.Distinct = limit, true
+	if len(c.guards)+len(o.guards) > 0 {
+		if err := c.validateGuardInputs(o, request); err != nil {
+			return EnumerateResult{}, err
+		}
+		denied = c.evaluateGuards(ctx, o, start).Denied
+		if denied {
+			return EnumerateResult{}, nil
+		}
+	}
 	statement, err := c.prepare(request)
 	if err != nil {
 		var invalid *EngineError
@@ -208,6 +244,8 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		opt.apply(&o)
 	}
 	hasHooks := len(c.hooks)+len(o.hooks) > 0
+	hasGuards := len(c.guards)+len(o.guards) > 0
+	var guard GuardResult
 	var finish func(DecisionEvent)
 	var keys []GroundTerm
 	var mapped int
@@ -215,11 +253,14 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	if hasHooks {
 		defer func() {
 			if finish == nil {
-				_, finish = c.startFilterDecision(ctx, o.options, actor, action, keys[:mapped])
+				start := filterDecisionStart(actor, action, keys[:mapped])
+				_, finish = c.decisionStart(ctx, o.options, &start)
 			}
 			event := DecisionEvent{Outcome: OutcomeAllowed, AllowedIDs: allowedIDs, Err: err}
 			if err != nil {
 				event.Outcome = OutcomeError
+			} else if guard.Denied {
+				event.Outcome = OutcomeDenied
 			}
 			finish(event)
 		}()
@@ -238,11 +279,11 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		if _, err := c.bind(o.options); err != nil {
 			return nil, err
 		}
-		return result, nil
+		if !hasGuards {
+			return result, nil
+		}
 	}
 	keys = make([]GroundTerm, len(items))
-	var candidates []GroundTerm
-	seen := make(map[GroundTerm]bool)
 	for i, item := range items {
 		if o.mapResource != nil {
 			keys[i] = o.mapResource(item)
@@ -254,20 +295,47 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 			}
 			keys[i] = key
 		}
-		if !seen[keys[i]] {
-			candidates = append(candidates, keys[i])
-			seen[keys[i]] = true
+	}
+	request := evaluationRequest(authorizationQuery(actor, String(action), Var("candidate")), o.options, pg.Bindings)
+	request.Distinct = true
+	if hasHooks || hasGuards {
+		start := filterDecisionStart(actor, action, keys)
+		ctx, finish = c.decisionStart(ctx, o.options, &start)
+		if hasGuards {
+			if err := c.validateGuardInputs(o.options, request); err != nil {
+				return nil, err
+			}
+			for _, key := range keys {
+				if key.Tag() != "" {
+					if err := key.Validate(); err != nil {
+						return nil, engine.Invalid("invalid-term", "%v", err)
+					}
+				}
+			}
+			guard = c.evaluateGuards(ctx, o.options, start)
+			if guard.Denied {
+				return result, nil
+			}
 		}
 	}
-	if hasHooks {
-		ctx, finish = c.startFilterDecision(ctx, o.options, actor, action, keys)
+	var candidates []GroundTerm
+	seen := make(map[GroundTerm]bool)
+	for i, key := range keys {
+		if len(guard.ExcludedIDs) > 0 && guard.ExcludedIDs[i] {
+			continue
+		}
+		if !seen[key] {
+			candidates = append(candidates, key)
+			seen[key] = true
+		}
+	}
+	if len(candidates) == 0 {
+		return result, nil
 	}
 	session, err := c.bind(o.options)
 	if err != nil {
 		return nil, err
 	}
-	request := evaluationRequest(authorizationQuery(actor, String(action), Var("candidate")), o.options, pg.Bindings)
-	request.Distinct = true
 	allowed := make(map[GroundTerm]bool)
 	read := func(ctx context.Context, session db.Session) error {
 		for start, size := 0, o.chunkSize; start < len(candidates); {
@@ -303,7 +371,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		return nil, err
 	}
 	for i, item := range items {
-		if allowed[keys[i]] {
+		if (len(guard.ExcludedIDs) == 0 || !guard.ExcludedIDs[i]) && allowed[keys[i]] {
 			result = append(result, item)
 			if hasHooks {
 				allowedIDs = append(allowedIDs, decisionID(keys[i]))

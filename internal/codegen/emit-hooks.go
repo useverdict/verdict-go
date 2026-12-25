@@ -13,13 +13,16 @@ func decisionSignature(m *model, r resource, op, pkg string) string {
 	return sig[:strings.LastIndex(sig, ") ")+2] + result[op]
 }
 
-// emitDecisionHooks wires up the metadata shared by real and fake operations.
-func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, hasContext string, fake bool) {
-	p.line("if len(%s) > 0 {", hooks)
-	operation := map[string]string{
+func operationName(op string) string {
+	return map[string]string{
 		"authorize": "Authorize", "enforce": "Enforce", "filter": "Filter", "enumerate": "Enumerate",
-	}
-	p.line("start := verdicttypes.DecisionStart{Operation: verdicttypes.Op%s, Action: string(action), ResourceKind: %q, HasContext: %s}", operation[op], entity(r.Tag), hasContext)
+	}[op]
+}
+
+// emitDecisionMiddleware wires up the metadata shared by real and fake operations.
+func emitDecisionMiddleware(p *printer, m *model, r resource, op, options, bindings, txErr string, fake bool) {
+	p.line("if len(%s.Hooks) + len(%s.Guards) > 0 {", options, options)
+	p.line("start := verdicttypes.DecisionStart{Operation: verdicttypes.Op%s, Action: string(action), ResourceKind: %q, HasContext: call.hasContext}", operationName(op), entity(r.Tag))
 	pkg := ""
 	if fake {
 		pkg = "sdk."
@@ -49,10 +52,10 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 		p.line("}")
 	}
 	p.line(`var finish func(verdicttypes.DecisionEvent)
-		ctx, finish = aot.StartHooks(ctx, %s, start)
+		ctx, finish = aot.StartHooks(ctx, %s.Hooks, start)
 		defer func() {
 			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
-			if err != nil { event.Outcome = verdicttypes.OutcomeError }`, hooks)
+			if err != nil { event.Outcome = verdicttypes.OutcomeError }`, options)
 	switch op {
 	case "authorize":
 		p.line(`event.Allowed = err == nil && allowed
@@ -60,12 +63,16 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 	case "enforce":
 		if fake {
 			p.line(`var deniedErr *verdicttypes.AuthorizationDeniedError
-				if denied || err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) { event.Outcome = verdicttypes.OutcomeDenied }`)
+				if denied || %s == nil && call.err == nil && err != nil && (errors.As(err, &deniedErr) || errors.Is(err, denial)) { event.Outcome = verdicttypes.OutcomeDenied }`, txErr)
 		} else {
 			p.line("if denied { event.Outcome = verdicttypes.OutcomeDenied }")
 		}
 		p.line("event.Allowed = err == nil")
-	case "enumerate":
+	case "filter", "enumerate":
+		p.line("if guardDenied { event.Outcome = verdicttypes.OutcomeDenied }")
+		if op == "filter" {
+			break
+		}
 		if fake {
 			p.line(`var exceeded *verdicttypes.EnumerationLimitExceededError
 				event.Truncated = truncated || errors.As(err, &exceeded)`)
@@ -79,7 +86,29 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 			for i, id := range result { event.AllowedIDs[i] = %s }
 		}`, m.decisionID(r.Tag, "id", pkg))
 	}
-	p.line("finish(event)\n}()\n}")
+	p.line("finish(event)\n}()")
+	p.line("if %s == nil && call.err == nil && len(%s.Guards) > 0 {", txErr, options)
+	p.line("guard := verdicttypes.EvaluateGuards(ctx, %s.Guards, start)", options)
+	switch op {
+	case "authorize":
+		p.line("if guard.Denied { return false, nil }")
+	case "enforce":
+		p.line("denied = guard.Denied; if denied && guard.Err != nil { return guard.Err }")
+	case "enumerate":
+		p.line("if guard.Denied { guardDenied = true; return nil, false, nil }")
+	case "filter":
+		typ := m.goType(r.Tag, pkg)
+		p.line(`if guard.Denied { guardDenied = true; return []%[1]s{}, nil }
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]%[1]s, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] { kept = append(kept, id) }
+				}
+				if len(kept) == 0 { return kept, nil }
+				ids = kept
+			}`, typ)
+	}
+	p.line("}\n}")
 }
 
 func (m *model) decisionText(tag, variable string) string {

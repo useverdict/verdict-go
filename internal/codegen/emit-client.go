@@ -89,27 +89,31 @@ func emitResource(p *printer, m *model, r resource) {
 	if slices.Contains(r.Operations, "authorize") {
 		p.line("func (r client%s) %s {", name, decisionSignature(m, r, "authorize", ""))
 		p.line("call := collectOptions(opts)")
-		emitDecisionHooks(p, m, r, "authorize", "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+		emitDecisionMiddleware(p, m, r, "authorize", "r.c.opts", "r.c.bindings.", "r.c.txErr", false)
+		p.line("if r.c.txErr != nil { return false, r.c.txErr }")
 		p.line("return r.check(ctx, actor, action, id, call)\n}")
 	}
 	if slices.Contains(r.Operations, "enforce") {
 		p.line("func (r client%s) %s {", name, decisionSignature(m, r, "enforce", ""))
 		p.line("call := collectOptions(opts); var denied bool")
-		emitDecisionHooks(p, m, r, "enforce", "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
-		p.line(`allowed, err := r.check(ctx, actor, action, id, call)
-			if allowed || err != nil { return err }
-			denied = true
+		emitDecisionMiddleware(p, m, r, "enforce", "r.c.opts", "r.c.bindings.", "r.c.txErr", false)
+		p.line(`if r.c.txErr != nil { return r.c.txErr }
+			if call.err != nil { return call.err }
+			if !denied {
+				allowed, err := r.check(ctx, actor, action, id, call)
+				if allowed || err != nil { return err }
+				denied = true
+			}
 			if call.denial != nil { return call.denial }
 			if r.c.opts.Denial != nil { return r.c.opts.Denial }`)
 
 		if len(r.Actors) == 1 {
-			p.line("kind := %q; actorID, _ := encode%s(actor)", entity(r.Actors[0]), codec(r.Actors[0]))
+			p.line("kind, actorID := %q, %s", entity(r.Actors[0]), m.decisionText(r.Actors[0], "actor"))
 		} else {
 			p.line("kind, actorID, _ := actor.Identity()")
 		}
-		p.line(`resourceID, _ := encode%s(id)
-			return aot.Denied(kind, actorID, string(action), %q, resourceID)
-		}`, codec(r.Tag), entity(r.Tag))
+		p.line(`return aot.Denied(kind, actorID, string(action), %q, %s)
+		}`, entity(r.Tag), m.decisionText(r.Tag, "id"))
 	}
 }
 
@@ -134,23 +138,24 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	if op == "authorize" {
 		p.line("if r.c.txErr != nil { return false, r.c.txErr }")
 	}
-	if op == "filter" {
-		p.line("if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil { return []%s{}, nil }", m.goType(r.Tag, ""))
-	}
 	if op != "authorize" {
 		p.line("call := collectOptions(opts)")
 	}
 	if op == "enumerate" {
 		p.line("var limited bool")
 	}
+	if op == "filter" {
+		p.line("call.validateFilter()")
+	}
 	if op == "filter" || op == "enumerate" {
-		emitDecisionHooks(p, m, r, op, "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+		p.line("var guardDenied bool")
+		emitDecisionMiddleware(p, m, r, op, "r.c.opts", "r.c.bindings.", "r.c.txErr", false)
 		p.line("if r.c.txErr != nil { return %sr.c.txErr }", zero)
 	}
+	p.line("if call.err != nil { return %scall.err }", zero)
 	if op == "filter" {
 		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
-	p.line("if call.err != nil { return %scall.err }", zero)
 	if len(r.Actors) > 1 {
 		p.line("kind, actorID, err := actor.Identity()")
 	} else {

@@ -21,6 +21,23 @@ type Tx = pgx.Tx
 
 // DecisionID holds the typed ID supplied to or returned by an authorization operation.
 type DecisionID = verdicttypes.DecisionID
+
+// GuardResult can deny a call or exclude FilterIDs candidates.
+type GuardResult = verdicttypes.GuardResult
+
+// DecisionGuard can restrict an authorization operation before policy evaluation.
+type DecisionGuard = verdicttypes.DecisionGuard
+
+// DecisionGuardFunc adapts a function that can deny an entire call.
+type DecisionGuardFunc = verdicttypes.DecisionGuardFunc
+
+// WithGuard adds a guard to a client's authorization operations.
+func WithGuard(guard DecisionGuard) aot.Option { return aot.WithGuard(guard) }
+
+// DenyZeroIDs rejects absent IDs, empty strings, and zero or invalid UUIDs.
+// FilterIDs excludes matching candidates individually.
+func DenyZeroIDs() DecisionGuard { return verdicttypes.DenyZeroIDs() }
+
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -173,12 +190,26 @@ func collectOptions(options []CallOption) callOptions {
 	call.limit = max(0, call.limit)
 	return call
 }
+func (call *callOptions) validateFilter() {
+	if call.err == nil && call.chunkSize <= 0 {
+		call.err = fmt.Errorf("filter chunk size must be positive")
+	}
+}
+
+// ValidateDecisionCall checks options and returns decision metadata for a test client.
+func ValidateDecisionCall(operation DecisionOperation, options ...CallOption) (hasContext bool, denial, err error) {
+	call := collectOptions(options)
+	if operation == OpFilter {
+		call.validateFilter()
+	}
+	return call.hasContext, call.denial, call.err
+}
 
 // DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
 // Use it when implementing a test client.
 func DecisionCallMetadata(options ...CallOption) (hasContext bool, denial error) {
-	call := collectOptions(options)
-	return call.hasContext, call.denial
+	hasContext, denial, _ = ValidateDecisionCall("", options...)
+	return hasContext, denial
 }
 
 type EmergencyContextRow struct {
@@ -589,7 +620,8 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, action DocumentAction, opts ...EnumerateOption) (result []string, truncated bool, err error) {
 	call := collectOptions(opts)
 	var limited bool
-	if len(r.c.opts.Hooks) > 0 {
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.EnumeratedField = "resource"
@@ -603,6 +635,9 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			event.Truncated = limited
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
@@ -612,6 +647,13 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return nil, false, nil
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, false, r.c.txErr
@@ -646,11 +688,10 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) (result []string, err error) {
-	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil {
-		return []string{}, nil
-	}
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	call.validateFilter()
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		if len(ids) > 0 {
@@ -669,6 +710,9 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -677,15 +721,34 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []string{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]string, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, r.c.txErr
 	}
-	if len(ids) == 0 {
-		return []string{}, nil
-	}
 	if call.err != nil {
 		return nil, call.err
+	}
+	if len(ids) == 0 {
+		return []string{}, nil
 	}
 	kind, actorID, err := actor.Identity()
 	if err != nil {
@@ -734,7 +797,7 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 }
 func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.ResourceID = verdicttypes.NewDecisionID(id)
@@ -754,13 +817,22 @@ func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, acti
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
+	}
+	if r.c.txErr != nil {
+		return false, r.c.txErr
 	}
 	return r.check(ctx, actor, action, id, call)
 }
 func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action DocumentAction, id string, opts ...EnforceOption) (err error) {
 	call := collectOptions(opts)
 	var denied bool
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnforce, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.ResourceID = verdicttypes.NewDecisionID(id)
@@ -780,12 +852,27 @@ func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action
 			event.Allowed = err == nil
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			denied = guard.Denied
+			if denied && guard.Err != nil {
+				return guard.Err
+			}
+		}
 	}
-	allowed, err := r.check(ctx, actor, action, id, call)
-	if allowed || err != nil {
-		return err
+	if r.c.txErr != nil {
+		return r.c.txErr
 	}
-	denied = true
+	if call.err != nil {
+		return call.err
+	}
+	if !denied {
+		allowed, err := r.check(ctx, actor, action, id, call)
+		if allowed || err != nil {
+			return err
+		}
+		denied = true
+	}
 	if call.denial != nil {
 		return call.denial
 	}
@@ -793,8 +880,7 @@ func (r clientDocument) Enforce(ctx context.Context, actor DocumentActor, action
 		return r.c.opts.Denial
 	}
 	kind, actorID, _ := actor.Identity()
-	resourceID, _ := encodeIdentityDocument(id)
-	return aot.Denied(kind, actorID, string(action), "Document", resourceID)
+	return aot.Denied(kind, actorID, string(action), "Document", string(id))
 }
 
 type FolderAction string
@@ -889,7 +975,8 @@ func (r clientFolder) check(ctx context.Context, actor string, action FolderActi
 func (r clientFolder) Enumerate(ctx context.Context, actor string, action FolderAction, opts ...EnumerateOption) (result []uuid.UUID, truncated bool, err error) {
 	call := collectOptions(opts)
 	var limited bool
-	if len(r.c.opts.Hooks) > 0 {
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.EnumeratedField = "resource"
@@ -903,6 +990,9 @@ func (r clientFolder) Enumerate(ctx context.Context, actor string, action Folder
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			event.Truncated = limited
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
@@ -912,6 +1002,13 @@ func (r clientFolder) Enumerate(ctx context.Context, actor string, action Folder
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return nil, false, nil
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, false, r.c.txErr
@@ -941,11 +1038,10 @@ func (r clientFolder) Enumerate(ctx context.Context, actor string, action Folder
 	return nil, false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
 func (r clientFolder) FilterIDs(ctx context.Context, actor string, action FolderAction, ids []uuid.UUID, opts ...CallOption) (result []uuid.UUID, err error) {
-	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil {
-		return []uuid.UUID{}, nil
-	}
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	call.validateFilter()
+	var guardDenied bool
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		if len(ids) > 0 {
@@ -964,6 +1060,9 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 			if err != nil {
 				event.Outcome = verdicttypes.OutcomeError
 			}
+			if guardDenied {
+				event.Outcome = verdicttypes.OutcomeDenied
+			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
@@ -972,15 +1071,34 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				guardDenied = true
+				return []uuid.UUID{}, nil
+			}
+			if len(guard.ExcludedIDs) > 0 {
+				kept := make([]uuid.UUID, 0, len(ids))
+				for i, id := range ids {
+					if !guard.ExcludedIDs[i] {
+						kept = append(kept, id)
+					}
+				}
+				if len(kept) == 0 {
+					return kept, nil
+				}
+				ids = kept
+			}
+		}
 	}
 	if r.c.txErr != nil {
 		return nil, r.c.txErr
 	}
-	if len(ids) == 0 {
-		return []uuid.UUID{}, nil
-	}
 	if call.err != nil {
 		return nil, call.err
+	}
+	if len(ids) == 0 {
+		return []uuid.UUID{}, nil
 	}
 	kind := "User"
 	actorID, err := encodeIdentityUser(actor)
@@ -1017,7 +1135,7 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 }
 func (r clientFolder) Authorize(ctx context.Context, actor string, action FolderAction, id uuid.UUID, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
-	if len(r.c.opts.Hooks) > 0 {
+	if len(r.c.opts.Hooks)+len(r.c.opts.Guards) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.ResourceID = verdicttypes.NewDecisionID(id)
@@ -1037,6 +1155,15 @@ func (r clientFolder) Authorize(ctx context.Context, actor string, action Folder
 			}
 			finish(event)
 		}()
+		if r.c.txErr == nil && call.err == nil && len(r.c.opts.Guards) > 0 {
+			guard := verdicttypes.EvaluateGuards(ctx, r.c.opts.Guards, start)
+			if guard.Denied {
+				return false, nil
+			}
+		}
+	}
+	if r.c.txErr != nil {
+		return false, r.c.txErr
 	}
 	return r.check(ctx, actor, action, id, call)
 }

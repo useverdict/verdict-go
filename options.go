@@ -13,6 +13,7 @@ const (
 
 type options struct {
 	hooks        []DecisionHook
+	guards       []DecisionGuard
 	context      []Fact
 	runtime      map[string]GroundTerm
 	sqlRuntime   map[string]string
@@ -87,7 +88,7 @@ func WithMapResource[T any](mapper func(T) GroundTerm) FilterOption[T] {
 	return FilterOption[T]{func(o *filterOptions[T]) { o.mapResource = mapper }}
 }
 
-// WithFilterOptions passes call options, including decision hooks, to Filter.
+// WithFilterOptions passes call options, including decision hooks and guards, to Filter.
 func WithFilterOptions[T any](opts ...CallOption) FilterOption[T] {
 	return FilterOption[T]{func(o *filterOptions[T]) {
 		for _, opt := range opts {
