@@ -15,8 +15,8 @@ import (
 	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
-type DBTX = *sql.DB
-type Tx = *sql.Tx
+type DBTX = aotstdsql.DBTX
+type Tx = aotstdsql.DBTX
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -38,6 +38,8 @@ func (c client) Bind(bindings Bindings) Client {
 }
 
 type Client interface {
+	// WithTx returns a client using an open transaction even if the handle
+	// exposes BeginTx. It must route queries and savepoints to that transaction.
 	WithTx(Tx) Client
 	// WithOptions returns a client with additional options.
 	WithOptions(...Option) Client
@@ -82,7 +84,7 @@ func (c client) WithOptions(options ...Option) Client {
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
-func New(db DBTX, options ...Option) Root {
+func New(db *sql.DB, options ...Option) Root {
 	c := client{db: aotstdsql.NewDB(db)}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
@@ -92,8 +94,21 @@ func NewConn(conn *sql.Conn, options ...Option) Root {
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
-func NewTx(tx *sql.Tx, options ...Option) Root {
+
+// NewTx creates a client using an open transaction even if the handle
+// exposes BeginTx. It must route queries and savepoints to that transaction.
+func NewTx(tx Tx, options ...Option) Root {
 	c := client{db: aotstdsql.NewTx(tx)}
+	c.opts = aot.ApplyOptions(c.opts, options...)
+	return c
+}
+
+// NewDBTX creates a client for a caller-owned pool, connection, or transaction.
+// Pool and connection wrappers must expose
+// BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) to open read snapshots.
+// Without BeginTx, the handle must route queries and savepoints to an open transaction.
+func NewDBTX(db DBTX, options ...Option) Root {
+	c := client{db: aotstdsql.NewDBTX(db)}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }

@@ -15,6 +15,16 @@ import (
 	"useverdict.dev/go/verdict/aot/stdsql"
 )
 
+type txWrapper struct {
+	stdsql.DBTX
+	beginCalls int
+}
+
+func (w *txWrapper) BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) {
+	w.beginCalls++
+	return nil, errors.New("unexpected BeginTx on transaction wrapper")
+}
+
 func openDB(t *testing.T) *sql.DB {
 	t.Helper()
 	url := os.Getenv("VERDICT_PG_TEST_URL")
@@ -74,7 +84,8 @@ func TestFilterWithCallerOwnedHandles(t *testing.T) {
 			return values, err
 		})
 	}
-	txAdapter := stdsql.NewTx(tx)
+	wrapped := &txWrapper{DBTX: tx}
+	txAdapter := stdsql.NewTx(wrapped)
 	got, err := runFilter(txAdapter, filter)
 	if want := []string{visible, "pending", visible}; err != nil || !slices.Equal(got, want) {
 		t.Fatalf("transaction filter returned %v, %v, want %v", got, err, want)
@@ -95,6 +106,9 @@ func TestFilterWithCallerOwnedHandles(t *testing.T) {
 
 	if err := tx.Commit(); err != nil {
 		t.Fatal(err)
+	}
+	if wrapped.beginCalls != 0 {
+		t.Fatalf("NewTx called BeginTx %d times", wrapped.beginCalls)
 	}
 	got, err = runFilter(stdsql.NewConn(conn), filter)
 	if want := []string{visible, "pending", visible}; err != nil || !slices.Equal(got, want) {

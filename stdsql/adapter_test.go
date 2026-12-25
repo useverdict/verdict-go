@@ -20,12 +20,71 @@ allow(actor, "read", resource) if grant(actor, resource);`
 
 func TestValidation(t *testing.T) {
 	var database *sql.DB
-	for _, cfg := range []stdsql.Config{{}, {DB: database}, {DB: &sql.DB{}, Conn: &sql.Conn{}}, {DB: &sql.DB{}, Tx: &sql.Tx{}}} {
+	var tx *sql.Tx
+	for _, cfg := range []stdsql.Config{
+		{},
+		{DB: database},
+		{DB: &sql.DB{}, Conn: &sql.Conn{}},
+		{DB: &sql.DB{}, Tx: &sql.Tx{}},
+		{Conn: &sql.Conn{}, DBTX: &sql.DB{}},
+		{Tx: &sql.Tx{}, DBTX: &sql.Tx{}},
+		{Tx: tx},
+		{DBTX: database},
+	} {
 		_, err := stdsql.NewBackend(cfg)
 		var backendErr *verdict.PostgresBackendError
 		if !errors.As(err, &backendErr) || backendErr.Code != "invalid-connection" {
 			t.Fatalf("invalid config: %v", err)
 		}
+	}
+	pool := &sql.DB{}
+	for _, cfg := range []stdsql.Config{
+		{DB: pool, Tx: tx, UseSearchPath: true},
+		{Conn: &sql.Conn{}, DBTX: database, UseSearchPath: true},
+	} {
+		if _, err := stdsql.NewBackend(cfg); err != nil {
+			t.Fatalf("valid config with a typed-nil handle: %v", err)
+		}
+	}
+}
+
+type queryWrapper struct {
+	stdsql.DBTX
+	err error
+}
+
+func (w *queryWrapper) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, w.err
+}
+
+func TestWrappedDBTX(t *testing.T) {
+	queryErr := errors.New("query reached wrapper")
+	wrapped := &queryWrapper{err: queryErr}
+	for _, tc := range []struct {
+		name    string
+		config  stdsql.Config
+		options []verdict.CallOption
+	}{
+		{"DBTX", stdsql.Config{DBTX: wrapped}, nil},
+		{"Tx", stdsql.Config{Tx: wrapped}, nil},
+		{"WithDBTX", stdsql.Config{DB: &sql.DB{}}, []verdict.CallOption{stdsql.WithDBTX(wrapped)}},
+		{"WithTx", stdsql.Config{DB: &sql.DB{}}, []verdict.CallOption{stdsql.WithTx(wrapped)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.config.UseSearchPath = true
+			backend, err := stdsql.NewBackend(tc.config)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: program})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = client.Authorize(t.Context(), verdict.Identity("User", "alice"), "read", verdict.Identity("Document", "a"), tc.options...)
+			if !errors.Is(err, queryErr) {
+				t.Fatalf("authorize error = %v, want %v", err, queryErr)
+			}
+		})
 	}
 }
 

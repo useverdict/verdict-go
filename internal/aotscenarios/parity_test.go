@@ -2,6 +2,7 @@ package aotfixture_test
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -273,6 +274,40 @@ func TestGeneratedRecursiveUUIDFilterParity(t *testing.T) {
 				if !strings.Contains(sql, "WITH RECURSIVE") || !strings.Contains(sql, "::uuid[]") || strings.Contains(sql, "0-9a-f") {
 					t.Fatalf("expected recursion and native UUID candidates: %s", sql)
 				}
+			}
+		})
+	}
+}
+
+type stdSQLQueryWrapper struct {
+	verdictsql.DBTX
+	err error
+}
+
+func (w *stdSQLQueryWrapper) QueryContext(context.Context, string, ...any) (*sql.Rows, error) {
+	return nil, w.err
+}
+
+func (w *stdSQLQueryWrapper) ExecContext(context.Context, string, ...any) (sql.Result, error) {
+	return nil, nil
+}
+
+func TestGeneratedStdSQLWrappedDBTX(t *testing.T) {
+	queryErr := errors.New("query reached wrapper")
+	handle := &stdSQLQueryWrapper{err: queryErr}
+	bindings := verdictsql.Bindings{Org: "org"}
+	for _, tc := range []struct {
+		name   string
+		client verdictsql.Client
+	}{
+		{"NewDBTX", verdictsql.NewDBTX(handle).Bind(bindings)},
+		{"NewTx", verdictsql.NewTx(handle).Bind(bindings)},
+		{"WithTx", verdictsql.New(nil).Bind(bindings).WithTx(handle)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := tc.client.Document().FilterIDs(t.Context(), verdictsql.User("alice"), verdictsql.DocumentRead, []string{"alpha"})
+			if !errors.Is(err, queryErr) {
+				t.Fatalf("filter error = %v, want %v", err, queryErr)
 			}
 		})
 	}

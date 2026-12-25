@@ -192,7 +192,7 @@ func (m *model) validateNames() error {
 		}
 	}
 	if m.Config.Driver == "stdsql" {
-		names = append(names, "NewConn", "NewTx")
+		names = append(names, "NewConn", "NewTx", "NewDBTX")
 	}
 	if err := unique(parameterNames(m.Bindings), "binding field"); err != nil {
 		return err
@@ -314,7 +314,7 @@ var driverConfig = map[string]driver{
 	"pgx/v5": {`"github.com/jackc/pgx/v5"
 	aotpgx "useverdict.dev/go/verdict/aot/pgx"`, "aotpgx.DBTX", "pgx.Tx", "aotpgx.Wrap(db)", "aotpgx.Wrap(tx)"},
 	"stdsql": {`"database/sql"
-	aotstdsql "useverdict.dev/go/verdict/aot/stdsql"`, "*sql.DB", "*sql.Tx", "aotstdsql.NewDB(db)", "aotstdsql.NewTx(tx)"},
+	aotstdsql "useverdict.dev/go/verdict/aot/stdsql"`, "aotstdsql.DBTX", "aotstdsql.DBTX", "aotstdsql.NewDB(db)", "aotstdsql.NewTx(tx)"},
 }
 
 func emitInterfaces(p *printer, m *model, d driver) {
@@ -341,8 +341,12 @@ func emitInterfaces(p *printer, m *model, d driver) {
 			return c
 		}`)
 	}
-	p.line(`type Client interface {
-		WithTx(Tx) Client
+	p.line("type Client interface {")
+	if m.Config.Driver == "stdsql" {
+		p.line(`// WithTx returns a client using an open transaction even if the handle
+		// exposes BeginTx. It must route queries and savepoints to that transaction.`)
+	}
+	p.line(`WithTx(Tx) Client
 		// WithOptions returns a client with additional options.
 		WithOptions(...Option) Client
 		VerifyTables(context.Context) error`)
@@ -398,10 +402,19 @@ func emitInterfaces(p *printer, m *model, d driver) {
 			return c
 		}`, name, arg, root, adapter)
 	}
-	constructor("New", "db DBTX", d.wrapDB)
 	if m.Config.Driver == "stdsql" {
+		constructor("New", "db *sql.DB", d.wrapDB)
 		constructor("NewConn", "conn *sql.Conn", "aotstdsql.NewConn(conn)")
-		constructor("NewTx", "tx *sql.Tx", d.wrapTx)
+		p.line(`// NewTx creates a client using an open transaction even if the handle
+		// exposes BeginTx. It must route queries and savepoints to that transaction.`)
+		constructor("NewTx", "tx Tx", d.wrapTx)
+		p.line(`// NewDBTX creates a client for a caller-owned pool, connection, or transaction.
+		// Pool and connection wrappers must expose
+		// BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) to open read snapshots.
+		// Without BeginTx, the handle must route queries and savepoints to an open transaction.`)
+		constructor("NewDBTX", "db DBTX", "aotstdsql.NewDBTX(db)")
+	} else {
+		constructor("New", "db DBTX", d.wrapDB)
 	}
 	p.line(`func (c client) WithTx(tx Tx) Client {
 		c.db = %s
