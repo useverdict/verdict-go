@@ -175,6 +175,10 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 	maps.Copy(r.scanAliases, r.outerQualifiers)
 	root := engine.Of(request.Query)
 	definitions := plan.Reachable(root)
+	// The mapped shortcuts follow source rules by predicate name. A
+	// stratified plan must render the resolved clause dependencies instead.
+	stratified := slices.ContainsFunc(definitions, func(d *engine.Definition) bool { return d.IsStratum() })
+	scopeProof = scopeProof && !stratified
 	if scopeProof && r.proof {
 		pathRenderer := r
 		if query, ok := pathRenderer.mappedProofPath(definitions, root); ok {
@@ -186,7 +190,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			}
 		}
 	}
-	if len(request.PolymorphicInputs) == 0 {
+	if !stratified && len(request.PolymorphicInputs) == 0 {
 		if query, ok := r.mappedForwarding(definitions, root); ok {
 			return r.finish(query, maxParameters, maxSQLBytes)
 		}
@@ -203,7 +207,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		r.contextUUIDFilters = r.contextTableRequirements(definitions, root)
 		r.layouts = nil
 	}
-	if len(request.PolymorphicInputs) == 0 {
+	if !stratified && len(request.PolymorphicInputs) == 0 {
 		if query, ok := r.mappedJoins(definitions, root); ok {
 			return r.finish(query, maxParameters, maxSQLBytes)
 		}

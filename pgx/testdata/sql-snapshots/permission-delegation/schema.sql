@@ -1,0 +1,12 @@
+CREATE TABLE household_members(household_id text, member_id text);
+CREATE TABLE meetings(meeting_id text, household_id text);
+CREATE TABLE tasks(task_id text, meeting_id text);
+CREATE TABLE folder_admins(actor text, folder text);
+CREATE TABLE folder_grants(actor text, folder text);
+CREATE TABLE folder_parents(child text, parent text);
+INSERT INTO household_members VALUES ('home','alice'),('home','bob'),('other','carol');
+INSERT INTO meetings VALUES ('planning','home'),('retro','home'),('standup','other');
+INSERT INTO tasks VALUES ('agenda','planning'),('minutes','retro'),('checklist','standup');
+INSERT INTO folder_admins VALUES ('alice','team');
+INSERT INTO folder_grants VALUES ('bob','root');
+INSERT INTO folder_parents VALUES ('child','root'),('grandchild','child');

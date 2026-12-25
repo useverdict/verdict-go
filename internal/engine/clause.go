@@ -1,6 +1,8 @@
 package engine
 
 import (
+	"iter"
+
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -46,33 +48,22 @@ type Test struct {
 	Relation Relation
 }
 
-// LowerClause prepares bindings and checks comparison and recursion constraints
-// before any backend renders this clause.
-func LowerClause(rule language.Rule) (Clause, error) {
+// lowerClause prepares bindings and checks comparisons before dependency planning.
+func lowerClause(rule language.Rule) (Clause, error) {
 	clause := Clause{Head: rule.Head, Index: rule.Index, Provenance: rule.Provenance}
 	bound := make(map[string]bool)
-	recursive := 0
-	id := Of(rule.Head)
 	for i, goal := range rule.Body {
 		if goal.Negated || goal.Comparison != "" {
 			clause.Tests = append(clause.Tests, Test{Goal: goal, Index: i, Relation: Of(goal.Atom)})
 			continue
 		}
-		relation := Of(goal.Atom)
-		if relation == id {
-			recursive++
-		}
-		clause.Joins = append(clause.Joins, Join{relation, goal.Atom.Terms, i, relation == id})
+		clause.Joins = append(clause.Joins, Join{Relation: Of(goal.Atom), Terms: goal.Atom.Terms, Index: i})
 		for _, term := range goal.Atom.Terms {
 			if variable, ok := term.(values.Variable); ok {
 				bound[variable.Name] = true
 			}
 		}
 	}
-	if recursive > 1 {
-		return Clause{}, Invalid("unsupported", "nonlinear recursion of %s", id.Name)
-	}
-	clause.Recursive = recursive > 0
 	for changed := true; changed; {
 		changed = false
 		for _, test := range clause.Tests {
@@ -98,9 +89,6 @@ func LowerClause(rule language.Rule) (Clause, error) {
 		if goal.Comparison != "" && (!isBound(goal.Left, bound) || !isBound(goal.Right, bound)) {
 			return Clause{}, Invalid("unbound-output", "%s has an unbound comparison", rule.Head.Name)
 		}
-		if goal.Negated && goal.Comparison == "" && Of(goal.Atom) == id {
-			return Clause{}, Invalid("recursive-negation", "recursive negation of %s", id.Name)
-		}
 	}
 	return clause, nil
 }
@@ -116,4 +104,28 @@ func (c Clause) DemandPositions(root Relation) []int {
 		return c.Unbound
 	}
 	return nil
+}
+
+// inputs yields dependency references in source order, including negated calls.
+func (c *Clause) inputs() iter.Seq2[*Relation, bool] {
+	return func(yield func(*Relation, bool) bool) {
+		j := 0
+		for i := range c.Tests {
+			test := &c.Tests[i]
+			for j < len(c.Joins) && c.Joins[j].Index < test.Index {
+				if !yield(&c.Joins[j].Relation, false) {
+					return
+				}
+				j++
+			}
+			if test.Goal.Comparison == "" && !yield(&test.Relation, true) {
+				return
+			}
+		}
+		for ; j < len(c.Joins); j++ {
+			if !yield(&c.Joins[j].Relation, false) {
+				return
+			}
+		}
+	}
 }

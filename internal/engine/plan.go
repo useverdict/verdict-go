@@ -33,6 +33,7 @@ type Relation struct {
 	Name    string
 	Arity   int
 	variant int
+	stratum int
 }
 
 // StorageVariant identifies a concrete storage layout within a query plan.
@@ -40,6 +41,9 @@ func (r Relation) StorageVariant(index int) Relation {
 	r.variant = -index
 	return r
 }
+
+// IsStratum reports whether the relation contains a subset of a predicate's rules.
+func (r Relation) IsStratum() bool { return r.stratum != 0 }
 
 // Of identifies the relation referenced by an atom.
 func Of(atom values.Atom) Relation { return Relation{Name: atom.Name, Arity: len(atom.Terms)} }
@@ -53,6 +57,19 @@ type Definition struct {
 	Facts     []values.Fact
 	Context   []language.Context
 	Recursive bool
+}
+
+// inputs walks the resolved calls of every rule in the definition.
+func (d *Definition) inputs() iter.Seq[*Relation] {
+	return func(yield func(*Relation) bool) {
+		for i := range d.Clauses {
+			for input := range d.Clauses[i].inputs() {
+				if !yield(input) {
+					return
+				}
+			}
+		}
+	}
 }
 
 // Plan retains immutable, dependency-ordered definitions for one captured program.
@@ -70,7 +87,9 @@ type Plan struct {
 func (p *Plan) Sources() []language.Source {
 	var sources []language.Source
 	for _, definition := range p.order {
-		sources = append(sources, definition.Sources...)
+		if !definition.IsStratum() {
+			sources = append(sources, definition.Sources...)
+		}
 	}
 	return sources
 }
@@ -109,13 +128,8 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		definition.Context = append(definition.Context, context)
 	}
 	for _, rule := range program.Rules {
-		if authorization {
-			for _, goal := range rule.Body {
-				switch goal.Atom.Name {
-				case "authorize", "allow", "deny":
-					return nil, Invalid("reserved-predicate", "%s cannot be used in an authorization rule body", goal.Atom.Name)
-				}
-			}
+		if authorization && slices.ContainsFunc(rule.Body, func(goal language.Goal) bool { return goal.Atom.Name == "authorize" }) {
+			return nil, Invalid("reserved-predicate", "authorize cannot be used in an authorization rule body")
 		}
 		definition := declare(Of(rule.Head))
 		definition.Rules = append(definition.Rules, rule)
@@ -164,13 +178,28 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 
 	for _, definition := range declared {
 		for _, rule := range definition.Rules {
-			clause, err := LowerClause(rule)
+			clause, err := lowerClause(rule)
 			if err != nil {
 				return nil, err
 			}
 			definition.Clauses = append(definition.Clauses, clause)
 		}
 	}
+	if authorization {
+		for _, rule := range program.Rules {
+			for _, goal := range rule.Body {
+				id := Of(goal.Atom)
+				if id.Name != "allow" && id.Name != "deny" {
+					continue
+				}
+				// Only the generated authorization rule supplies implicit bindings.
+				if slices.ContainsFunc(plan.definitions[id].Clauses, func(c Clause) bool { return len(c.Unbound) != 0 }) {
+					return nil, Invalid("unsupported", "%s cannot be called from a rule body when it has unbound head arguments", id.Name)
+				}
+			}
+		}
+	}
+	declared = plan.stratify(declared)
 	state := make(map[Relation]uint8)
 	for _, definition := range declared {
 		if err := plan.visit(definition, state); err != nil {
@@ -183,7 +212,7 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 
 // Reachable returns only definitions required by the requested relation.
 func (p *Plan) Reachable(root Relation) []*Definition {
-	key := root.Name + "/" + strconv.Itoa(root.Arity)
+	key := root.Name + "/" + strconv.Itoa(root.Arity) + "/" + strconv.Itoa(root.stratum)
 	if ordered, found := p.reachable.Get(key); found {
 		return ordered
 	}
@@ -195,12 +224,8 @@ func (p *Plan) Reachable(root Relation) []*Definition {
 		}
 		seen[id] = true
 		if definition := p.definitions[id]; definition != nil {
-			for _, rule := range definition.Rules {
-				for _, goal := range rule.Body {
-					if goal.Comparison == "" {
-						selectDependencies(Of(goal.Atom))
-					}
-				}
+			for input := range definition.inputs() {
+				selectDependencies(*input)
 			}
 		}
 	}
@@ -364,23 +389,23 @@ func (p *Plan) visit(definition *Definition, state map[Relation]uint8) error {
 		return nil
 	}
 	state[definition.Relation] = 1
-	for _, rule := range definition.Rules {
-		recursiveCalls := 0
-		for _, goal := range rule.Body {
-			if goal.Comparison != "" {
-				continue
-			}
-			id := Of(goal.Atom)
+	for i := range definition.Clauses {
+		clause := &definition.Clauses[i]
+		for input, negated := range clause.inputs() {
+			id := *input
 			switch {
 			case id == definition.Relation:
-				if goal.Negated {
+				if negated {
 					return Invalid("recursive-negation", "recursive negation of %s", id.Name)
 				}
-				recursiveCalls++
+				if clause.Recursive {
+					return Invalid("unsupported", "nonlinear recursion of %s", id.Name)
+				}
+				clause.Recursive = true
 				definition.Recursive = true
 			case state[id] == 1:
 				code := "unsupported"
-				if goal.Negated {
+				if negated {
 					code = "recursive-negation"
 				}
 				return Invalid(code, "mutually recursive predicate %s", id.Name)
@@ -390,8 +415,8 @@ func (p *Plan) visit(definition *Definition, state map[Relation]uint8) error {
 				}
 			}
 		}
-		if recursiveCalls > 1 {
-			return Invalid("unsupported", "nonlinear recursion of %s", definition.Name)
+		for j := range clause.Joins {
+			clause.Joins[j].Self = clause.Joins[j].Relation == definition.Relation
 		}
 	}
 	state[definition.Relation] = 2

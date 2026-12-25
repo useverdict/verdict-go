@@ -186,3 +186,85 @@ func TestRecursiveDemands(t *testing.T) {
 		})
 	}
 }
+
+func TestPermissionRecursionStrata(t *testing.T) {
+	const tables = `
+		@table("household_members", actor: "uuid", household: "uuid")
+		declare member(User, Household);
+		@table("meetings", id: "uuid", household: "uuid")
+		declare meeting(Meeting, Household);
+		@table("tasks", id: "uuid", meeting: "uuid")
+		declare task(Task, Meeting);
+		@table("folder_grants", actor: "uuid", folder: "uuid")
+		declare folder_grant(User, Folder);
+		@table("folder_parents", child: "uuid", parent: "uuid")
+		declare parent(Folder, Folder);
+	`
+	const delegation = `
+		has_permission(u, "read", h) if member(u, h);
+		has_permission(u, "read", m) if meeting(m, h) and has_permission(u, "read", h);
+		has_permission(u, "read", t) if task(t, m) and has_permission(u, "read", m);
+	`
+	const ancestry = `
+		has_permission(u, "read", f) if folder_grant(u, f);
+		has_permission(u, "read", f) if parent(f, p) and has_permission(u, "read", p);
+	`
+	const allow = `allow(u, a, r) if has_permission(u, a, r);`
+	for _, tc := range []struct {
+		name, rules, resource, action string
+		tables                        []string
+		recursive                     bool
+	}{
+		{
+			name: "three entities", rules: delegation + allow,
+			resource: "Task", action: "read", tables: []string{"tasks", "meetings", "household_members"},
+		},
+		{
+			name: "same entity across actions and predicates",
+			rules: `
+				has_permission(u, "admin", f) if folder_grant(u, f);
+				has_permission(u, "read", f) if can_read(u, f);
+				can_read(u, f) if has_permission(u, "admin", f);
+				allow(u, a, r) if has_permission(u, a, r);`,
+			resource: "Folder", action: "read", tables: []string{"folder_grants"},
+		},
+		{
+			name: "allow delegates across entities",
+			rules: `
+				allow(u, "read", h) if member(u, h);
+				allow(u, "read", m) if meeting(m, h) and allow(u, "read", h);`,
+			resource: "Meeting", action: "read", tables: []string{"meetings", "household_members"},
+		},
+		{
+			name: "genuine folder recursion", rules: ancestry + allow,
+			resource: "Folder", action: "read", tables: []string{"folder_grants", "folder_parents"}, recursive: true,
+		},
+		{
+			name: "acyclic branch beside folder recursion", rules: delegation + ancestry + allow,
+			resource: "Task", action: "read", tables: []string{"tasks", "meetings", "household_members"},
+		},
+		{
+			name: "folder recursion beside acyclic branch", rules: delegation + ancestry + allow,
+			resource: "Folder", action: "read", tables: []string{"folder_grants", "folder_parents"}, recursive: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := specializationCompiler(t, tables+tc.rules)
+			stmt, err := c.Prepare(authorizationRequest(tc.action, tc.resource, "target"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stmt.StaticFalse || strings.Contains(stmt.SQL, "WITH RECURSIVE") != tc.recursive {
+				t.Fatalf("unexpected SQL: %s", stmt.SQL)
+			}
+			if !tc.recursive && !strings.Contains(stmt.SQL, "EXISTS (") {
+				t.Fatalf("expected a membership check: %s", stmt.SQL)
+			}
+			for _, table := range tc.tables {
+				if !strings.Contains(stmt.SQL, Quote(table)) {
+					t.Errorf("missing table %s in %s", table, stmt.SQL)
+				}
+			}
+		})
+	}
+}
