@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"go/parser"
+	"go/token"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -926,5 +928,64 @@ allow(u, "edit", f) if folder(f, t) and member(u, t);
 			!strings.Contains(err.Error(), "WITH RECURSIVE") || !strings.Contains(err.Error(), "IN") {
 			t.Fatalf("expected named recursive-in-subquery lint error, got %v", err)
 		}
+	}
+}
+
+func TestGenerateFakeWithCustomQueries(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module example.test/documents\n\ngo 1.25.0\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "policy.vd"), []byte(`@database("postgres")
+@table("aot_incidents", incident: "text", service: "text", tier: "bigint")
+declare incident(incident: Incident, service: Service, tier: int);
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "verdict.gen.yaml"), []byte(`version: 1
+policy: policy.vd
+go:
+  emit_test_fake: true
+  queries:
+    - name: ImpactedServices
+      query: "incident(incident: Incident, service: Service, tier: int)"
+      inputs: [incident]
+      mode: query
+    - name: HasImpact
+      query: "incident(incident: Incident, service: Service, tier: int)"
+      mode: check
+`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "verdict.gen.yaml")
+	if err := Generate(configPath, false); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{
+		filepath.Join(dir, "internal", "verdict", fileName),
+		filepath.Join(dir, "internal", "verdict", "fakeverdict", fileName),
+	} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := parser.ParseFile(token.NewFileSet(), file, data, 0); err != nil {
+			t.Fatalf("%s does not parse: %v\n%s", file, err, data)
+		}
+	}
+	fake, err := os.ReadFile(filepath.Join(dir, "internal", "verdict", "fakeverdict", fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, wrapper := range []string{
+		"return nil, v.txErr",
+		"return false, v.txErr",
+	} {
+		if !strings.Contains(string(fake), wrapper) {
+			t.Fatalf("fake query wrapper missing %q:\n%s", wrapper, fake)
+		}
+	}
+	if err := Generate(configPath, true); err != nil {
+		t.Fatal(err)
 	}
 }

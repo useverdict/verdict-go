@@ -99,7 +99,7 @@ func TestGeneratedDecisionHooks(t *testing.T) {
 			t.Fatal("observer did not receive hook context")
 		}
 		events = append(events, event)
-	})).WithTx(tx)
+	}))
 	requireEvent := func(op sdk.DecisionOperation, outcome sdk.DecisionOutcome, err error) sdk.DecisionEvent {
 		t.Helper()
 		if len(events) != 1 {

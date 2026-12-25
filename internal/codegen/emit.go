@@ -378,6 +378,8 @@ func emitInterfaces(p *printer, m *model, d driver) {
 		db aot.Adapter
 		bindings Bindings
 		opts aot.ClientOptions
+		boundTx bool
+		txErr error
 	}
 
 	type Option = aot.Option
@@ -395,32 +397,41 @@ func emitInterfaces(p *printer, m *model, d driver) {
 		c.opts = aot.ApplyOptions(c.opts, options...)
 		return c
 	}`)
-	constructor := func(name, arg, adapter string) {
+	constructor := func(name, arg, adapter, bound string) {
 		p.line(`func %s(%s, options ...Option) %s {
-			c := client{db: %s}
+			wrapped := %s
+			c := client{db: wrapped, %s}
 			c.opts = aot.ApplyOptions(c.opts, options...)
 			return c
-		}`, name, arg, root, adapter)
+		}`, name, arg, root, adapter, bound)
 	}
 	if m.Config.Driver == "stdsql" {
-		constructor("New", "db *sql.DB", d.wrapDB)
-		constructor("NewConn", "conn *sql.Conn", "aotstdsql.NewConn(conn)")
+		constructor("New", "db *sql.DB", d.wrapDB, "boundTx: false")
+		constructor("NewConn", "conn *sql.Conn", "aotstdsql.NewConn(conn)", "boundTx: false")
 		p.line(`// NewTx creates a client using an open transaction even if the handle
 		// exposes BeginTx. It must route queries and savepoints to that transaction.`)
-		constructor("NewTx", "tx Tx", d.wrapTx)
+		constructor("NewTx", "tx Tx", d.wrapTx, "boundTx: true")
 		p.line(`// NewDBTX creates a client for a caller-owned pool, connection, or transaction.
 		// Pool and connection wrappers must expose
 		// BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) to open read snapshots.
 		// Without BeginTx, the handle must route queries and savepoints to an open transaction.`)
-		constructor("NewDBTX", "db DBTX", "aotstdsql.NewDBTX(db)")
+		constructor("NewDBTX", "db DBTX", "aotstdsql.NewDBTX(db)", "boundTx: aot.IsTransaction(wrapped)")
 	} else {
-		constructor("New", "db DBTX", d.wrapDB)
+		constructor("New", "db DBTX", d.wrapDB, "boundTx: aot.IsTransaction(wrapped)")
 	}
 	p.line(`func (c client) WithTx(tx Tx) Client {
+		if c.txErr != nil { return c }
+		if c.boundTx || aot.IsTransaction(c.db) {
+			c.txErr = aot.TxRebindError()
+			c.db = nil
+			return c
+		}
 		c.db = %s
+		c.boundTx = true
 		return c
 	}
 	func (c client) VerifyTables(ctx context.Context) error {
+		if c.txErr != nil { return c.txErr }
 		return aot.VerifyTables(ctx, c.db, tables)
 	}`, d.wrapTx)
 }

@@ -83,7 +83,8 @@ func emitFake(m *model, path string) string {
 		Bindings sdk.Bindings`)
 	if m.Config.Driver != "none" {
 		p.line(`Transactions []sdk.Tx
-		OnVerifyTables func(context.Context) error`)
+		OnVerifyTables func(context.Context) error
+		boundTx bool`)
 	}
 	for _, r := range m.Resources {
 		p.line("grants%s []grant%s", r.Name, r.Name)
@@ -114,10 +115,23 @@ func emitFake(m *model, path string) string {
 		return f
 	}
 	`, client)
+	if m.Config.Driver == "stdsql" {
+		p.line(`// NewTx mirrors the generated NewTx constructor: the fake records the
+		// transaction and rejects rebinding it to another transaction.
+		func NewTx(tx sdk.Tx, grants ...Grant) *Fake {
+			f := New(grants...)
+			f.Transactions = append(f.Transactions, tx)
+			f.boundTx = true
+			return f
+		}
+		`)
+	}
 	if m.Config.Driver != "none" {
 		p.line(`type fakeView struct {
 			*Fake
 			opts aot.ClientOptions
+			boundTx bool
+			txErr error
 		}
 
 		func (f *Fake) WithOptions(options ...sdk.Option) sdk.Client {
@@ -131,12 +145,22 @@ func emitFake(m *model, path string) string {
 			return v
 		}
 		func (v fakeView) WithTx(tx sdk.Tx) sdk.Client {
+			if v.txErr != nil { return v }
+			if v.boundTx || v.Fake.boundTx {
+				v.txErr = aot.TxRebindError()
+				return v
+			}
 			v.Transactions = append(v.Transactions, tx)
+			v.boundTx = true
 			return v
 		}
 		func (v fakeView) Bind(bindings sdk.Bindings) sdk.Client {
 			v.Bindings = bindings
 			return v
+		}
+		func (v fakeView) VerifyTables(ctx context.Context) error {
+			if v.txErr != nil { return v.txErr }
+			return v.Fake.VerifyTables(ctx)
 		}
 		func (f *Fake) VerifyTables(ctx context.Context) error {
 			if f.OnVerifyTables != nil { return f.OnVerifyTables(ctx) }
@@ -155,6 +179,17 @@ func emitFake(m *model, path string) string {
 		zero := "nil"
 		if q.Check {
 			zero = "false"
+		}
+		forward := "ctx"
+		for _, input := range q.Inputs {
+			forward += ", input" + input.Name
+		}
+		if m.Config.Driver != "none" {
+			forward += ", opts..."
+			p.line(`func (v fakeView) %s {
+				if v.txErr != nil { return %s, v.txErr }
+				return v.Fake.%s(%s)
+			}`, m.querySignature(q, "sdk."), zero, q.Name, forward)
 		}
 		p.line(`func (f *Fake) %s {
 			if f.On%s != nil { return f.On%s(ctx, %sopts...) }
@@ -232,6 +267,13 @@ func emitFakeResource(p *printer, m *model, r resource) {
 					if len(f.opts.Hooks) > 0 && len(opts) > 0 { hasContext, _ = sdk.DecisionCallMetadata(opts...) }`)
 			}
 			emitDecisionHooks(p, m, r, op, "f.opts.Hooks", "f.Bindings.", "hasContext", true)
+			fakeZero := map[string]string{
+				"authorize": "false, f.txErr",
+				"enforce":   "f.txErr",
+				"enumerate": "nil, false, f.txErr",
+				"filter":    "nil, f.txErr",
+			}[op]
+			p.line("if f.txErr != nil { return %s }", fakeZero)
 		}
 		p.line("if %s != nil { return %s(%sactor, action%s, opts...) }", hook, hook, ctx, spec.Args)
 

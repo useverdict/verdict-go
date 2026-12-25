@@ -131,8 +131,11 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 		receiver, bindings = "sqlClient", "r.bindings."
 	}
 	p.line("func (r %s%s) %s {", receiver, r.Name, sig)
+	if op == "authorize" {
+		p.line("if r.c.txErr != nil { return false, r.c.txErr }")
+	}
 	if op == "filter" {
-		p.line("if len(ids) == 0 && len(r.c.opts.Hooks) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
+		p.line("if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil { return []%s{}, nil }", m.goType(r.Tag, ""))
 	}
 	if op != "authorize" {
 		p.line("call := collectOptions(opts)")
@@ -142,6 +145,7 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 	}
 	if op == "filter" || op == "enumerate" {
 		emitDecisionHooks(p, m, r, op, "r.c.opts.Hooks", "r.c.bindings.", "call.hasContext", false)
+		p.line("if r.c.txErr != nil { return %sr.c.txErr }", zero)
 	}
 	if op == "filter" {
 		p.line("if len(ids) == 0 { return []%s{}, nil }", m.goType(r.Tag, ""))
@@ -240,6 +244,7 @@ func emitQuery(p *printer, m *model, q customQuery) {
 		emitDecoder(p, m, "decode"+q.Name+"Row", typ, q.Outputs)
 	}
 	p.line("func (c client) %s {", m.querySignature(q, ""))
+	p.line("if c.txErr != nil { return %sc.txErr }", zero)
 	p.line("call := collectOptions(opts); if call.err != nil { return %scall.err }", zero)
 	var polymorphic []parameter
 	for _, input := range q.Inputs {

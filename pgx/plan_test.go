@@ -67,11 +67,15 @@ func TestEnumerateUsesUserIndexUnderRLS(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	poolBackend, err := adapter.NewBackend(adapter.Config{Pool: pool, UseSearchPath: true})
+	if err != nil {
+		t.Fatal(err)
+	}
 	const program = `@database("postgres")
 		@table("users", id:"uuid") declare active(user: User);
 		@table("shares", user_id:"uuid", folder:"text", role:"text") declare share(user: User, folder: Folder, role: string);
 		eligible_target(u,f) if share(u,f,_) and active(u);`
-	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: backend, Program: program + `
+	client, err := verdict.NewAuthorizationClient(verdict.Config{Backend: poolBackend, Program: program + `
 		allow(u,"read",f) if eligible_target(u,f);`})
 	if err != nil {
 		t.Fatal(err)
