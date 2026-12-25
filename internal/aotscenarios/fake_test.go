@@ -7,8 +7,11 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgtype"
 	sdk "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdict"
 	"useverdict.dev/go/verdict/internal/aotscenarios/internal/verdict/fakeverdict"
+	pgsdk "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictcontextpgtype"
+	pgfake "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictcontextpgtype/fakeverdictcontextpgtype"
 )
 
 func TestFakeGrantConsistency(t *testing.T) {
@@ -104,7 +107,7 @@ func TestFakeDecisionHooks(t *testing.T) {
 		t.Fatalf("Authorize = %v, %v", allowed, err)
 	}
 	event := requireEvent(sdk.OpAuthorize, sdk.OutcomeAllowed, nil)
-	if !event.Allowed || !event.HasContext || event.ActorID != "alice" || event.ResourceID != "a" {
+	if !event.Allowed || !event.HasContext || !matchesDecisionID(event.ActorID, "alice") || !matchesDecisionID(event.ResourceID, "a") {
 		t.Fatalf("authorization event = %+v", event)
 	}
 
@@ -138,7 +141,7 @@ func TestFakeDecisionHooks(t *testing.T) {
 		t.Fatalf("FilterIDs = %v, %v", ids, err)
 	}
 	event = requireEvent(sdk.OpFilter, sdk.OutcomeAllowed, nil)
-	if !slices.Equal(event.CandidateIDs, []string{"b", "a"}) || !slices.Equal(event.AllowedIDs, []string{"a"}) {
+	if !slices.EqualFunc(event.CandidateIDs, []string{"b", "a"}, matchesDecisionID) || !slices.EqualFunc(event.AllowedIDs, []string{"a"}, matchesDecisionID) {
 		t.Fatalf("filter event = %+v", event)
 	}
 	fake.OnDocumentFilterIDs = nil
@@ -155,12 +158,34 @@ func TestFakeDecisionHooks(t *testing.T) {
 		t.Fatalf("Enumerate = %v, %t, %v", ids, truncated, err)
 	}
 	event = requireEvent(sdk.OpEnumerate, sdk.OutcomeAllowed, nil)
-	if !event.Truncated || event.EnumeratedField != "resource" || !slices.Equal(event.AllowedIDs, []string{"a"}) {
+	if !event.Truncated || event.EnumeratedField != "resource" || event.ResourceID.Present() || !slices.EqualFunc(event.AllowedIDs, []string{"a"}, matchesDecisionID) {
 		t.Fatalf("enumeration event = %+v", event)
 	}
 	fake.OnDocumentEnforce = nil
 	var denied *sdk.AuthorizationDeniedError
 	if err := base.WithTx(nil).Document().Enforce(ctx, actor, action, "a"); !errors.As(err, &denied) || len(events) != 0 || len(fake.Transactions) != 2 {
 		t.Fatalf("sibling transaction leaked options or didn't record transaction: %v, %+v, %v", err, events, fake.Transactions)
+	}
+}
+
+func TestFakeDecisionHooksWithPGTypeUUIDNewtypes(t *testing.T) {
+	var user, report pgtype.UUID
+	if err := user.Scan("10000000-0000-0000-0000-000000000001"); err != nil {
+		t.Fatal(err)
+	}
+	if err := report.Scan("30000000-0000-0000-0000-000000000003"); err != nil {
+		t.Fatal(err)
+	}
+	var event pgsdk.DecisionEvent
+	client := pgfake.New(pgfake.AllowReport(pgsdk.UserID(user), pgsdk.ReportRead, pgsdk.ReportID(report))).WithOptions(pgsdk.WithObserver(func(_ context.Context, observed pgsdk.DecisionEvent) {
+		event = observed
+	}))
+	allowed, err := client.Report().Authorize(t.Context(), pgsdk.UserID(user), pgsdk.ReportRead, pgsdk.ReportID(report))
+	if err != nil || !allowed {
+		t.Fatalf("Authorize = %v, %v", allowed, err)
+	}
+	if !matchesDecisionID(event.ActorID, pgsdk.UserID(user)) || event.ActorID.String() != user.String() ||
+		!matchesDecisionID(event.ResourceID, pgsdk.ReportID(report)) || event.ResourceID.String() != report.String() {
+		t.Fatalf("authorization event = %+v", event)
 	}
 }

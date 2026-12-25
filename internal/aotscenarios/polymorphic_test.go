@@ -1,12 +1,16 @@
 package aotfixture_test
 
 import (
+	"context"
 	"slices"
 	"testing"
 
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictcompact"
 	"useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictmono"
+	"useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictpolyuuid"
 	verdictpgx "useverdict.dev/go/verdict/pgx"
 )
 
@@ -141,4 +145,34 @@ func assertPolymorphicGroups[T interface {
 		got = append(got, kind+":"+id)
 	}
 	assertIDs(t, got, nil, []string{"Team:" + team, "WorkspaceSlug:design"})
+}
+
+func TestGeneratedPolymorphicQueryAcceptsLegacyUUIDText(t *testing.T) {
+	team := uuid.MustParse("22222222-2222-2222-2222-222222222222")
+	tx := scriptedTx{query: func(context.Context) (pgx.Rows, error) {
+		return &scriptedRows{values: [][]any{
+			{"identity:Team", "legacy-id"},
+			{"identity:Team", team.String()},
+		}}, nil
+	}}
+	groups, err := verdictpolyuuid.New(tx).Containers(t.Context(), verdictpolyuuid.User(team))
+	if err != nil || len(groups) != 2 {
+		t.Fatalf("Containers = %v, %v", groups, err)
+	}
+	for i, want := range []struct {
+		text  string
+		value any
+	}{
+		{"legacy-id", "legacy-id"},
+		{team.String(), team},
+	} {
+		kind, text, err := groups[i].Identity()
+		if kind != "Team" || text != want.text || err != nil {
+			t.Errorf("Identity = %q, %q, %v", kind, text, err)
+		}
+		kind, id := groups[i].DecisionIdentity()
+		if kind != "Team" || !id.Present() || id.Value() != want.value || id.String() != want.text {
+			t.Errorf("DecisionIdentity = %q, %#v", kind, id)
+		}
+	}
 }

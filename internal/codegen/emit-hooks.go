@@ -20,22 +20,26 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 		"authorize": "Authorize", "enforce": "Enforce", "filter": "Filter", "enumerate": "Enumerate",
 	}
 	p.line("start := verdicttypes.DecisionStart{Operation: verdicttypes.Op%s, Action: string(action), ResourceKind: %q, HasContext: %s}", operation[op], entity(r.Tag), hasContext)
+	pkg := ""
+	if fake {
+		pkg = "sdk."
+	}
 	if len(r.Actors) == 1 {
 		tag := r.Actors[0]
-		p.line("start.ActorKind, start.ActorID = %q, %s", entity(tag), m.decisionText(tag, "actor"))
+		p.line("start.ActorKind, start.ActorID = %q, %s", entity(tag), m.decisionID(tag, "actor", pkg))
 	} else {
-		p.line("start.ActorKind, start.ActorID, _ = actor.Identity()")
+		p.line("start.ActorKind, start.ActorID = actor.DecisionIdentity()")
 	}
 	switch op {
 	case "authorize", "enforce":
-		p.line("start.ResourceID = %s", m.decisionText(r.Tag, "id"))
+		p.line("start.ResourceID = %s", m.decisionID(r.Tag, "id", pkg))
 	case "enumerate":
 		p.line(`start.EnumeratedField = "resource"`)
 	case "filter":
 		p.line(`if len(ids) > 0 {
-			start.CandidateIDs = make([]string, len(ids))
+			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
 			for i, id := range ids { start.CandidateIDs[i] = %s }
-		}`, m.decisionText(r.Tag, "id"))
+		}`, m.decisionID(r.Tag, "id", pkg))
 	}
 	if len(m.Bindings) > 0 {
 		p.line("start.Bindings = map[string]string{")
@@ -71,9 +75,9 @@ func emitDecisionHooks(p *printer, m *model, r resource, op, hooks, bindings, ha
 	}
 	if op == "filter" || op == "enumerate" {
 		p.line(`if len(result) > 0 {
-			event.AllowedIDs = make([]string, len(result))
+			event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 			for i, id := range result { event.AllowedIDs[i] = %s }
-		}`, m.decisionText(r.Tag, "id"))
+		}`, m.decisionID(r.Tag, "id", pkg))
 	}
 	p.line("finish(event)\n}()\n}")
 }
@@ -87,4 +91,14 @@ func (m *model) decisionText(tag, variable string) string {
 	default:
 		return "string(" + variable + ")"
 	}
+}
+
+// decisionID emits a constructor and a non-capturing formatter for defined IDs.
+func (m *model) decisionID(tag, variable, pkg string) string {
+	typ, base := m.goType(tag, pkg), m.base(tag)
+	if typ == base {
+		return "verdicttypes.NewDecisionID(" + variable + ")"
+	}
+	return "verdicttypes.NewFormattedDecisionID(" + variable + ", func(value any) string { return " +
+		m.decisionText(tag, "value.("+typ+")") + " })"
 }

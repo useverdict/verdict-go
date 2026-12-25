@@ -16,6 +16,11 @@ func (f decisionHookFunc) StartDecision(ctx context.Context, start verdict.Decis
 	return f(ctx, start)
 }
 
+func matchesDecisionID(id verdict.DecisionID, want string) bool {
+	value, ok := id.Value().(string)
+	return id.Present() && ok && value == want && id.String() == want
+}
+
 func TestFilterDecisionStartIncludesMappedCandidates(t *testing.T) {
 	backend, err := postgres.NewBackend(postgres.Config{Adapter: rejectAdapter{}})
 	if err != nil {
@@ -40,7 +45,7 @@ func TestFilterDecisionStartIncludesMappedCandidates(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected backend error")
 	}
-	if len(starts) != 1 || starts[0].Operation != verdict.OpFilter || !slices.Equal(starts[0].CandidateIDs, []string{"a", "b", "a"}) {
+	if len(starts) != 1 || starts[0].Operation != verdict.OpFilter || !slices.EqualFunc(starts[0].CandidateIDs, []string{"a", "b", "a"}, matchesDecisionID) {
 		t.Fatalf("filter starts = %+v", starts)
 	}
 	if len(events) != 1 || events[0].Outcome != verdict.OutcomeError || events[0].Err != err {
@@ -148,8 +153,8 @@ func TestDynamicDecisionHooks(t *testing.T) {
 		t.Fatalf("Authorize = %v, %v", allowed, err)
 	}
 	event := requireEvent(verdict.OpAuthorize, verdict.OutcomeAllowed, nil)
-	if !event.Allowed || event.ActorKind != "User" || event.ActorID != "alice" || event.ResourceKind != "Document" ||
-		event.ResourceID != "a" || event.Action != "read" || event.Bindings["scope"] != "project-1" || !event.HasContext {
+	if !event.Allowed || event.ActorKind != "User" || !matchesDecisionID(event.ActorID, "alice") || event.ResourceKind != "Document" ||
+		!matchesDecisionID(event.ResourceID, "a") || event.Action != "read" || event.Bindings["scope"] != "project-1" || !event.HasContext {
 		t.Fatalf("authorization event = %+v", event)
 	}
 
@@ -202,8 +207,9 @@ func TestDynamicDecisionHooks(t *testing.T) {
 			t.Fatalf("Enumerate %s = %+v, %v", tc.field, result, err)
 		}
 		event := requireEvent(verdict.OpEnumerate, verdict.OutcomeAllowed, nil)
-		if event.EnumeratedField != tc.field || !event.Truncated || !slices.Equal(event.AllowedIDs, []string{tc.value}) ||
-			event.ActorKind != "User" || event.ResourceKind != "Document" {
+		if event.EnumeratedField != tc.field || !event.Truncated || !slices.EqualFunc(event.AllowedIDs, []string{tc.value}, matchesDecisionID) ||
+			event.ActorKind != "User" || event.ResourceKind != "Document" ||
+			event.ActorID.Present() != (tc.field != "actor") || event.ResourceID.Present() != (tc.field != "resource") {
 			t.Fatalf("enumeration event = %+v", event)
 		}
 	}
@@ -221,7 +227,7 @@ func TestDynamicDecisionHooks(t *testing.T) {
 		t.Fatalf("Filter = %v, %v", got, err)
 	}
 	event = requireEvent(verdict.OpFilter, verdict.OutcomeAllowed, nil)
-	if !slices.Equal(event.AllowedIDs, []string{"a", "a"}) || !event.HasContext || event.Bindings["scope"] != "project-1" {
+	if !slices.EqualFunc(event.AllowedIDs, []string{"a", "a"}, matchesDecisionID) || !event.HasContext || event.Bindings["scope"] != "project-1" {
 		t.Fatalf("filter event = %+v", event)
 	}
 
@@ -233,6 +239,26 @@ func TestDynamicDecisionHooks(t *testing.T) {
 		t.Fatal("expected missing mapper error")
 	} else {
 		requireEvent(verdict.OpFilter, verdict.OutcomeError, err)
+	}
+
+	for _, tc := range []struct {
+		term  verdict.GroundTerm
+		value any
+	}{
+		{verdict.Int(0), int64(0)},
+		{verdict.Bool(false), false},
+		{verdict.String(""), ""},
+		{verdict.GroundTerm{}, nil},
+	} {
+		before := len(starts)
+		_, _ = derived.Authorize(t.Context(), actor, "read", tc.term, bindings)
+		if len(starts) != before+1 {
+			t.Fatal("expected a start event for the supplied term")
+		}
+		id := starts[before].ResourceID
+		if id.Value() != tc.value || id.Present() != (tc.value != nil) || id.String() != tc.term.Text() {
+			t.Errorf("resource ID for %#v has value %#v, presence %v, text %q", tc.term, id.Value(), id.Present(), id.String())
+		}
 	}
 
 	if slices.Contains(queryContexts, false) || slices.Contains(observationContexts, false) || len(starts) != len(observationContexts)+1 {

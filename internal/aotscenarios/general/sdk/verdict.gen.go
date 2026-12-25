@@ -17,6 +17,9 @@ import (
 
 type DBTX = aot.Adapter
 type Tx = aot.Adapter
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError

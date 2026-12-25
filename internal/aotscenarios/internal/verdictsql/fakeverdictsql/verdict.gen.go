@@ -150,11 +150,11 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 	}
 	if len(f.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: hasContext}
-		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		if len(ids) > 0 {
-			start.CandidateIDs = make([]string, len(ids))
+			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
 			for i, id := range ids {
-				start.CandidateIDs[i] = string(id)
+				start.CandidateIDs[i] = verdicttypes.NewDecisionID(id)
 			}
 		}
 		start.Bindings = map[string]string{
@@ -168,9 +168,9 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)

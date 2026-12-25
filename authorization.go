@@ -13,7 +13,7 @@ import (
 func (c *AuthorizationClient) Authorize(ctx context.Context, actor GroundTerm, action string, resource GroundTerm, opts ...CallOption) (allowed bool, err error) {
 	o := collect(opts)
 	if len(c.hooks)+len(o.hooks) > 0 {
-		start := DecisionStart{Operation: OpAuthorize, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action, ResourceKind: resource.IdentityType(), ResourceID: resource.Text()}
+		start := DecisionStart{Operation: OpAuthorize, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action, ResourceKind: resource.IdentityType(), ResourceID: decisionID(resource)}
 		var finish func(DecisionEvent)
 		ctx, finish = c.decisionStart(ctx, o, start)
 		defer func() {
@@ -37,7 +37,7 @@ func (c *AuthorizationClient) Enforce(ctx context.Context, actor GroundTerm, act
 	var allowed bool
 	var evaluationErr error
 	if len(c.hooks)+len(o.hooks) > 0 {
-		start := DecisionStart{Operation: OpEnforce, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action, ResourceKind: resource.IdentityType(), ResourceID: resource.Text()}
+		start := DecisionStart{Operation: OpEnforce, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action, ResourceKind: resource.IdentityType(), ResourceID: decisionID(resource)}
 		var finish func(DecisionEvent)
 		ctx, finish = c.decisionStart(ctx, o, start)
 		defer func() {
@@ -116,11 +116,11 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 			case GroundTerm:
 				switch i {
 				case 0:
-					start.ActorKind, start.ActorID = v.IdentityType(), v.Text()
+					start.ActorKind, start.ActorID = v.IdentityType(), decisionID(v)
 				case 1:
 					start.Action = v.Text()
 				case 2:
-					start.ResourceKind, start.ResourceID = v.IdentityType(), v.Text()
+					start.ResourceKind, start.ResourceID = v.IdentityType(), decisionID(v)
 				}
 			case string:
 				if i == 1 {
@@ -136,7 +136,7 @@ func (c *AuthorizationClient) Enumerate(ctx context.Context, actor, action, reso
 				event.Outcome = OutcomeError
 			}
 			for _, v := range result.Values {
-				event.AllowedIDs = append(event.AllowedIDs, v.Text())
+				event.AllowedIDs = append(event.AllowedIDs, decisionID(v))
 			}
 			finish(event)
 		}()
@@ -211,7 +211,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 	var finish func(DecisionEvent)
 	var keys []GroundTerm
 	var mapped int
-	var allowedIDs []string
+	var allowedIDs []DecisionID
 	if hasHooks {
 		defer func() {
 			if finish == nil {
@@ -306,7 +306,7 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		if allowed[keys[i]] {
 			result = append(result, item)
 			if hasHooks {
-				allowedIDs = append(allowedIDs, keys[i].Text())
+				allowedIDs = append(allowedIDs, decisionID(keys[i]))
 			}
 		}
 	}

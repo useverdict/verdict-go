@@ -17,6 +17,9 @@ import (
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -330,6 +333,8 @@ type EntityRef = actorRef
 type actorRef struct {
 	kind, id string
 	err      error
+	typed    bool
+	idString string
 }
 
 func (a actorRef) Identity() (string, string, error) {
@@ -338,21 +343,41 @@ func (a actorRef) Identity() (string, string, error) {
 	}
 	return a.kind, a.id, a.err
 }
+
+// DecisionIdentity returns the entity kind and ID for a decision hook.
+// Query results that cannot be decoded as the generated ID type retain their text.
+func (a actorRef) DecisionIdentity() (string, DecisionID) {
+	if !a.typed && a.kind != "" {
+		return a.kind, verdicttypes.NewDecisionID(a.id)
+	}
+	switch a.kind {
+	case "ServiceAccount":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	case "Team":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	case "User":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	case "WorkspaceSlug":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	default:
+		return a.kind, DecisionID{}
+	}
+}
 func ServiceAccount(id string) actorRef {
 	value, err := encodeIdentityServiceAccount(id)
-	return actorRef{kind: "ServiceAccount", id: value, err: err}
+	return actorRef{kind: "ServiceAccount", id: value, err: err, typed: true, idString: string(id)}
 }
 func Team(id string) actorRef {
 	value, err := encodeIdentityTeam(id)
-	return actorRef{kind: "Team", id: value, err: err}
+	return actorRef{kind: "Team", id: value, err: err, typed: true, idString: string(id)}
 }
 func User(id string) actorRef {
 	value, err := encodeIdentityUser(id)
-	return actorRef{kind: "User", id: value, err: err}
+	return actorRef{kind: "User", id: value, err: err, typed: true, idString: string(id)}
 }
 func WorkspaceSlug(id string) actorRef {
 	value, err := encodeIdentityWorkspaceSlug(id)
-	return actorRef{kind: "WorkspaceSlug", id: value, err: err}
+	return actorRef{kind: "WorkspaceSlug", id: value, err: err, typed: true, idString: string(id)}
 }
 
 type DocumentAction string
@@ -416,7 +441,7 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 	var limited bool
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		start.EnumeratedField = "resource"
 		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
@@ -427,9 +452,9 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 			}
 			event.Truncated = limited
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)
@@ -478,8 +503,8 @@ func (r clientDocument) Authorize(ctx context.Context, actor DocumentActor, acti
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID, _ = actor.Identity()
-		start.ResourceID = string(id)
+		start.ActorKind, start.ActorID = actor.DecisionIdentity()
+		start.ResourceID = verdicttypes.NewDecisionID(id)
 		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
@@ -579,8 +604,16 @@ func decodeContainersRow(rows aot.Rows) (EntityRef, error) {
 	switch terms[0].Tag() {
 	case "identity:Team":
 		value0 = actorRef{kind: "Team", id: terms[0].Text()}
+		if id, err := decodeIdentityTeam(terms[0]); err == nil {
+			value0.idString = string(id)
+			value0.typed = true
+		}
 	case "identity:WorkspaceSlug":
 		value0 = actorRef{kind: "WorkspaceSlug", id: terms[0].Text()}
+		if id, err := decodeIdentityWorkspaceSlug(terms[0]); err == nil {
+			value0.idString = string(id)
+			value0.typed = true
+		}
 	default:
 		return zero, fmt.Errorf("unexpected type %q for Group", terms[0].Tag())
 	}

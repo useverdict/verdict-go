@@ -182,7 +182,7 @@ func (m *model) validateNames() error {
 		"CallOption", "EnforceOption", "EnumerateOption", "Option", "WithLimit", "WithOverflowThrow",
 		"WithOverflowTruncate", "WithChunkSize", "WithCorrelated", "WithDenied", "WithDenialError",
 		"AuthorizationDeniedError", "PostgresBackendError", "EnumerationLimitExceededError",
-		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue"}
+		"QueryLimitExceededError", "TableVerificationError", "TableMismatchIssue", "DecisionID"}
 	if m.Config.Driver != "none" {
 		names = append(names, "DecisionOperation", "DecisionOutcome", "DecisionStart", "DecisionEvent",
 			"DecisionHook", "DecisionObserver", "OpAuthorize", "OpEnforce", "OpFilter", "OpEnumerate",
@@ -270,7 +270,9 @@ func emitClient(m *model, sqlFiles []sqlFile) string {
 		p.line("type DBTX = %s", driver.db)
 		p.line("type Tx = %s", driver.tx)
 	}
-	p.line(`type SQLFragment = verdicttypes.SQLFragment
+	p.line(`// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
+type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
 type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
@@ -661,16 +663,44 @@ func emitEntityRefs(p *printer, m *model) {
 		p.line("// EntityRef holds an entity type and its ID for a polymorphic query.")
 		p.line("type EntityRef = actorRef")
 	}
-	p.line(`type actorRef struct { kind, id string; err error }
-	func (a actorRef) Identity() (string, string, error) {
+	p.line("type actorRef struct { kind, id string; err error")
+	if m.Config.Driver != "none" {
+		p.line("typed bool")
+		bases := make(map[string]bool)
+		for _, tag := range actors {
+			bases[m.base(tag)] = true
+		}
+		for _, base := range sortedKeys(bases) {
+			p.line("id%s %s", goName(base), base)
+		}
+	}
+	p.line("}")
+	p.line(`func (a actorRef) Identity() (string, string, error) {
 		if a.kind == "" { return "", "", fmt.Errorf("missing entity type") }
 		return a.kind, a.id, a.err
 	}`)
+	if m.Config.Driver != "none" {
+		p.line(`// DecisionIdentity returns the entity kind and ID for a decision hook.
+		// Query results that cannot be decoded as the generated ID type retain their text.
+		func (a actorRef) DecisionIdentity() (string, DecisionID) {
+			if !a.typed && a.kind != "" { return a.kind, verdicttypes.NewDecisionID(a.id) }
+			switch a.kind {`)
+		for _, tag := range actors {
+			value := m.goType(tag, "") + "(a.id" + goName(m.base(tag)) + ")"
+			p.line("case %q: return a.kind, %s", entity(tag), m.decisionID(tag, value, ""))
+		}
+		p.line("default: return a.kind, DecisionID{} } }")
+	}
 	for _, tag := range actors {
+		typedID := ""
+		if m.Config.Driver != "none" {
+			base := m.base(tag)
+			typedID = ", typed: true, id" + goName(base) + ": " + base + "(id)"
+		}
 		p.line(`func %s(id %s) actorRef {
 			value, err := encode%s(id)
-			return actorRef{kind: %q, id: value, err: err}
-		}`, goName(entity(tag)), m.goType(tag, ""), codec(tag), entity(tag))
+			return actorRef{kind: %q, id: value, err: err%s}
+		}`, goName(entity(tag)), m.goType(tag, ""), codec(tag), entity(tag), typedID)
 	}
 }
 
@@ -684,6 +714,13 @@ func emitDecoder(p *printer, m *model, name, typ string, output []parameter) {
 			p.line("var value%d EntityRef; switch terms[%d].Tag() {", i, i)
 			for _, tag := range field.Entities {
 				p.line("case %q: value%d = actorRef{kind: %q, id: terms[%d].Text()}", tag, i, entity(tag), i)
+				if m.Config.Driver != "none" {
+					base := m.base(tag)
+					p.line(`if id, err := decode%s(terms[%d]); err == nil {
+						value%d.id%s = %s(id)
+						value%d.typed = true
+					}`, codec(tag), i, i, goName(base), base, i)
+				}
 			}
 			p.line(`default: return zero, fmt.Errorf("unexpected type %%q for %s", terms[%d].Tag()); }`, field.Name, i)
 		} else {

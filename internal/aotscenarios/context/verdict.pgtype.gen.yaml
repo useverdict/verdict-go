@@ -1,0 +1,12 @@
+version: 1
+policy: policy.vd
+go:
+  package: verdictcontextpgtype
+  out: ../internal/verdictcontextpgtype
+  uuid_type: pgtype
+  id_types: newtype
+  emit_test_fake: true
+  authorize:
+    Report:
+      actions: [read]
+      operations: [authorize]

@@ -14,6 +14,11 @@ import (
 	contextsdk "useverdict.dev/go/verdict/internal/aotscenarios/internal/verdictcontext"
 )
 
+func matchesDecisionID[T comparable](id sdk.DecisionID, want T) bool {
+	value, ok := id.Value().(T)
+	return id.Present() && ok && value == want
+}
+
 type hookContextKey struct{}
 
 type generatedHook func(context.Context, sdk.DecisionStart) (context.Context, func(sdk.DecisionEvent))
@@ -120,8 +125,8 @@ func TestGeneratedDecisionHooks(t *testing.T) {
 		t.Fatalf("Authorize = %v, %v", allowed, err)
 	}
 	event := requireEvent(sdk.OpAuthorize, sdk.OutcomeAllowed, nil)
-	if !event.Allowed || event.ActorKind != "ServiceAccount" || event.ActorID != "service-1" ||
-		event.ResourceKind != "Document" || event.ResourceID != "a" || event.Bindings["org"] != "org-1" {
+	if !event.Allowed || event.ActorKind != "ServiceAccount" || !matchesDecisionID(event.ActorID, "service-1") ||
+		event.ResourceKind != "Document" || !matchesDecisionID(event.ResourceID, "a") || event.Bindings["org"] != "org-1" {
 		t.Fatalf("authorization event = %+v", event)
 	}
 	if allowed, err := root.Bind(sdk.Bindings{Org: "org-2"}).WithTx(tx).Document().Authorize(ctx, actor, action, "a"); err != nil || !allowed {
@@ -161,7 +166,7 @@ func TestGeneratedDecisionHooks(t *testing.T) {
 		t.Fatalf("Enumerate = %v, %t, %v", ids, truncated, err)
 	}
 	event = requireEvent(sdk.OpEnumerate, sdk.OutcomeAllowed, nil)
-	if event.EnumeratedField != "resource" || !event.Truncated || !slices.Equal(event.AllowedIDs, []string{"a"}) {
+	if event.EnumeratedField != "resource" || event.ResourceID.Present() || !event.Truncated || !slices.EqualFunc(event.AllowedIDs, []string{"a"}, matchesDecisionID) {
 		t.Fatalf("enumeration event = %+v", event)
 	}
 	_, _, err = document.Enumerate(ctx, actor, action, sdk.WithLimit(1), sdk.WithOverflowThrow())
@@ -179,9 +184,11 @@ func TestGeneratedDecisionHooks(t *testing.T) {
 		t.Fatalf("FilterIDs = %v, %v", got, err)
 	}
 	event = requireEvent(sdk.OpFilter, sdk.OutcomeAllowed, nil)
-	if !slices.Equal(event.CandidateIDs, []string{a.String(), b.String(), a.String()}) ||
-		!slices.Equal(starts[len(starts)-1].CandidateIDs, event.CandidateIDs) ||
-		!slices.Equal(event.AllowedIDs, []string{a.String(), a.String()}) {
+	if !slices.EqualFunc(event.CandidateIDs, []uuid.UUID{a, b, a}, matchesDecisionID) ||
+		!slices.EqualFunc(starts[len(starts)-1].CandidateIDs, event.CandidateIDs, func(start, end sdk.DecisionID) bool {
+			return start.Value() == end.Value()
+		}) ||
+		!slices.EqualFunc(event.AllowedIDs, []uuid.UUID{a, a}, matchesDecisionID) {
 		t.Fatalf("filter event = %+v", event)
 	}
 	before := queryCount
@@ -193,7 +200,7 @@ func TestGeneratedDecisionHooks(t *testing.T) {
 		t.Fatal("expected invalid UUID error")
 	} else {
 		event = requireEvent(sdk.OpFilter, sdk.OutcomeError, err)
-		if !slices.Equal(event.CandidateIDs, []string{uuid.Nil.String()}) {
+		if !slices.EqualFunc(event.CandidateIDs, []uuid.UUID{uuid.Nil}, matchesDecisionID) {
 			t.Fatalf("invalid candidate event = %+v", event)
 		}
 	}
@@ -222,7 +229,7 @@ func TestGeneratedDecisionHooksWithNewtypesAndContext(t *testing.T) {
 		t.Fatalf("Authorize = %v, %v, events = %+v", allowed, err, events)
 	}
 	event := events[0]
-	if event.ActorKind != "User" || event.ActorID != user.String() || event.ResourceKind != "Report" || event.ResourceID != report.String() ||
+	if event.ActorKind != "User" || !matchesDecisionID(event.ActorID, contextsdk.UserID(user)) || event.ActorID.String() != user.String() || event.ResourceKind != "Report" || !matchesDecisionID(event.ResourceID, contextsdk.ReportID(report)) || event.ResourceID.String() != report.String() ||
 		event.Bindings["org_id"] != org.String() || len(event.Bindings) != 1 || !event.HasContext {
 		t.Fatalf("authorization event = %+v", event)
 	}

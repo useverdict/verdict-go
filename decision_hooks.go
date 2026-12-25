@@ -14,6 +14,9 @@ type DecisionOperation = types.DecisionOperation
 // DecisionOutcome describes the result of an authorization operation.
 type DecisionOutcome = types.DecisionOutcome
 
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = types.DecisionID
+
 // DecisionStart describes an authorization operation before it runs.
 type DecisionStart = types.DecisionStart
 
@@ -75,16 +78,29 @@ func (c *AuthorizationClient) decisionStart(ctx context.Context, o options, star
 }
 
 func (c *AuthorizationClient) startFilterDecision(ctx context.Context, o options, actor GroundTerm, action string, keys []GroundTerm) (context.Context, func(DecisionEvent)) {
-	start := DecisionStart{Operation: OpFilter, ActorKind: actor.IdentityType(), ActorID: actor.Text(), Action: action}
+	start := DecisionStart{Operation: OpFilter, ActorKind: actor.IdentityType(), ActorID: decisionID(actor), Action: action}
 	if len(keys) > 0 {
 		start.ResourceKind = keys[0].IdentityType()
-		start.CandidateIDs = make([]string, len(keys))
+		start.CandidateIDs = make([]DecisionID, len(keys))
 		for i, key := range keys {
-			start.CandidateIDs[i] = key.Text()
+			start.CandidateIDs[i] = decisionID(key)
 			if key.IdentityType() != start.ResourceKind {
 				start.ResourceKind = ""
 			}
 		}
 	}
 	return c.decisionStart(ctx, o, start)
+}
+
+func decisionID(term GroundTerm) DecisionID {
+	switch term.Tag() {
+	case "":
+		return DecisionID{}
+	case "integer":
+		return types.NewDecisionID(term.IntValue())
+	case "boolean":
+		return types.NewDecisionID(term.BoolValue())
+	default:
+		return types.NewDecisionID(term.Text())
+	}
 }
