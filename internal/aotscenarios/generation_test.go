@@ -67,6 +67,15 @@ func TestSQLCSnapshots(t *testing.T) {
 }
 
 func TestGeneratedClientDependencies(t *testing.T) {
+	t.Run("shared types", func(t *testing.T) {
+		output := run(t, ".", "go", "list", "-deps", "-f", "{{if and .DepOnly (not .Standard)}}{{.ImportPath}}{{end}}", "useverdict.dev/go/verdict/types")
+		for _, dep := range strings.Fields(output) {
+			if dep != "useverdict.dev/go/verdict/internal/values" {
+				t.Errorf("unexpected dependency %s", dep)
+			}
+		}
+	})
+
 	const compiler = `^useverdict\.dev/go/verdict/(cmd|internal/(language|engine|pg|codegen))(/|$)`
 	for _, check := range []struct {
 		target string

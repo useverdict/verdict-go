@@ -6,71 +6,36 @@ import (
 	"time"
 
 	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/types"
 )
 
 // DecisionOperation identifies an authorization operation.
-type DecisionOperation string
-
-const (
-	OpAuthorize DecisionOperation = "authorize"
-	OpEnforce   DecisionOperation = "enforce"
-	OpFilter    DecisionOperation = "filter"
-	OpEnumerate DecisionOperation = "enumerate"
-)
+type DecisionOperation = types.DecisionOperation
 
 // DecisionOutcome describes the result of an authorization operation.
-type DecisionOutcome string
-
-const (
-	OutcomeAllowed DecisionOutcome = "allowed"
-	OutcomeDenied  DecisionOutcome = "denied"
-	OutcomeError   DecisionOutcome = "error"
-)
+type DecisionOutcome = types.DecisionOutcome
 
 // DecisionStart describes an authorization operation before it runs.
-// Treat its slices and maps as read-only.
-type DecisionStart struct {
-	Operation       DecisionOperation
-	ActorKind       string
-	ActorID         string
-	Action          string
-	ResourceKind    string
-	ResourceID      string
-	CandidateIDs    []string          // Filter inputs in caller order, including duplicates.
-	EnumeratedField string            // "actor", "action", or "resource" for Enumerate.
-	Bindings        map[string]string // Runtime variable names and their text values.
-	HasContext      bool              // True when the call supplies context facts.
-}
+type DecisionStart = types.DecisionStart
 
 // DecisionEvent describes a completed authorization operation.
-// Treat its slices and maps as read-only.
-type DecisionEvent struct {
-	DecisionStart
-	Outcome    DecisionOutcome
-	Allowed    bool     // True for a successful Authorize or Enforce that grants access.
-	AllowedIDs []string // Values returned by Filter or Enumerate.
-	Truncated  bool     // True when an enumeration limit excludes matches.
-	Duration   time.Duration
-	Err        error // The returned error, including any error used to report denial.
-}
+type DecisionEvent = types.DecisionEvent
 
-// DecisionHook observes the start and end of an authorization operation.
-// A non-nil returned context is passed to subsequent hooks and the operation.
-// The returned callback, if any, runs when the operation completes.
-type DecisionHook interface {
-	StartDecision(context.Context, DecisionStart) (context.Context, func(DecisionEvent))
-}
+// DecisionHook observes an authorization operation.
+type DecisionHook = types.DecisionHook
 
 // DecisionObserver observes a completed authorization operation.
-type DecisionObserver func(context.Context, DecisionEvent)
+type DecisionObserver = types.DecisionObserver
 
-// StartDecision adapts the observer to a decision hook.
-func (fn DecisionObserver) StartDecision(ctx context.Context, _ DecisionStart) (context.Context, func(DecisionEvent)) {
-	if fn == nil {
-		return ctx, nil
-	}
-	return ctx, func(event DecisionEvent) { fn(ctx, event) }
-}
+const (
+	OpAuthorize    = types.OpAuthorize
+	OpEnforce      = types.OpEnforce
+	OpFilter       = types.OpFilter
+	OpEnumerate    = types.OpEnumerate
+	OutcomeAllowed = types.OutcomeAllowed
+	OutcomeDenied  = types.OutcomeDenied
+	OutcomeError   = types.OutcomeError
+)
 
 // ClientOptions holds defaults for a generated client.
 type ClientOptions struct {

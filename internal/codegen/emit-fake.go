@@ -18,6 +18,7 @@ func emitFake(m *model, path string) string {
 	needsAOT := m.Config.Driver != "none"
 	needsFmt := len(m.Queries) > 0
 	needsErrors := false
+	needsDecisionTypes := false
 	fakeUUID := make(map[string]bool)
 	for _, r := range m.Resources {
 		tags = append(tags, r.Tag)
@@ -30,6 +31,7 @@ func emitFake(m *model, path string) string {
 				needsAOT = true
 				continue
 			}
+			needsDecisionTypes = true
 			needsErrors = needsErrors || op == "enforce" || op == "enumerate"
 			if len(r.Actors) == 1 {
 				fakeUUID[m.base(r.Actors[0])] = true
@@ -47,6 +49,9 @@ func emitFake(m *model, path string) string {
 
 	if needsAOT {
 		p.line(`"useverdict.dev/go/verdict/aot"`)
+	}
+	if needsDecisionTypes {
+		p.line(`verdicttypes "useverdict.dev/go/verdict/types"`)
 	}
 	if needsFmt {
 		p.line(`"fmt"`)

@@ -7,18 +7,19 @@ import (
 	_ "embed"
 	"fmt"
 	"useverdict.dev/go/verdict/aot"
+	verdicttypes "useverdict.dev/go/verdict/types"
 
 	"strings"
 	"unicode/utf8"
 )
 
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 }
 
@@ -80,7 +81,7 @@ func encodeIdentityDocument(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityDocument(term aot.GroundTerm) (string, error) {
+func decodeIdentityDocument(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Document" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Document", term.Tag())
@@ -100,7 +101,7 @@ func encodeIdentityServiceAccount(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityServiceAccount(term aot.GroundTerm) (string, error) {
+func decodeIdentityServiceAccount(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:ServiceAccount" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:ServiceAccount", term.Tag())
@@ -117,7 +118,7 @@ func encodeIdentityUser(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityUser(term aot.GroundTerm) (string, error) {
+func decodeIdentityUser(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:User" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:User", term.Tag())

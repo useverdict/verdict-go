@@ -9,6 +9,7 @@ import (
 
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/values"
+	"useverdict.dev/go/verdict/types"
 )
 
 // Rows is the readable result of a PostgreSQL statement.
@@ -18,7 +19,7 @@ type Rows = db.Rows
 type Adapter = db.Session
 
 // GroundTerm is a typed identity or scalar decoded from a binding result.
-type GroundTerm = values.GroundTerm
+type GroundTerm = types.GroundTerm
 
 // Snapshotter runs filter chunks in one consistent read transaction.
 type Snapshotter = db.Snapshotter

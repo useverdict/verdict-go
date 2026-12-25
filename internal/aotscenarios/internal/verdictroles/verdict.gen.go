@@ -12,17 +12,18 @@ import (
 	"unicode/utf8"
 	"useverdict.dev/go/verdict/aot"
 	aotpgx "useverdict.dev/go/verdict/aot/pgx"
+	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 	OrgID string
 }
@@ -54,21 +55,21 @@ type Client interface {
 	VerifyTables(context.Context) error
 	Item() ItemClient
 }
-type DecisionOperation = aot.DecisionOperation
-type DecisionOutcome = aot.DecisionOutcome
-type DecisionStart = aot.DecisionStart
-type DecisionEvent = aot.DecisionEvent
-type DecisionHook = aot.DecisionHook
-type DecisionObserver = aot.DecisionObserver
+type DecisionOperation = verdicttypes.DecisionOperation
+type DecisionOutcome = verdicttypes.DecisionOutcome
+type DecisionStart = verdicttypes.DecisionStart
+type DecisionEvent = verdicttypes.DecisionEvent
+type DecisionHook = verdicttypes.DecisionHook
+type DecisionObserver = verdicttypes.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = verdicttypes.OpAuthorize
+	OpEnforce      = verdicttypes.OpEnforce
+	OpFilter       = verdicttypes.OpFilter
+	OpEnumerate    = verdicttypes.OpEnumerate
+	OutcomeAllowed = verdicttypes.OutcomeAllowed
+	OutcomeDenied  = verdicttypes.OutcomeDenied
+	OutcomeError   = verdicttypes.OutcomeError
 )
 
 type client struct {
@@ -159,7 +160,7 @@ func encodeIdentityItem(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityItem(term aot.GroundTerm) (string, error) {
+func decodeIdentityItem(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Item" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Item", term.Tag())
@@ -179,7 +180,7 @@ func encodeIdentityOrganization(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityOrganization(term aot.GroundTerm) (string, error) {
+func decodeIdentityOrganization(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Organization" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Organization", term.Tag())
@@ -199,7 +200,7 @@ func encodeIdentityUser(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityUser(term aot.GroundTerm) (string, error) {
+func decodeIdentityUser(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:User" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:User", term.Tag())
@@ -558,7 +559,7 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 	}
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]string, len(ids))
@@ -569,12 +570,12 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))
@@ -654,18 +655,18 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 	call := collectOptions(opts)
 	var limited bool
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpEnumerate, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Truncated = limited
 			if len(result) > 0 {
@@ -695,19 +696,19 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 	case kind == "User" && action == ItemEdit:
 		result, limited, err = aot.Read(ctx, r.c.db, templates[2], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
-			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
+			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
 		return result, limited && call.truncate, err
 	case kind == "User" && action == ItemShare:
 		result, limited, err = aot.Read(ctx, r.c.db, templates[8], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
-			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
+			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
 		return result, limited && call.truncate, err
 	case kind == "User" && action == ItemView:
 		result, limited, err = aot.Read(ctx, r.c.db, templates[14], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
-			return nil, false, &EnumerationLimitExceededError{Limit: call.limit}
+			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
 		return result, limited && call.truncate, err
 	}
@@ -716,22 +717,22 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 func (r clientItem) Authorize(ctx context.Context, actor string, action ItemAction, id string, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		start.ResourceID = string(id)
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Allowed = err == nil && allowed
 			if err == nil && !allowed {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			finish(event)
 		}()

@@ -12,17 +12,18 @@ import (
 	"unicode/utf8"
 	"useverdict.dev/go/verdict/aot"
 	aotpgx "useverdict.dev/go/verdict/aot/pgx"
+	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 	Org string
 }
@@ -43,21 +44,21 @@ type Client interface {
 	VerifyTables(context.Context) error
 	Folder() FolderClient
 }
-type DecisionOperation = aot.DecisionOperation
-type DecisionOutcome = aot.DecisionOutcome
-type DecisionStart = aot.DecisionStart
-type DecisionEvent = aot.DecisionEvent
-type DecisionHook = aot.DecisionHook
-type DecisionObserver = aot.DecisionObserver
+type DecisionOperation = verdicttypes.DecisionOperation
+type DecisionOutcome = verdicttypes.DecisionOutcome
+type DecisionStart = verdicttypes.DecisionStart
+type DecisionEvent = verdicttypes.DecisionEvent
+type DecisionHook = verdicttypes.DecisionHook
+type DecisionObserver = verdicttypes.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = verdicttypes.OpAuthorize
+	OpEnforce      = verdicttypes.OpEnforce
+	OpFilter       = verdicttypes.OpFilter
+	OpEnumerate    = verdicttypes.OpEnumerate
+	OutcomeAllowed = verdicttypes.OutcomeAllowed
+	OutcomeDenied  = verdicttypes.OutcomeDenied
+	OutcomeError   = verdicttypes.OutcomeError
 )
 
 type client struct {
@@ -182,7 +183,7 @@ func encodeIdentityDocument(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityDocument(term aot.GroundTerm) (string, error) {
+func decodeIdentityDocument(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Document" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Document", term.Tag())
@@ -199,7 +200,7 @@ func encodeIdentityFolder(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityFolder(term aot.GroundTerm) (string, error) {
+func decodeIdentityFolder(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Folder" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Folder", term.Tag())
@@ -219,7 +220,7 @@ func encodeIdentityOrg(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityOrg(term aot.GroundTerm) (string, error) {
+func decodeIdentityOrg(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:Org" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Org", term.Tag())
@@ -236,7 +237,7 @@ func encodeIdentityUser(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeIdentityUser(term aot.GroundTerm) (string, error) {
+func decodeIdentityUser(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "identity:User" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:User", term.Tag())
@@ -331,7 +332,7 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 	}
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", string(actor)
 		if len(ids) > 0 {
 			start.CandidateIDs = make([]string, len(ids))
@@ -342,12 +343,12 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 		start.Bindings = map[string]string{
 			"org": string(r.c.bindings.Org),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
 				event.AllowedIDs = make([]string, len(result))

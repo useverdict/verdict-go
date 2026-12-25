@@ -170,7 +170,9 @@ Routing single-resource checks through `Authorize` and `Enforce` gives your appl
 
 ## Generate a typed Go client
 
-Start with `NewAuthorizationClient` when you want zero code generation and runtime policy compilation. Step up to `go tool verdict-gen` when you want typed entity and action methods, reviewable `sql/*.gen.sql` diffs in git, generated `fake<pkg>` test doubles, and production binaries that import only the lightweight `verdict/aot` execution runtime without bundling the policy compiler.
+Start with `NewAuthorizationClient` when you want zero code generation and runtime policy compilation. Step up to `go tool verdict-gen` when you want typed entity and action methods, reviewable `sql/*.gen.sql` diffs in git, generated `fake<pkg>` test doubles, and production binaries that use the lightweight `verdict/aot` runtime without bundling the policy compiler.
+
+Import `useverdict.dev/go/verdict/types` when writing helpers that share decision hooks, SQL fragments, or errors across dynamic and generated clients.
 
 Pin the generator and runtime together in your Go module:
 

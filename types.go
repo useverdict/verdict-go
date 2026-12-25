@@ -3,18 +3,18 @@ package verdict
 
 import (
 	"context"
-	"useverdict.dev/go/verdict/aot"
 
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/values"
+	"useverdict.dev/go/verdict/types"
 )
 
 // Term is a ground value, variable, or runtime binding.
 type Term = values.Term
 
 // GroundTerm is an immutable identity or constant.
-type GroundTerm = values.GroundTerm
+type GroundTerm = types.GroundTerm
 
 // Fact is a predicate with ground arguments.
 type Fact = values.Fact
@@ -62,19 +62,19 @@ type Backend interface {
 type EngineError = engine.Error
 
 // PostgresBackendError is the error type shared with generated clients.
-type PostgresBackendError = aot.PostgresBackendError
+type PostgresBackendError = types.PostgresBackendError
 
 // AuthorizationDeniedError is the error type shared with generated clients.
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
+type AuthorizationDeniedError = types.AuthorizationDeniedError
 
 // QueryLimitExceededError is the error type shared with generated clients.
-type QueryLimitExceededError = aot.QueryLimitExceededError
+type QueryLimitExceededError = types.QueryLimitExceededError
 
 // EnumerationLimitExceededError is the error type shared with generated clients.
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
+type EnumerationLimitExceededError = types.EnumerationLimitExceededError
 
 // TableMismatchIssue is the error type shared with generated clients.
-type TableMismatchIssue = aot.TableMismatchIssue
+type TableMismatchIssue = types.TableMismatchIssue
 
 // TableVerificationError is the error type shared with generated clients.
-type TableVerificationError = aot.TableVerificationError
+type TableVerificationError = types.TableVerificationError

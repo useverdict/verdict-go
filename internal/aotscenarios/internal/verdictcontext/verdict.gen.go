@@ -13,17 +13,18 @@ import (
 	"unicode/utf8"
 	"useverdict.dev/go/verdict/aot"
 	aotpgx "useverdict.dev/go/verdict/aot/pgx"
+	verdicttypes "useverdict.dev/go/verdict/types"
 )
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
-type SQLFragment = aot.SQLFragment
-type AuthorizationDeniedError = aot.AuthorizationDeniedError
-type PostgresBackendError = aot.PostgresBackendError
-type EnumerationLimitExceededError = aot.EnumerationLimitExceededError
-type QueryLimitExceededError = aot.QueryLimitExceededError
-type TableVerificationError = aot.TableVerificationError
-type TableMismatchIssue = aot.TableMismatchIssue
+type SQLFragment = verdicttypes.SQLFragment
+type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
+type PostgresBackendError = verdicttypes.PostgresBackendError
+type EnumerationLimitExceededError = verdicttypes.EnumerationLimitExceededError
+type QueryLimitExceededError = verdicttypes.QueryLimitExceededError
+type TableVerificationError = verdicttypes.TableVerificationError
+type TableMismatchIssue = verdicttypes.TableMismatchIssue
 type Bindings struct {
 	OrgID OrganizationID
 }
@@ -56,21 +57,21 @@ type Client interface {
 	Organization() OrganizationClient
 	Report() ReportClient
 }
-type DecisionOperation = aot.DecisionOperation
-type DecisionOutcome = aot.DecisionOutcome
-type DecisionStart = aot.DecisionStart
-type DecisionEvent = aot.DecisionEvent
-type DecisionHook = aot.DecisionHook
-type DecisionObserver = aot.DecisionObserver
+type DecisionOperation = verdicttypes.DecisionOperation
+type DecisionOutcome = verdicttypes.DecisionOutcome
+type DecisionStart = verdicttypes.DecisionStart
+type DecisionEvent = verdicttypes.DecisionEvent
+type DecisionHook = verdicttypes.DecisionHook
+type DecisionObserver = verdicttypes.DecisionObserver
 
 const (
-	OpAuthorize    = aot.OpAuthorize
-	OpEnforce      = aot.OpEnforce
-	OpFilter       = aot.OpFilter
-	OpEnumerate    = aot.OpEnumerate
-	OutcomeAllowed = aot.OutcomeAllowed
-	OutcomeDenied  = aot.OutcomeDenied
-	OutcomeError   = aot.OutcomeError
+	OpAuthorize    = verdicttypes.OpAuthorize
+	OpEnforce      = verdicttypes.OpEnforce
+	OpFilter       = verdicttypes.OpFilter
+	OpEnumerate    = verdicttypes.OpEnumerate
+	OutcomeAllowed = verdicttypes.OutcomeAllowed
+	OutcomeDenied  = verdicttypes.OutcomeDenied
+	OutcomeError   = verdicttypes.OutcomeError
 )
 
 type client struct {
@@ -202,7 +203,7 @@ func encodeIdentityOrganization(value OrganizationID) (string, error) {
 	}
 	return id.String(), nil
 }
-func decodeIdentityOrganization(term aot.GroundTerm) (OrganizationID, error) {
+func decodeIdentityOrganization(term verdicttypes.GroundTerm) (OrganizationID, error) {
 	var zero OrganizationID
 	if term.Tag() != "identity:Organization" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Organization", term.Tag())
@@ -223,7 +224,7 @@ func encodeIdentityReport(value ReportID) (string, error) {
 	}
 	return id.String(), nil
 }
-func decodeIdentityReport(term aot.GroundTerm) (ReportID, error) {
+func decodeIdentityReport(term verdicttypes.GroundTerm) (ReportID, error) {
 	var zero ReportID
 	if term.Tag() != "identity:Report" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:Report", term.Tag())
@@ -244,7 +245,7 @@ func encodeIdentityUser(value UserID) (string, error) {
 	}
 	return id.String(), nil
 }
-func decodeIdentityUser(term aot.GroundTerm) (UserID, error) {
+func decodeIdentityUser(term verdicttypes.GroundTerm) (UserID, error) {
 	var zero UserID
 	if term.Tag() != "identity:User" {
 		return zero, fmt.Errorf("expected %s, got %s", "identity:User", term.Tag())
@@ -262,7 +263,7 @@ func encodeScalarString(value string) (string, error) {
 	}
 	return text, nil
 }
-func decodeScalarString(term aot.GroundTerm) (string, error) {
+func decodeScalarString(term verdicttypes.GroundTerm) (string, error) {
 	var zero string
 	if term.Tag() != "string" {
 		return zero, fmt.Errorf("expected %s, got %s", "string", term.Tag())
@@ -340,22 +341,22 @@ func (r clientOrganization) check(ctx context.Context, actor UserID, action Orga
 func (r clientOrganization) Authorize(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
 		start.ResourceID = uuid.UUID(id).String()
 		start.Bindings = map[string]string{
 			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Allowed = err == nil && allowed
 			if err == nil && !allowed {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			finish(event)
 		}()
@@ -442,22 +443,22 @@ func (r clientReport) check(ctx context.Context, actor UserID, action ReportActi
 func (r clientReport) Authorize(ctx context.Context, actor UserID, action ReportAction, id ReportID, opts ...CallOption) (allowed bool, err error) {
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
-		start := aot.DecisionStart{Operation: aot.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
+		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
 		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
 		start.ResourceID = uuid.UUID(id).String()
 		start.Bindings = map[string]string{
 			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
 		}
-		var finish func(aot.DecisionEvent)
+		var finish func(verdicttypes.DecisionEvent)
 		ctx, finish = aot.StartHooks(ctx, r.c.opts.Hooks, start)
 		defer func() {
-			event := aot.DecisionEvent{Outcome: aot.OutcomeAllowed, Err: err}
+			event := verdicttypes.DecisionEvent{Outcome: verdicttypes.OutcomeAllowed, Err: err}
 			if err != nil {
-				event.Outcome = aot.OutcomeError
+				event.Outcome = verdicttypes.OutcomeError
 			}
 			event.Allowed = err == nil && allowed
 			if err == nil && !allowed {
-				event.Outcome = aot.OutcomeDenied
+				event.Outcome = verdicttypes.OutcomeDenied
 			}
 			finish(event)
 		}()
