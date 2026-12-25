@@ -3,6 +3,7 @@ package dbstdsql
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"slices"
 	"strconv"
 	"time"
@@ -16,20 +17,35 @@ type queryer interface {
 type beginner interface {
 	BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error)
 }
+type execer interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 type adapter struct {
 	queryer queryer
 	begin   beginner
-	tx      *sql.Tx
+	exec    execer
 }
 
-// Wrap adapts a database, connection, or transaction and detects its transaction capabilities.
+// Wrap uses BeginTx to open read snapshots when the handle exposes it.
+// Otherwise it treats the handle as an open transaction.
 func Wrap(handle queryer) db.Session {
 	if db.IsNil(handle) {
 		return nil
 	}
-	tx, _ := handle.(*sql.Tx)
-	begin, _ := handle.(beginner)
-	return &adapter{queryer: handle, begin: begin, tx: tx}
+	if begin, ok := handle.(beginner); ok {
+		return &adapter{queryer: handle, begin: begin}
+	}
+	return WrapTx(handle)
+}
+
+// WrapTx uses the caller's transaction for queries and savepoints.
+func WrapTx(handle queryer) db.Session {
+	if db.IsNil(handle) {
+		return nil
+	}
+	exec, _ := handle.(execer)
+	return &adapter{queryer: handle, exec: exec}
 }
 
 func (e *adapter) Query(ctx context.Context, query string, args ...any) (db.Rows, error) {
@@ -77,21 +93,21 @@ func arrayArgument(arg any) (any, bool) {
 }
 
 func (e *adapter) ProofScope() string {
-	if e.tx != nil {
+	if e.begin == nil {
 		return "transaction"
 	}
 	return "statement"
 }
 func (e *adapter) WithSnapshot(ctx context.Context, fn func(context.Context, db.Session) error) error {
-	if e.tx != nil {
-		return fn(ctx, snapshot{&adapter{queryer: e.tx, tx: e.tx}})
+	if e.begin == nil {
+		return fn(ctx, snapshot{e})
 	}
 	tx, err := e.begin.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return err
 	}
 	defer func() { _ = tx.Rollback() }()
-	if err := fn(ctx, snapshot{&adapter{queryer: tx, tx: tx}}); err != nil {
+	if err := fn(ctx, snapshot{&adapter{queryer: tx, exec: tx}}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -100,15 +116,18 @@ func (e *adapter) WithSnapshot(ctx context.Context, fn func(context.Context, db.
 type snapshot struct{ *adapter }
 
 func (s snapshot) WithChunk(ctx context.Context, run func(context.Context) error) error {
-	return withSavepoint(ctx, s.tx, "verdict_filter_chunk", run)
+	return withSavepoint(ctx, s.exec, "verdict_filter_chunk", run)
 }
 func (e *adapter) WithReadabilityProbe(ctx context.Context, run func(context.Context) error) error {
-	if e.tx == nil {
+	if e.begin != nil {
 		return run(ctx)
 	}
-	return withSavepoint(ctx, e.tx, "verdict_verify_tables", run)
+	return withSavepoint(ctx, e.exec, "verdict_verify_tables", run)
 }
-func withSavepoint(ctx context.Context, tx *sql.Tx, name string, run func(context.Context) error) error {
+func withSavepoint(ctx context.Context, tx execer, name string, run func(context.Context) error) error {
+	if tx == nil {
+		return errors.New("transaction handle must implement ExecContext for savepoints")
+	}
 	if _, err := tx.ExecContext(ctx, "SAVEPOINT "+name); err != nil {
 		return err
 	}
