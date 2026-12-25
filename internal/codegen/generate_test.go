@@ -874,3 +874,57 @@ go:
 		t.Fatalf("generated code does not contain read action:\n%s", data)
 	}
 }
+
+func TestRecursiveInSubqueryLintConfiguration(t *testing.T) {
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, "verdict.gen.yaml")
+	for name, body := range map[string]string{
+		"verdict.gen.yaml": `version: 1
+policy: policy.vd
+sql:
+  lint:
+    recursive-in-subquery: error
+  inline:
+    - src: list.sql
+      out: list.gen.sql
+`,
+		"policy.vd": `@database("postgres")
+@table("grants", actor: "uuid", folder: "uuid") declare grant(User, Folder);
+@table("parents", child: "uuid", parent: "uuid") declare parent(Folder, Folder);
+@table("teams", actor: "uuid", team: "uuid") declare member(User, Team);
+@table("folders", id: "uuid", team: "uuid") declare folder(Folder, Team);
+access(u, f) if grant(u, f);
+access(u, f) if parent(f, p) and access(u, p);
+allow(u, "read", f) if access(u, f);
+allow(u, "edit", f) if folder(f, t) and member(u, t);
+`,
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, action := range []string{"edit", "read"} {
+		template := fmt.Sprintf("-- name: ListFolders :many\nSELECT f.id FROM folders f\nWHERE verdict.is_authorized(User($1), '%s', Folder(f.id));", action)
+		if err := os.WriteFile(filepath.Join(dir, "list.sql"), []byte(template), 0600); err != nil {
+			t.Fatal(err)
+		}
+		err := Generate(configPath, false)
+		if action == "edit" {
+			if err != nil {
+				t.Fatal(err)
+			}
+			sql, err := os.ReadFile(filepath.Join(dir, "list.gen.sql"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(sql), "WITH RECURSIVE") || !strings.Contains(string(sql), `"teams"`) {
+				t.Fatalf("expected non-recursive SQL, got %s", sql)
+			}
+			continue
+		}
+		if err == nil || !strings.Contains(err.Error(), "list.sql:3:7: error [recursive-in-subquery]: query ListFolders") ||
+			!strings.Contains(err.Error(), "WITH RECURSIVE") || !strings.Contains(err.Error(), "IN") {
+			t.Fatalf("expected named recursive-in-subquery lint error, got %v", err)
+		}
+	}
+}

@@ -25,6 +25,7 @@ type lintRule struct {
 }
 
 var lintRules = map[string]lintRule{
+	"recursive-in-subquery":         {LintOff, "WITH RECURSIVE inside an IN or NOT IN subquery is unsupported by some SQL parsers (such as sqlc); hoist the CTE or use correlated => true"},
 	"unparenthesized-or-guard":      {LintError, "OR can bypass the authorization filter; parenthesize business conditions so authorization applies to every row"},
 	"outer-join-on-primary-entity":  {LintError, "authorization in this outer JOIN ON cannot filter rows on the preserved side; move the guard to WHERE"},
 	"self-authorizing-actor-column": {LintError, "actor and resource refer to columns of the same row; bind the requesting actor or use distinct relations"},
@@ -448,4 +449,41 @@ func (s *lintScanner) guarded(scope *lintScope, seen map[*lintScope]bool) bool {
 		}
 	}
 	return false
+}
+
+func (g *Generator) lintRecursive(filename, source, expanded string, replacements []sqlReplacement) error {
+	const code = "recursive-in-subquery"
+	severity := lintRules[code].severity
+	if override, ok := g.lint[code]; ok {
+		severity = override
+	}
+	if severity == LintOff {
+		return nil
+	}
+	var failures []error
+	for base := 0; base < len(expanded); {
+		offset, issue := sqlcIssueAfter(expanded, base)
+		if issue == nil {
+			break
+		}
+		sourceOffset := templateOffset(offset, replacements)
+		start := 0
+		for _, token := range templateTokens(source[:sourceOffset]) {
+			if token.is(";") {
+				start = token.End
+			}
+		}
+		if !lintSuppressed(source[start:sourceOffset], code) {
+			diagnostic := templateError(filename, source, sourceOffset, fmt.Errorf("%s [%s]: %s (suppress with -- verdict-sql: allow(%s))", severity, code, issue, code))
+			if severity == LintWarn && g.allowWarnings {
+				if g.onWarning != nil {
+					g.onWarning(diagnostic)
+				}
+			} else {
+				failures = append(failures, diagnostic)
+			}
+		}
+		base = offset + len("WITH")
+	}
+	return errors.Join(failures...)
 }

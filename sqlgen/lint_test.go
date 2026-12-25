@@ -159,3 +159,38 @@ func TestBypassLintAndErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestRecursiveInSubqueryLint(t *testing.T) {
+	const code = "recursive-in-subquery"
+	const query = "-- name: List :many\nSELECT 1 WHERE 1 NOT IN /* comment */ ((WITH RECURSIVE p AS (SELECT 1) SELECT * FROM p));"
+	for _, tc := range []struct {
+		name                   string
+		lint                   map[string]sqlgen.LintSeverity
+		allow                  bool
+		input                  string
+		wantError, wantWarning bool
+	}{
+		{"default off", nil, false, query, false, false},
+		{"error", map[string]sqlgen.LintSeverity{code: sqlgen.LintError}, false, query, true, false},
+		{"warning blocked", map[string]sqlgen.LintSeverity{code: sqlgen.LintWarn}, false, query, true, false},
+		{"warning allowed", map[string]sqlgen.LintSeverity{code: sqlgen.LintWarn}, true, query, false, true},
+		{"suppressed", map[string]sqlgen.LintSeverity{code: sqlgen.LintError}, false, "-- verdict-sql: allow(recursive-in-subquery)\n" + query, false, false},
+		{"exists", map[string]sqlgen.LintSeverity{code: sqlgen.LintError}, false, "SELECT EXISTS (WITH RECURSIVE p AS (SELECT outer_id) SELECT * FROM p);", false, false},
+		{"strings", map[string]sqlgen.LintSeverity{code: sqlgen.LintError}, false, "SELECT 'IN (WITH RECURSIVE p)'", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var warnings []error
+			g, err := sqlgen.New(sqlgen.Config{Policy: policy, Lint: tc.lint, AllowWarnings: tc.allow, OnWarning: func(e error) { warnings = append(warnings, e) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, err = g.InlineSQL("query.sql", tc.input)
+			if (err != nil) != tc.wantError || (len(warnings) > 0) != tc.wantWarning {
+				t.Fatalf("error %v, warnings %v", err, warnings)
+			}
+			if tc.wantError && (!strings.Contains(err.Error(), "query.sql:2:") || !strings.Contains(err.Error(), "query List")) {
+				t.Fatal(err)
+			}
+		})
+	}
+}
