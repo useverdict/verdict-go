@@ -101,3 +101,61 @@ func TestLintOverridesAndPositions(t *testing.T) {
 		}
 	}
 }
+
+func TestInlineBypassWhen(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, expr, options, want string }{
+		{"sqlc", "sqlc.arg(is_sudo)::boolean", "", " IN ("},
+		{"positional", "$3::boolean", "", " IN ("},
+		{"coalesce", "COALESCE($1, false)", "", " IN ("},
+		{"complex", "(role = 'admin' OR ($3::boolean AND NOT COALESCE($4, false)))", ", correlated => true", "EXISTS ("},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			query := "SELECT d.id FROM documents d WHERE verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => " + tc.expr + tc.options + ") FOR NO KEY UPDATE"
+			got, err := g.InlineSQL("query.sql", query)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, want := range []string{"CASE WHEN (", "THEN TRUE ELSE (", tc.want, "END", "FOR NO KEY UPDATE"} {
+				if !strings.Contains(got, want) {
+					t.Errorf("missing %q in %s", want, got)
+				}
+			}
+			if !strings.Contains(strings.Join(strings.Fields(got), " "), strings.Join(strings.Fields(tc.expr), " ")) {
+				t.Errorf("missing bypass expression %q in %s", tc.expr, got)
+			}
+			if strings.Index(got, "CASE WHEN") > strings.Index(got, tc.want) {
+				t.Errorf("guard does not enclose authorization: %s", got)
+			}
+		})
+	}
+}
+
+func TestBypassLintAndErrors(t *testing.T) {
+	g, err := sqlgen.New(sqlgen.Config{Policy: policy})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, query, want string }{
+		{"internal or", "SELECT d.id FROM documents d WHERE verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => role = 'admin' OR $3::boolean)", ""},
+		{"external or", "SELECT d.id FROM documents d WHERE x OR verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => role = 'admin' OR $3::boolean)", "unparenthesized-or-guard"},
+		{"other lint", "SELECT d.id FROM documents d WHERE NOT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => $3::boolean)", "negated-authorization-filter"},
+		{"empty", "SELECT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when =>)", "bypass_when: expected a SQL boolean expression"},
+		{"duplicate", "SELECT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_when => true, bypass_when => false)", "duplicate bypass_when"},
+		{"ids", "SELECT verdict.authorized_ids(User($1), 'view', Document, bypass_when => true)", "authorized_ids returns an ID set"},
+		{"unknown", "SELECT verdict.is_authorized(User($1), 'view', Document(d.id), bypass_whenn => $3)", "undeclared runtime binding $bypass_whenn"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := g.InlineSQL("query.sql", tc.query)
+			if tc.want == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.want != "" && (err == nil || !strings.Contains(err.Error(), tc.want)) {
+				t.Fatalf("want %q, got %v", tc.want, err)
+			}
+		})
+	}
+}

@@ -135,10 +135,20 @@ func parseTemplateCall(operation string, tokens []templateToken) (templateCall, 
 	if allowUnbound && (call.actor.expr == "") == (call.resource.expr == "") {
 		return call, 0, fmt.Errorf("verdict.authorized_ids requires exactly one unbound entity type")
 	}
+	var bypassSet bool
 	for _, arg := range args[3:] {
 		named, err := parseTemplateNamed(arg)
 		if err != nil {
 			return call, 0, err
+		}
+		if named.name == "bypass_when" && !named.explicitGlobal {
+			if operation != "is_authorized" {
+				return call, 0, fmt.Errorf("bypass_when applies only to verdict.is_authorized; verdict.authorized_ids returns an ID set")
+			}
+			if bypassSet {
+				return call, 0, fmt.Errorf("duplicate bypass_when option")
+			}
+			bypassSet = true
 		}
 		call.named = append(call.named, named)
 	}
@@ -147,7 +157,7 @@ func parseTemplateCall(operation string, tokens []templateToken) (templateCall, 
 
 func templateArguments(tokens []templateToken) ([][]templateToken, int, error) {
 	var args [][]templateToken
-	depth, start := 0, 0
+	depth, brackets, start := 0, 0, 0
 	for i, token := range tokens {
 		switch {
 		case token.is("("):
@@ -157,7 +167,11 @@ func templateArguments(tokens []templateToken) ([][]templateToken, int, error) {
 				return append(args, tokens[start:i]), i, nil
 			}
 			depth--
-		case token.is(",") && depth == 0:
+		case token.is("["):
+			brackets++
+		case token.is("]") && brackets > 0:
+			brackets--
+		case token.is(",") && depth == 0 && brackets == 0:
 			args = append(args, tokens[start:i])
 			start = i + 1
 		}
@@ -193,13 +207,18 @@ func parseTemplateNamed(tokens []templateToken) (templateNamed, error) {
 		named.explicitGlobal = true
 		tokens = tokens[1:]
 	}
-	if len(tokens) < 4 || tokens[0].Kind != sqllex.Word || !templateOperator(tokens, 1, "=", ">") {
+	if len(tokens) < 3 || tokens[0].Kind != sqllex.Word || !templateOperator(tokens, 1, "=", ">") {
 		return named, fmt.Errorf("expected a named argument such as org_id => sqlc.arg(org_id)")
 	}
 	named.name = tokens[0].text
 	tokens = tokens[3:]
 	var err error
 	switch {
+	case named.name == "bypass_when" && !named.explicitGlobal:
+		if len(tokens) == 0 {
+			return named, fmt.Errorf("named argument bypass_when: expected a SQL boolean expression")
+		}
+		named.value.expr = tokens[0].source[tokens[0].Start:tokens[len(tokens)-1].End]
 	case named.name == "correlated" && !named.explicitGlobal && len(tokens) == 1 &&
 		(tokens[0].identifier() == "true" || tokens[0].identifier() == "false") && tokens[0].Kind == sqllex.Word:
 		named.value.expr = tokens[0].identifier()
@@ -304,14 +323,15 @@ func templatePlaceholder(tokens []templateToken) string {
 
 type templateToken struct {
 	sqllex.Token
-	text string
+	text   string
+	source string
 }
 
 func templateTokens(sql string) []templateToken {
 	var tokens []templateToken
 	for token := range sqllex.TemplateTokens(sql) {
 		if token.Kind != sqllex.Comment {
-			tokens = append(tokens, templateToken{token, sql[token.Start:token.End]})
+			tokens = append(tokens, templateToken{token, sql[token.Start:token.End], sql})
 		}
 	}
 	return tokens

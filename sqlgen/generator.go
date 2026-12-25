@@ -251,7 +251,12 @@ func (g *Generator) inlineCall(call templateCall) (string, error) {
 		}
 	}
 	var correlatedSet bool
+	var bypass string
 	for _, named := range call.named {
+		if named.name == "bypass_when" && !named.explicitGlobal {
+			bypass = named.value.expr
+			continue
+		}
 		if named.name == "correlated" && !named.explicitGlobal && named.value.typ == "" &&
 			(named.value.expr == "true" || named.value.expr == "false") {
 			if call.operation != "is_authorized" {
@@ -317,7 +322,11 @@ func (g *Generator) inlineCall(call templateCall) (string, error) {
 			request.Distinct = true
 		}
 	}
-	return g.compiler.Compile(request)
+	fragment, err := g.compiler.Compile(request)
+	if err != nil || bypass == "" {
+		return fragment, err
+	}
+	return "CASE WHEN (" + bypass + ") THEN TRUE ELSE (" + fragment + ") END", nil
 }
 
 func physicalType(tag, cast string, mapped map[string]bool) (string, error) {
