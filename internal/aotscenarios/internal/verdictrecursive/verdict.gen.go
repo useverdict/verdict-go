@@ -17,6 +17,9 @@ import (
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -348,11 +351,11 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Folder", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", string(actor)
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		if len(ids) > 0 {
-			start.CandidateIDs = make([]string, len(ids))
+			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
 			for i, id := range ids {
-				start.CandidateIDs[i] = string(id)
+				start.CandidateIDs[i] = verdicttypes.NewDecisionID(id)
 			}
 		}
 		start.Bindings = map[string]string{
@@ -366,9 +369,9 @@ func (r clientFolder) FilterIDs(ctx context.Context, actor string, action Folder
 				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)

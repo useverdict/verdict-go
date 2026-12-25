@@ -17,6 +17,9 @@ import (
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -578,11 +581,11 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", string(actor)
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		if len(ids) > 0 {
-			start.CandidateIDs = make([]string, len(ids))
+			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
 			for i, id := range ids {
-				start.CandidateIDs[i] = string(id)
+				start.CandidateIDs[i] = verdicttypes.NewDecisionID(id)
 			}
 		}
 		start.Bindings = map[string]string{
@@ -596,9 +599,9 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)
@@ -677,7 +680,7 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 	var limited bool
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpEnumerate, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", string(actor)
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
 		start.EnumeratedField = "resource"
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
@@ -691,9 +694,9 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 			}
 			event.Truncated = limited
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)
@@ -742,8 +745,8 @@ func (r clientItem) Authorize(ctx context.Context, actor string, action ItemActi
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Item", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", string(actor)
-		start.ResourceID = string(id)
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
+		start.ResourceID = verdicttypes.NewDecisionID(id)
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
 		}

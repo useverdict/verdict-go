@@ -15,6 +15,22 @@ type DecisionOperation = types.DecisionOperation
 // DecisionOutcome describes the result of an authorization operation.
 type DecisionOutcome = types.DecisionOutcome
 
+// DecisionID holds an ID supplied to or returned by an authorization operation.
+type DecisionID = types.DecisionID
+
+// NewDecisionID wraps a typed ID. Passing nil represents an absent ID.
+// Use NewFormattedDecisionID for defined types based on uuid.UUID or
+// pgtype.UUID that lack a String method.
+func NewDecisionID(value any) DecisionID {
+	return types.NewDecisionID(value)
+}
+
+// NewFormattedDecisionID wraps a typed ID with a formatter for its canonical
+// text. The formatter receives the original value when String is called.
+func NewFormattedDecisionID(value any, format func(any) string) DecisionID {
+	return types.NewFormattedDecisionID(value, format)
+}
+
 // DecisionStart describes an authorization operation before it runs.
 type DecisionStart = types.DecisionStart
 

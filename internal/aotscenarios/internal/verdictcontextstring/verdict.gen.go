@@ -17,6 +17,9 @@ import (
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -312,8 +315,8 @@ func (r clientOrganization) Authorize(ctx context.Context, actor string, action 
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", string(actor)
-		start.ResourceID = string(id)
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewDecisionID(actor)
+		start.ResourceID = verdicttypes.NewDecisionID(id)
 		start.Bindings = map[string]string{
 			"org_id": string(r.c.bindings.OrgID),
 		}

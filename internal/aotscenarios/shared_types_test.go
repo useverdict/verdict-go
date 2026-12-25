@@ -27,6 +27,7 @@ func TestSharedTypeIdentity(t *testing.T) {
 	requireSharedType[types.TableVerificationError]((*verdict.TableVerificationError)(nil), (*aot.TableVerificationError)(nil), (*sdk.TableVerificationError)(nil), (*connectionless.TableVerificationError)(nil))
 	requireSharedType[types.DecisionOperation]((*verdict.DecisionOperation)(nil), (*aot.DecisionOperation)(nil), (*sdk.DecisionOperation)(nil))
 	requireSharedType[types.DecisionOutcome]((*verdict.DecisionOutcome)(nil), (*aot.DecisionOutcome)(nil), (*sdk.DecisionOutcome)(nil))
+	requireSharedType[types.DecisionID]((*verdict.DecisionID)(nil), (*aot.DecisionID)(nil), (*sdk.DecisionID)(nil), (*connectionless.DecisionID)(nil))
 	requireSharedType[types.DecisionStart]((*verdict.DecisionStart)(nil), (*aot.DecisionStart)(nil), (*sdk.DecisionStart)(nil))
 	requireSharedType[types.DecisionEvent]((*verdict.DecisionEvent)(nil), (*aot.DecisionEvent)(nil), (*sdk.DecisionEvent)(nil))
 	requireSharedType[types.DecisionHook]((*verdict.DecisionHook)(nil), (*aot.DecisionHook)(nil), (*sdk.DecisionHook)(nil))

@@ -1,0 +1,10 @@
+version: 1
+policy: polymorphic.vd
+go:
+  package: verdictpolyuuid
+  out: internal/verdictpolyuuid
+  queries:
+    - name: Containers
+      query: container(subject, group)
+      inputs: [subject]
+      mode: query

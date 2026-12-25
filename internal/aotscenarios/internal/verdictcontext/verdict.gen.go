@@ -18,6 +18,9 @@ import (
 
 type DBTX = aotpgx.DBTX
 type Tx = pgx.Tx
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -360,8 +363,8 @@ func (r clientOrganization) Authorize(ctx context.Context, actor UserID, action 
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Organization", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
-		start.ResourceID = uuid.UUID(id).String()
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewFormattedDecisionID(actor, func(value any) string { return uuid.UUID(value.(UserID)).String() })
+		start.ResourceID = verdicttypes.NewFormattedDecisionID(id, func(value any) string { return uuid.UUID(value.(OrganizationID)).String() })
 		start.Bindings = map[string]string{
 			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
 		}
@@ -465,8 +468,8 @@ func (r clientReport) Authorize(ctx context.Context, actor UserID, action Report
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpAuthorize, Action: string(action), ResourceKind: "Report", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID = "User", uuid.UUID(actor).String()
-		start.ResourceID = uuid.UUID(id).String()
+		start.ActorKind, start.ActorID = "User", verdicttypes.NewFormattedDecisionID(actor, func(value any) string { return uuid.UUID(value.(UserID)).String() })
+		start.ResourceID = verdicttypes.NewFormattedDecisionID(id, func(value any) string { return uuid.UUID(value.(ReportID)).String() })
 		start.Bindings = map[string]string{
 			"org_id": uuid.UUID(r.c.bindings.OrgID).String(),
 		}

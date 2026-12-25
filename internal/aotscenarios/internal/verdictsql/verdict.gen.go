@@ -17,6 +17,9 @@ import (
 
 type DBTX = aotstdsql.DBTX
 type Tx = aotstdsql.DBTX
+
+// DecisionID holds the typed ID supplied to or returned by an authorization operation.
+type DecisionID = verdicttypes.DecisionID
 type SQLFragment = verdicttypes.SQLFragment
 type AuthorizationDeniedError = verdicttypes.AuthorizationDeniedError
 type PostgresBackendError = verdicttypes.PostgresBackendError
@@ -334,6 +337,8 @@ var tables = []aot.Table{
 type actorRef struct {
 	kind, id string
 	err      error
+	typed    bool
+	idString string
 }
 
 func (a actorRef) Identity() (string, string, error) {
@@ -342,13 +347,29 @@ func (a actorRef) Identity() (string, string, error) {
 	}
 	return a.kind, a.id, a.err
 }
+
+// DecisionIdentity returns the entity kind and ID for a decision hook.
+// Query results that cannot be decoded as the generated ID type retain their text.
+func (a actorRef) DecisionIdentity() (string, DecisionID) {
+	if !a.typed && a.kind != "" {
+		return a.kind, verdicttypes.NewDecisionID(a.id)
+	}
+	switch a.kind {
+	case "ServiceAccount":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	case "User":
+		return a.kind, verdicttypes.NewDecisionID(string(a.idString))
+	default:
+		return a.kind, DecisionID{}
+	}
+}
 func ServiceAccount(id string) actorRef {
 	value, err := encodeIdentityServiceAccount(id)
-	return actorRef{kind: "ServiceAccount", id: value, err: err}
+	return actorRef{kind: "ServiceAccount", id: value, err: err, typed: true, idString: string(id)}
 }
 func User(id string) actorRef {
 	value, err := encodeIdentityUser(id)
-	return actorRef{kind: "User", id: value, err: err}
+	return actorRef{kind: "User", id: value, err: err, typed: true, idString: string(id)}
 }
 
 type DocumentAction string
@@ -409,11 +430,11 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 	call := collectOptions(opts)
 	if len(r.c.opts.Hooks) > 0 {
 		start := verdicttypes.DecisionStart{Operation: verdicttypes.OpFilter, Action: string(action), ResourceKind: "Document", HasContext: call.hasContext}
-		start.ActorKind, start.ActorID, _ = actor.Identity()
+		start.ActorKind, start.ActorID = actor.DecisionIdentity()
 		if len(ids) > 0 {
-			start.CandidateIDs = make([]string, len(ids))
+			start.CandidateIDs = make([]verdicttypes.DecisionID, len(ids))
 			for i, id := range ids {
-				start.CandidateIDs[i] = string(id)
+				start.CandidateIDs[i] = verdicttypes.NewDecisionID(id)
 			}
 		}
 		start.Bindings = map[string]string{
@@ -427,9 +448,9 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 				event.Outcome = verdicttypes.OutcomeError
 			}
 			if len(result) > 0 {
-				event.AllowedIDs = make([]string, len(result))
+				event.AllowedIDs = make([]verdicttypes.DecisionID, len(result))
 				for i, id := range result {
-					event.AllowedIDs[i] = string(id)
+					event.AllowedIDs[i] = verdicttypes.NewDecisionID(id)
 				}
 			}
 			finish(event)
