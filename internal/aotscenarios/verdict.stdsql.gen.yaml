@@ -4,6 +4,7 @@ go:
   package: verdictsql
   out: internal/verdictsql
   driver: stdsql
+  emit_test_fake: true
   authorize:
     Document:
       actions: [read]

@@ -54,6 +54,8 @@ type client struct {
 	db       aot.Adapter
 	bindings Bindings
 	opts     aot.ClientOptions
+	boundTx  bool
+	txErr    error
 }
 
 type Option = aot.Option
@@ -72,15 +74,28 @@ func (c client) WithOptions(options ...Option) Client {
 	return c
 }
 func New(db DBTX, options ...Option) Client {
-	c := client{db: aotpgx.Wrap(db)}
+	wrapped := aotpgx.Wrap(db)
+	c := client{db: wrapped, boundTx: aot.IsTransaction(wrapped)}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
+	if c.txErr != nil {
+		return c
+	}
+	if c.boundTx || aot.IsTransaction(c.db) {
+		c.txErr = aot.TxRebindError()
+		c.db = nil
+		return c
+	}
 	c.db = aotpgx.Wrap(tx)
+	c.boundTx = true
 	return c
 }
 func (c client) VerifyTables(ctx context.Context) error {
+	if c.txErr != nil {
+		return c.txErr
+	}
 	return aot.VerifyTables(ctx, c.db, tables)
 }
 
@@ -246,6 +261,9 @@ var tables = []aot.Table{
 }
 
 func (c client) SameKeyFolder(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error) {
+	if c.txErr != nil {
+		return false, c.txErr
+	}
 	call := collectOptions(opts)
 	if call.err != nil {
 		return false, call.err
@@ -258,6 +276,9 @@ func (c client) SameKeyFolder(ctx context.Context, inputItem uuid.UUID, opts ...
 	return aot.Check(ctx, c.db, templates[0], []any{aot.UUIDParameter(valueItem)})
 }
 func (c client) DistinctShareRows(ctx context.Context, inputItem uuid.UUID, opts ...CallOption) (bool, error) {
+	if c.txErr != nil {
+		return false, c.txErr
+	}
 	call := collectOptions(opts)
 	if call.err != nil {
 		return false, call.err

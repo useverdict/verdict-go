@@ -67,6 +67,8 @@ type client struct {
 	db       aot.Adapter
 	bindings Bindings
 	opts     aot.ClientOptions
+	boundTx  bool
+	txErr    error
 }
 
 type Option = aot.Option
@@ -85,12 +87,14 @@ func (c client) WithOptions(options ...Option) Client {
 	return c
 }
 func New(db *sql.DB, options ...Option) Root {
-	c := client{db: aotstdsql.NewDB(db)}
+	wrapped := aotstdsql.NewDB(db)
+	c := client{db: wrapped, boundTx: false}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func NewConn(conn *sql.Conn, options ...Option) Root {
-	c := client{db: aotstdsql.NewConn(conn)}
+	wrapped := aotstdsql.NewConn(conn)
+	c := client{db: wrapped, boundTx: false}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
@@ -98,7 +102,8 @@ func NewConn(conn *sql.Conn, options ...Option) Root {
 // NewTx creates a client using an open transaction even if the handle
 // exposes BeginTx. It must route queries and savepoints to that transaction.
 func NewTx(tx Tx, options ...Option) Root {
-	c := client{db: aotstdsql.NewTx(tx)}
+	wrapped := aotstdsql.NewTx(tx)
+	c := client{db: wrapped, boundTx: true}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
@@ -108,15 +113,28 @@ func NewTx(tx Tx, options ...Option) Root {
 // BeginTx(context.Context, *sql.TxOptions) (*sql.Tx, error) to open read snapshots.
 // Without BeginTx, the handle must route queries and savepoints to an open transaction.
 func NewDBTX(db DBTX, options ...Option) Root {
-	c := client{db: aotstdsql.NewDBTX(db)}
+	wrapped := aotstdsql.NewDBTX(db)
+	c := client{db: wrapped, boundTx: aot.IsTransaction(wrapped)}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
+	if c.txErr != nil {
+		return c
+	}
+	if c.boundTx || aot.IsTransaction(c.db) {
+		c.txErr = aot.TxRebindError()
+		c.db = nil
+		return c
+	}
 	c.db = aotstdsql.NewTx(tx)
+	c.boundTx = true
 	return c
 }
 func (c client) VerifyTables(ctx context.Context) error {
+	if c.txErr != nil {
+		return c.txErr
+	}
 	return aot.VerifyTables(ctx, c.db, tables)
 }
 
@@ -166,6 +184,13 @@ func collectOptions(options []CallOption) callOptions {
 	}
 	call.limit = max(0, call.limit)
 	return call
+}
+
+// DecisionCallMetadata returns whether the call supplies context facts and its denial error override.
+// Use it when implementing a test client.
+func DecisionCallMetadata(options ...CallOption) (hasContext bool, denial error) {
+	call := collectOptions(options)
+	return call.hasContext, call.denial
 }
 
 type EmergencyContextRow struct {
@@ -378,7 +403,7 @@ func decodeDocumentResource(rows aot.Rows) (string, error) {
 	return value0, nil
 }
 func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, action DocumentAction, ids []string, opts ...CallOption) (result []string, err error) {
-	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 {
+	if len(ids) == 0 && len(r.c.opts.Hooks) == 0 && r.c.txErr == nil {
 		return []string{}, nil
 	}
 	call := collectOptions(opts)
@@ -409,6 +434,9 @@ func (r clientDocument) FilterIDs(ctx context.Context, actor DocumentActor, acti
 			}
 			finish(event)
 		}()
+	}
+	if r.c.txErr != nil {
+		return nil, r.c.txErr
 	}
 	if len(ids) == 0 {
 		return []string{}, nil

@@ -234,6 +234,10 @@ func Filter[T any](ctx context.Context, c *AuthorizationClient, actor GroundTerm
 		return nil, err
 	}
 	if len(items) == 0 {
+		// Validate per-call bindings so empty and non-empty filters fail alike.
+		if _, err := c.bind(o.options); err != nil {
+			return nil, err
+		}
 		return result, nil
 	}
 	keys = make([]GroundTerm, len(items))

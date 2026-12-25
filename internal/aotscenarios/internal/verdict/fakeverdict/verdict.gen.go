@@ -21,6 +21,7 @@ type Fake struct {
 	Bindings                   sdk.Bindings
 	Transactions               []sdk.Tx
 	OnVerifyTables             func(context.Context) error
+	boundTx                    bool
 	grantsDocument             []grantDocument
 	OnDocumentAuthorize        func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.CallOption) (bool, error)
 	OnDocumentEnforce          func(ctx context.Context, actor sdk.DocumentActor, action sdk.DocumentAction, id string, opts ...sdk.EnforceOption) error
@@ -55,7 +56,9 @@ func (f *Fake) Bind(bindings sdk.Bindings) sdk.Client {
 
 type fakeView struct {
 	*Fake
-	opts aot.ClientOptions
+	opts    aot.ClientOptions
+	boundTx bool
+	txErr   error
 }
 
 func (f *Fake) WithOptions(options ...sdk.Option) sdk.Client {
@@ -69,12 +72,26 @@ func (v fakeView) WithOptions(options ...sdk.Option) sdk.Client {
 	return v
 }
 func (v fakeView) WithTx(tx sdk.Tx) sdk.Client {
+	if v.txErr != nil {
+		return v
+	}
+	if v.boundTx || v.Fake.boundTx {
+		v.txErr = aot.TxRebindError()
+		return v
+	}
 	v.Transactions = append(v.Transactions, tx)
+	v.boundTx = true
 	return v
 }
 func (v fakeView) Bind(bindings sdk.Bindings) sdk.Client {
 	v.Bindings = bindings
 	return v
+}
+func (v fakeView) VerifyTables(ctx context.Context) error {
+	if v.txErr != nil {
+		return v.txErr
+	}
+	return v.Fake.VerifyTables(ctx)
 }
 func (f *Fake) VerifyTables(ctx context.Context) error {
 	if f.OnVerifyTables != nil {
@@ -154,6 +171,9 @@ func (f fakeDocument) Authorize(ctx context.Context, actor sdk.DocumentActor, ac
 			finish(event)
 		}()
 	}
+	if f.txErr != nil {
+		return false, f.txErr
+	}
 	if f.OnDocumentAuthorize != nil {
 		return f.OnDocumentAuthorize(ctx, actor, action, id, opts...)
 	}
@@ -190,6 +210,9 @@ func (f fakeDocument) Enforce(ctx context.Context, actor sdk.DocumentActor, acti
 			event.Allowed = err == nil
 			finish(event)
 		}()
+	}
+	if f.txErr != nil {
+		return f.txErr
 	}
 	if f.OnDocumentEnforce != nil {
 		return f.OnDocumentEnforce(ctx, actor, action, id, opts...)
@@ -237,6 +260,9 @@ func (f fakeDocument) Enumerate(ctx context.Context, actor sdk.DocumentActor, ac
 			finish(event)
 		}()
 	}
+	if f.txErr != nil {
+		return nil, false, f.txErr
+	}
 	if f.OnDocumentEnumerate != nil {
 		return f.OnDocumentEnumerate(ctx, actor, action, opts...)
 	}
@@ -274,6 +300,9 @@ func (f fakeDocument) FilterIDs(ctx context.Context, actor sdk.DocumentActor, ac
 			}
 			finish(event)
 		}()
+	}
+	if f.txErr != nil {
+		return nil, f.txErr
 	}
 	if f.OnDocumentFilterIDs != nil {
 		return f.OnDocumentFilterIDs(ctx, actor, action, ids, opts...)
@@ -390,6 +419,9 @@ func (f fakeFolder) Authorize(ctx context.Context, actor string, action sdk.Fold
 			finish(event)
 		}()
 	}
+	if f.txErr != nil {
+		return false, f.txErr
+	}
 	if f.OnFolderAuthorize != nil {
 		return f.OnFolderAuthorize(ctx, actor, action, id, opts...)
 	}
@@ -424,6 +456,9 @@ func (f fakeFolder) Enumerate(ctx context.Context, actor string, action sdk.Fold
 			}
 			finish(event)
 		}()
+	}
+	if f.txErr != nil {
+		return nil, false, f.txErr
 	}
 	if f.OnFolderEnumerate != nil {
 		return f.OnFolderEnumerate(ctx, actor, action, opts...)
@@ -462,6 +497,9 @@ func (f fakeFolder) FilterIDs(ctx context.Context, actor string, action sdk.Fold
 			}
 			finish(event)
 		}()
+	}
+	if f.txErr != nil {
+		return nil, f.txErr
 	}
 	if f.OnFolderFilterIDs != nil {
 		return f.OnFolderFilterIDs(ctx, actor, action, ids, opts...)

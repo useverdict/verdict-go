@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"slices"
 
+	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
@@ -369,7 +370,13 @@ func (c *GeneralClient) VerifyTables(ctx context.Context, opts ...CallOption) er
 	return c.backend.VerifyTables(ctx, session, c.sources)
 }
 
+// bind selects the session for one call. Per-call adapter overrides are
+// rejected on clients bound to a transaction so authorization decisions cannot
+// silently escape the caller's transaction.
 func (c *GeneralClient) bind(o options) (db.Session, error) {
+	if len(o.adapters) > 0 && aot.IsTransaction(c.backend.Adapter()) {
+		return nil, &PostgresBackendError{Code: "invalid-connection", Err: errors.New("cannot override adapter on a transaction-bound client")}
+	}
 	switch len(o.adapters) {
 	case 0:
 		return c.backend.Adapter(), nil

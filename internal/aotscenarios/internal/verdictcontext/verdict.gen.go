@@ -78,6 +78,8 @@ type client struct {
 	db       aot.Adapter
 	bindings Bindings
 	opts     aot.ClientOptions
+	boundTx  bool
+	txErr    error
 }
 
 type Option = aot.Option
@@ -96,15 +98,28 @@ func (c client) WithOptions(options ...Option) Client {
 	return c
 }
 func New(db DBTX, options ...Option) Root {
-	c := client{db: aotpgx.Wrap(db)}
+	wrapped := aotpgx.Wrap(db)
+	c := client{db: wrapped, boundTx: aot.IsTransaction(wrapped)}
 	c.opts = aot.ApplyOptions(c.opts, options...)
 	return c
 }
 func (c client) WithTx(tx Tx) Client {
+	if c.txErr != nil {
+		return c
+	}
+	if c.boundTx || aot.IsTransaction(c.db) {
+		c.txErr = aot.TxRebindError()
+		c.db = nil
+		return c
+	}
 	c.db = aotpgx.Wrap(tx)
+	c.boundTx = true
 	return c
 }
 func (c client) VerifyTables(ctx context.Context) error {
+	if c.txErr != nil {
+		return c.txErr
+	}
 	return aot.VerifyTables(ctx, c.db, tables)
 }
 
@@ -313,6 +328,9 @@ type clientOrganization struct{ c client }
 
 func (c client) Organization() OrganizationClient { return clientOrganization{c: c} }
 func (r clientOrganization) check(ctx context.Context, actor UserID, action OrganizationAction, id OrganizationID, call callOptions) (bool, error) {
+	if r.c.txErr != nil {
+		return false, r.c.txErr
+	}
 	if call.err != nil {
 		return false, call.err
 	}
@@ -415,6 +433,9 @@ func (c client) Report() ReportClient {
 	return clientReport{c: c, sqlClientReport: sqlClientReport{bindings: c.bindings}}
 }
 func (r clientReport) check(ctx context.Context, actor UserID, action ReportAction, id ReportID, call callOptions) (bool, error) {
+	if r.c.txErr != nil {
+		return false, r.c.txErr
+	}
 	if call.err != nil {
 		return false, call.err
 	}
