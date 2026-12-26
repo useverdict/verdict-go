@@ -11,6 +11,30 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
+func TestInlineLiteralProvenance(t *testing.T) {
+	program, err := language.ParseWithRuleDocs(`@database("postgres")
+ @table("items", id:"text", role:"text") declare item(Item,string);
+ // Editing roles.
+ allow(actor,"edit",doc) if item(actor,role) and (role = "editor" or role = "admin" or role = "editor") and doc = Document:one;`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := engine.Build(program, true, 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler := NewCompiler(plan, 16, 1<<20, 65535, 1<<20)
+	req := authorizationRequest("edit", "Document", "one")
+	req.Query.Terms[0] = values.Identity("Item", "one")
+	stmt, err := compiler.Prepare(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(stmt.SQL, `[role: "admin" | "editor"]`) != 1 || strings.Count(stmt.SQL, "Editing roles.") != 1 || strings.Contains(stmt.SQL, "role = ") {
+		t.Fatalf("unexpected provenance:\n%s", stmt.SQL)
+	}
+}
+
 func TestFilterCandidateArrayRebindsTailChunk(t *testing.T) {
 	program, err := language.Parse(`@database("postgres")
 allow(actor: User, "read", doc: Document) if grant(actor, doc);
