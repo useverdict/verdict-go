@@ -1,0 +1,29 @@
+@database("postgres")
+
+@table("memberships", actor: "text", team: "text", role: "text")
+declare member(Item, Team, string);
+
+@table("teams", team: "text", org: "text")
+declare team(Team, Organization);
+
+@table("documents", id: "text", org: "text")
+declare document(Document, Organization);
+
+@table("blocks", id: "text")
+declare blocked(Document);
+
+has_role(actor, role, org) if member(actor, t, role) and team(t, org);
+
+allow(actor, "edit", doc) if
+  has_role(actor, role, org) and
+  (role = "editor" or role = "admin" or role = "editor") and
+  document(doc, org);
+
+allow(actor, "review", doc) if
+  has_role(actor, role, org) and document(doc, org) and
+  ((role = "editor" and not blocked(doc)) or role = "admin");
+
+allow(actor, "archive", doc) if
+  has_role(actor, role, org) and document(doc, org) and
+  ((role = "editor" and org = Organization:first) or
+   (role = "admin" and org = Organization:third));

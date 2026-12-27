@@ -21,7 +21,7 @@ type Clause struct {
 	LiteralFilters []LiteralFilter
 }
 
-// LiteralFilter restricts a term to one of the values from a folded fact join.
+// LiteralFilter restricts a term to one of the values from a fact join or disjunction.
 type LiteralFilter struct {
 	Term   values.Term
 	Values []values.GroundTerm

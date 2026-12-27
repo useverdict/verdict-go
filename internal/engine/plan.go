@@ -206,6 +206,11 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 			return nil, err
 		}
 	}
+	for _, definition := range plan.order {
+		if !definition.Recursive && len(definition.Clauses) > 1 {
+			definition.Clauses = foldInlineLiterals(definition.Clauses)
+		}
+	}
 	plan.inferTypes()
 	return plan, nil
 }

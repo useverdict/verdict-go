@@ -352,6 +352,15 @@ func (r *renderer) sourceEquality(column, bound termSQL) string {
 }
 
 func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) string {
+	ground := func(value values.GroundTerm) termSQL {
+		v := r.ground(value, "program")
+		// Mapped joins know the column's storage before the layout pass.
+		if term.physical != "" && v.native == "" {
+			v = r.literalTerm(value, v.value)
+			v.constant = true
+		}
+		return v
+	}
 	literalTag := literal(literals[0].Tag())
 	if len(literals) > 1 && term.tag == literalTag && term.physical != "uuid" &&
 		allSameTag(literals) && (term.physical == "text" || integerStorage(term.physical) || term.physical == "boolean") {
@@ -361,7 +370,7 @@ func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) str
 		}
 		items := make([]string, len(literals))
 		for i, v := range literals {
-			items[i] = r.ground(v, "program").native
+			items[i] = ground(v).native
 			if term.physical == "text" {
 				items[i] = strings.TrimSuffix(items[i], "::text")
 			}
@@ -370,7 +379,7 @@ func (r *renderer) literalFilter(term termSQL, literals []values.GroundTerm) str
 	}
 	tests := make([]string, len(literals))
 	for i, value := range literals {
-		tests[i] = r.equal(term, r.ground(value, "program"))
+		tests[i] = r.equal(term, ground(value))
 	}
 	if len(tests) == 1 {
 		test := tests[0]

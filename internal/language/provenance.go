@@ -34,6 +34,11 @@ func ruleProvenance(doc, head string, body []Goal) *RuleProvenance {
 	return &RuleProvenance{Doc: doc, head: head, body: strings.Join(goals, " and ")}
 }
 
+// WithBody keeps the source documentation and describes the remaining goals.
+func (p *RuleProvenance) WithBody(body []Goal) *RuleProvenance {
+	return ruleProvenance(p.Doc, p.head, body)
+}
+
 // Summary describes the source rule with the arguments of the emitted arm.
 func (p *RuleProvenance) Summary(head []values.Term) string {
 	return describeCall(p.head, head) + " if " + p.body

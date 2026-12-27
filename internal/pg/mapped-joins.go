@@ -207,18 +207,18 @@ func (r *renderer) matchJoinArguments(terms []values.Term, input mappedJoinInput
 	return tests, true
 }
 
-// scanJoinAlternatives retains each proof of a helper whose rules each read
+// scanJoinAlternatives retains each proof of a helper whose clauses each read
 // one mapped source. It requires every arm to emit a compatible native layout.
 func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelation map[engine.Relation]*engine.Definition, alias string, skipDistinct bool) mappedJoinInput {
 	var branches []string
 	var layout []mappedJoinValue
-	for _, rule := range definition.Rules {
-		if len(rule.Body) != 1 {
+	for _, clause := range definition.Clauses {
+		if len(clause.Joins) != 1 || len(clause.Tests) != 0 || len(clause.Equalities) != 0 {
 			return mappedJoinInput{}
 		}
-		goal := rule.Body[0]
-		target := byRelation[engine.Of(goal.Atom)]
-		if goal.Negated || goal.Comparison != "" || target == nil || target.Recursive ||
+		join := clause.Joins[0]
+		target := byRelation[join.Relation]
+		if target == nil || target.Recursive ||
 			len(target.Sources) != 1 || len(target.Rules)+len(target.Facts)+len(target.Context) != 0 {
 			return mappedJoinInput{}
 		}
@@ -229,13 +229,24 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 		}
 		bindings := make(map[string]mappedJoinValue)
 		nonnull := make(map[string]bool)
-		conditions, ok := r.matchJoinArguments(goal.Atom.Terms, input, bindings, true, nonnull, armAlias, nil)
+		conditions, ok := r.matchJoinArguments(join.Terms, input, bindings, true, nonnull, armAlias, nil)
 		if !ok {
 			return mappedJoinInput{}
 		}
+		// Keep the filtered column in the distinct source tuple until projection.
+		for _, filter := range clause.LiteralFilters {
+			variable, ok := filter.Term.(values.Variable)
+			value, bound := bindings[variable.Name]
+			if !ok || !bound || value.tag != filter.Values[0].Tag() {
+				return mappedJoinInput{}
+			}
+			term := physicalTerm(literal(value.tag), value.sql, value.physical)
+			conditions = append(conditions, r.literalFilter(term, filter.Values))
+			nonnull[value.sql] = true
+		}
 		var projection []string
 		var output []mappedJoinValue
-		for i, term := range rule.Head.Terms {
+		for i, term := range clause.Head.Terms {
 			variable, ok := term.(values.Variable)
 			value, bound := bindings[variable.Name]
 			if !ok || variable.Type != "" || !bound {
@@ -252,8 +263,8 @@ func (r *renderer) scanJoinAlternatives(definition *engine.Definition, byRelatio
 			layout = output
 		}
 		branch := "SELECT " + strings.Join(projection, ", ") + " FROM " + input.sql + where(withoutNonNullGuards(conditions, nonnull))
-		if len(definition.Rules) > 1 {
-			branch = annotateSteps(branch, "", ruleSteps(rule.Provenance, rule.Head.Terms, nil))
+		if len(definition.Clauses) > 1 || len(clause.LiteralFilters) != 0 {
+			branch = annotateSteps(branch, "", clauseSteps(clause))
 		}
 		branches = append(branches, branch)
 	}
