@@ -6,10 +6,10 @@
 "verdict_aot_outer"."verdict_aot_input" IN (
   SELECT DISTINCT visible_row."document"
   FROM (
-    -- visible -> team_document
+    -- visible <- team_document
     SELECT team_document_row."document"
     FROM (
-      -- container -> team_grant
+      -- container <- team_grant
       SELECT poly_team_grants_row."container"
       FROM "public"."poly_team_grants" AS poly_team_grants_row
       WHERE poly_team_grants_row."subject" = $1::uuid
@@ -18,10 +18,10 @@
     JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = container_row."group"
     WHERE team_document_row."document" IS NOT NULL
     UNION ALL
-    -- visible -> workspace_document
+    -- visible <- workspace_document
     SELECT workspace_document_row."document"
     FROM (
-      -- container -> workspace_grant
+      -- container <- workspace_grant
       SELECT poly_workspace_grants_row."container"::text COLLATE "C"
       FROM "public"."poly_workspace_grants" AS poly_workspace_grants_row
       WHERE poly_workspace_grants_row."subject" = $1::uuid
