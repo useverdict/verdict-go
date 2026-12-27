@@ -854,10 +854,10 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		}
 	}
 	check(roles+"enumerate.gen.sql",
-		`(?m)^-- CTE: has_team_role/3\n"?\w+"?\([^\n]+\n +-- @table\("team_roles"\) declare has_team_role\(User, string, Team\)\n +SELECT`,
+		`(?m)^-- Shared predicate: has_team_role/3\n"?\w+"?\([^\n]+\n +-- @table\("team_roles"\) declare has_team_role\(User, string, Team\)\n +SELECT`,
 	)
 	check("internal/verdictrecursive/sql/folder_descend_filter.gen.sql",
-		`(?m)^-- CTE: folder_access/2\n"?\w+"?\(`,
+		`(?m)^-- Recursive predicate: folder_access/2\n"?\w+"?\(`,
 		`-- Recursive seed: folder_access[^\n]+\n +-- Recursive seed: @table\("aot_folders"\) declare folder_grant[^\n]+\n +SELECT`,
 		`-- Recursive step: folder_access[^\n]+\n +SELECT`,
 	)
