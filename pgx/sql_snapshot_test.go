@@ -67,6 +67,11 @@ func TestSQLSnapshots(t *testing.T) {
 		check("project-roles", "editor-writes", "allow", true, id("User", "bob"), str("write"), doc("overview")),
 		check("project-roles", "blocked-editor", "allow", false, id("User", "bob"), str("read"), doc("draft")),
 		bindings("project-roles", "documents-for-editor", "allow", []string{"identity:Document/overview"}, id("User", "bob"), str("read"), v("document")),
+		bindings("project-roles", "documents-for-both-roles", "allow", []string{"identity:Document/roadmap", "identity:Document/roadmap"}, id("User", "dana"), str("read"), v("document")),
+		check("inline-literals", "check", "authorize", true, id("Item", "one"), str("edit"), doc("a")),
+		bindings("inline-literals", "enumerate", "authorize", []string{"identity:Document/a", "identity:Document/b"}, id("Item", "one"), str("edit"), v("document")),
+		bindings("inline-literals", "role-specific-negation", "authorize", []string{"identity:Document/b"}, id("Item", "one"), str("review"), v("document")),
+		bindings("inline-literals", "correlated-roles", "authorize", []string{"identity:Document/a"}, id("Item", "one"), str("archive"), v("document")),
 		bindings("rule-body-wildcard", "requires-non-null-wildcard-column", "visible", []string{"identity:Secret/assigned"}, v("secret_id")),
 		check("rule-body-wildcard", "supplies-head-wildcards", "blocked", true, id("Secret", "assigned"), str("edit"), id("Environment", "other")),
 	}
@@ -107,7 +112,7 @@ func TestSQLSnapshots(t *testing.T) {
 	}
 }
 
-func snapshotCompiler(t *testing.T, suite string) (*verdict.SQLCompiler, string) {
+func snapshotFixture(t *testing.T, suite string) (string, string) {
 	t.Helper()
 	dir := filepath.Join("testdata", "sql-snapshots", suite)
 	if suite == "item-role-lineage" {
@@ -120,11 +125,22 @@ func snapshotCompiler(t *testing.T, suite string) (*verdict.SQLCompiler, string)
 		}
 		return string(b)
 	}
-	compiler, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: read("policy.vd"), UseSearchPath: true, Authorization: suite == "authorization-client" || suite == "item-role-lineage" || suite == "permission-delegation" || suite == "sql-composition"})
+	return read("policy.vd"), read("schema.sql")
+}
+
+func snapshotCompiler(t *testing.T, suite string) (*verdict.SQLCompiler, string) {
+	t.Helper()
+	policy, ddl := snapshotFixture(t, suite)
+	config := verdict.SQLCompilerConfig{Program: policy, UseSearchPath: true}
+	switch suite {
+	case "authorization-client", "item-role-lineage", "permission-delegation", "sql-composition", "inline-literals":
+		config.Authorization = true
+	}
+	compiler, err := verdict.NewSQLCompiler(config)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return compiler, read("schema.sql")
+	return compiler, ddl
 }
 
 func assertSQLSnapshot(t *testing.T, suite, name, sql string, args []any) {
@@ -236,6 +252,15 @@ func TestSQLSnapshotFragments(t *testing.T) {
 	t.Run("authorization-client/filter-candidates", func(t *testing.T) {
 		c, ddl := snapshotCompiler(t, "authorization-client")
 		filter(t, "authorization-client", "filter-candidates", ddl, c, alice, "read", "Document", verdict.SQLOptions{}, []string{"leaf", "blocked", "root", "leaf", "missing"}, []string{"leaf", "root"})
+	})
+	t.Run("inline-literals", func(t *testing.T) {
+		const suite = "inline-literals"
+		c, ddl := snapshotCompiler(t, suite)
+		actor := verdict.Identity("Item", "one")
+		want := []string{"a", "b"}
+		f, err := c.SQL().AuthorizedIDs(actor, "edit", verdict.Typed("Document"), verdict.SQLOptions{})
+		run(t, suite, "authorized-ids", ddl, f, err, func(sql string) string { return sql }, nil, want)
+		filter(t, suite, "filter", ddl, c, actor, "edit", "Document", verdict.SQLOptions{}, []string{"a", "b", "c", "missing"}, want)
 	})
 	t.Run("item-role-lineage", func(t *testing.T) {
 		c, ddl := snapshotCompiler(t, "item-role-lineage")
