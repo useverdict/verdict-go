@@ -846,7 +846,7 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 	for _, file := range []string{roles + "authorize.gen.sql", roles + "is_authorized_correlated.gen.sql"} {
 		check(file,
 			`-- Shared: has_permission\([^\n]+ if is_within\(`,
-			`OR EXISTS \(\n +-- has_role -> \(shared_with_team and has_team_role\) [^\n]+\n +-- Team shares[^\n]+\n +SELECT`,
+			`OR EXISTS \(\n +-- has_role <- \(shared_with_team and has_team_role\) [^\n]+\n +-- Team shares[^\n]+\n +SELECT`,
 		)
 		body := read(t, file)
 		if strings.Count(body, "-- Shared: allow(") != 1 || strings.Count(body, "if is_within(") != 1 {
@@ -865,7 +865,7 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
 	check("sqlc/queries/list.gen.sql",
-		`(?m)^WHERE \(\n {2}-- allow\("read"\) -> document_grant\s*\n`,
+		`(?m)^WHERE \(\n {2}-- allow\("read"\) <- document_grant\s*\n`,
 		`-- A document grant applies within its organization\.\n {2}"d"\."id" IN \(\n {4}SELECT`,
 	)
 }
