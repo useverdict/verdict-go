@@ -509,7 +509,7 @@ sql:
 		annotated := read(path)
 		if !strings.Contains(annotated, "-- Direct document grant rows.") ||
 			!strings.Contains(annotated, `-- Owners may read. */ /*/ "$99" Still a comment.`) ||
-			strings.Contains(annotated, " <- ") || strings.Count(annotated, "-- The grant authorizes reading.") != 1 {
+			!strings.Contains(annotated, "-- granted <- owns") || strings.Count(annotated, "-- The grant authorizes reading.") != 1 {
 			t.Errorf("missing sanitized provenance in %s:\n%s", path, annotated)
 		}
 		if !slices.Equal(sqlTokens(aot.CleanSQL(annotated)), sqlTokens(aot.CleanSQL(plain))) {

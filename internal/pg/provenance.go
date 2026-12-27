@@ -53,7 +53,7 @@ func (arm sqlArm) render(label string) string {
 }
 
 // breadcrumb groups conjunctive siblings at the same depth so each arrow
-// follows a rule into its actual inputs.
+// points from a rule's inputs to the derived rule (`derived <- inputs`).
 func breadcrumb(steps []provenanceStep) string {
 	var calls []string
 	for len(steps) != 0 {
@@ -68,7 +68,7 @@ func breadcrumb(steps []provenanceStep) string {
 			if strings.Contains(inputs, " and ") {
 				inputs = "(" + inputs + ")"
 			}
-			call += " -> " + inputs
+			call += " <- " + inputs
 		}
 		calls = append(calls, call)
 		steps = steps[end:]
