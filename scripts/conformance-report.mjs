@@ -624,6 +624,13 @@ export async function readArtifact(api, runId) {
       negative: [150, [["go-negative", 150]]],
     };
     expected["scenarios-pg"] = [19, expected["level2-pg"][1].map(([name]) => [name, 19])];
+    // The default-branch reporter also reads PR artifacts that add SQLite.
+    if (report.suites.some(s => s.id.endsWith("-sqlite"))) {
+      expected["reproducers-sqlite"] = [2, [["go-sqlite-reproducers", 2]]];
+      expected["level1-sqlite"] = [25, [["go-sqlite", 25]]];
+      expected["level2-sqlite"] = [25, [["go-sqlite", 25]]];
+      expected["scenarios-sqlite"] = [19, [["go-sqlite", 19]]];
+    }
     const valid = Object.entries(expected).every(([id, [count, names]]) => {
       const suite = report.suites.find(s => s.id === id);
       const replay = ["level1", "level2-pg"].includes(id);

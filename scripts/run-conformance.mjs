@@ -52,6 +52,7 @@ function runPass(pass) {
   const root = process.env.VERDICT_GO_MODULE_DIR ?? process.cwd();
   const gates = ['--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
     '--baseline', resolve(root, 'conformance-baseline.json')];
+  if (pass === 'full') gates.push('--replay-baseline');
   specs[1][3].push(...gates);
   specs[2][3].push(...gates);
   const pg = specs[2];

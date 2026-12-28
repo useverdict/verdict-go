@@ -266,8 +266,18 @@ test('artifact reader requires the complete smoke suite and target shape', async
       ...suites[2], id: 'scenarios-pg', requested: 19, completed: 19,
       targets: suites[2].targets.map(t => ({...t, suiteId: 'scenarios-pg', requested: 19, completed: 19, passed: 19})),
     };
+    const sqlite = [
+      ['reproducers-sqlite', 2, 'go-sqlite-reproducers'],
+      ['level1-sqlite', 25, 'go-sqlite'],
+      ['level2-sqlite', 25, 'go-sqlite'],
+      ['scenarios-sqlite', 19, 'go-sqlite'],
+    ].map(([suiteId, requested, target]) => makeReport({
+      suiteId, target, requested, completed: requested, passed: requested,
+    }).suites[0]);
     for (const [input, valid] of [
       [[...suites, scenarios], true],
+      [[...suites, scenarios, ...sqlite], true],
+      [[...suites, scenarios, ...sqlite.slice(1)], false],
       [suites, false],
       [[...suites.slice(0, 3), scenarios], false],
       [[...suites, {...scenarios, targets: scenarios.targets.slice(1)}], false],
