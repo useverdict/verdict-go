@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -9,6 +10,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5"
 	"useverdict.dev/go/verdict/internal/codegen"
 )
 
@@ -209,6 +211,12 @@ func TestBuildAOTBundleSpecClosedVariableActionDomain(t *testing.T) {
 					t.Fatalf("empty response = %+v, error = %+v", response, wErr)
 				}
 				ops := response.Requests[0].Operations
+				for _, op := range ops {
+					raw, err := json.Marshal(op.Telemetry)
+					if err != nil || string(raw) != `{"sql":[],"paramCount":0}` {
+						t.Fatalf("empty operation telemetry = %s, error = %v", raw, err)
+					}
+				}
 				if len(ops) != 3 || ops[0].ID != "a" || ops[0].Result.Value == nil || *ops[0].Result.Value || ops[1].ID != "e" || ops[1].Result.Kind != "values" || ops[1].Result.Values == nil || len(ops[1].Result.Values) != 0 || ops[2].ID != "f" || ops[2].Result.Kind != "values" || ops[2].Result.Values == nil || len(ops[2].Result.Values) != 0 {
 					t.Fatalf("empty operations = %+v", ops)
 				}
@@ -216,5 +224,142 @@ func TestBuildAOTBundleSpecClosedVariableActionDomain(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+func TestOperationTelemetry(t *testing.T) {
+	ctx, trace := beginTrace(context.Background(), nil)
+	tracer := queryTracer{}
+	for _, sql := range []string{"CREATE TABLE t (id int)", "INSERT INTO t VALUES ($1)", "SELECT $1", "WITH q AS (SELECT $1, $2) SELECT * FROM q"} {
+		tracer.TraceQueryStart(ctx, nil, pgx.TraceQueryStartData{SQL: sql, Args: append([]any{pgx.QueryResultFormatsByOID{}}, make([]any, strings.Count(sql, "$"))...)})
+	}
+	tracer.TraceQueryStart(context.Background(), nil, pgx.TraceQueryStartData{SQL: "SELECT 1"})
+	if !slices.Equal(trace.SQL, []string{"SELECT $1", "WITH q AS (SELECT $1, $2) SELECT * FROM q"}) || trace.ParamCount != 3 {
+		t.Fatalf("unexpected telemetry: %+v", trace)
+	}
+}
+
+func TestExplainBeforeCandidateTableReplacement(t *testing.T) {
+	dsn := os.Getenv("VERDICT_PG_TEST_URL")
+	if dsn == "" {
+		t.Skip("VERDICT_PG_TEST_URL is unset")
+	}
+	ctx := context.Background()
+	w, err := NewWorker(ctx, dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close(ctx)
+	var bundle SemanticBundle
+	if err := json.Unmarshal([]byte(`{
+ "level":"physical-sql","renderedPolicyVd":"@database(\"postgres\")",
+ "physicalTables":[{"tableName":"owners","columns":[{"name":"id","sqlType":"uuid"}],
+ "indexes":[{"name":"owner_lookup","method":"btree","columns":["id"]}]}]
+ }`), &bundle); err != nil {
+		t.Fatal(err)
+	}
+	prepared, workerErr := PrepareLevel2(bundle)
+	if workerErr != nil {
+		t.Fatal(workerErr)
+	}
+	if err := provisionLevel2Tables(ctx, w.exec, w.schema, prepared.DDL, bundle.PhysicalTables); err != nil {
+		t.Fatal(err)
+	}
+	var before, after string
+	if err := w.pool.QueryRow(ctx, "SHOW enable_seqscan").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	opCtx, trace := beginTrace(ctx, w.pool)
+	for _, typ := range []string{"uuid", "text"} {
+		if err := populateCandidateTable(opCtx, w.exec, "candidates", typ, nil); err != nil {
+			t.Fatal(err)
+		}
+		sqlText := "SELECT id FROM candidates"
+		if typ == "uuid" {
+			sqlText = "SELECT id FROM owners WHERE id IN (SELECT id FROM candidates)"
+		}
+		if _, err := queryTypedColumnValues(opCtx, w.exec, "User", sqlText); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := explainPending(opCtx); err != nil {
+		t.Fatal(err)
+	}
+	if len(trace.Explain) != 2 || !bytes.Contains(trace.Explain[0], []byte("owner_lookup")) || len(trace.SQL) != 2 {
+		t.Fatalf("unexpected plans: %s", trace.Explain)
+	}
+	if err := w.pool.QueryRow(ctx, "SHOW enable_seqscan").Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if before != after {
+		t.Fatalf("enable_seqscan changed from %s to %s", before, after)
+	}
+}
+
+func TestGeneralProfile(t *testing.T) {
+	dsn := os.Getenv("VERDICT_PG_TEST_URL")
+	if dsn == "" {
+		t.Skip("VERDICT_PG_TEST_URL is unset")
+	}
+	ctx := context.Background()
+	for _, tc := range []struct{ name, profile, predicate string }{
+		{"explicit", `@profile("general")`, "owner"},
+		{"ordinary allow", "", "allow"},
+		{"query only", "", "owner"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var b SemanticBundle
+			if err := json.Unmarshal([]byte(`{"level":"physical-sql","physicalTables":[{"tableName":"owners","columns":[{"name":"u","sqlType":"text"},{"name":"d","sqlType":"text"}],"rows":[{"u":{"kind":"identity","entityType":"User","id":"u"},"d":{"kind":"identity","entityType":"Document","id":"d"}}]}],"requests":[{"id":"r","operations":[{"id":"q","kind":"query","args":[{"free":"u","typeName":"User"},{"free":"d","typeName":"Document"}]}]}]}`), &b); err != nil {
+				t.Fatal(err)
+			}
+			b.RenderedPolicyVd = tc.profile + "\n" + `@database("postgres") @table("owners", u: "text", d: "text") declare ` + tc.predicate + "(User, Document);"
+			b.Declarations.Predicates = []PredicateDecl{{Name: tc.predicate, ArgTypes: []string{"User", "Document"}, Kind: "fact"}}
+			b.Requests[0].Operations[0].Predicate = tc.predicate
+			for _, adapter := range []string{AdapterPGX, AdapterStdSQL} {
+				w, err := NewWorkerWithOptions(ctx, WorkerOptions{DSN: dsn, Adapter: adapter})
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer w.Close(ctx)
+				results, workerErr := w.EvaluateBundle(ctx, b)
+				if workerErr != nil {
+					t.Fatal(workerErr)
+				}
+				op := results[0].Operations[0]
+				if len(op.Result.Tuples) != 1 || op.Telemetry == nil || len(op.Telemetry.SQL) != 1 || len(op.Telemetry.Explain) != 1 {
+					t.Fatalf("unexpected result: %+v", op)
+				}
+			}
+			w, err := NewWorkerWithOptions(ctx, WorkerOptions{DSN: dsn, SQLGenInline: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer w.Close(ctx)
+			if _, workerErr := w.EvaluateBundle(ctx, b); workerErr == nil || workerErr.Code != "UNSUPPORTED_CAPABILITY" {
+				t.Fatalf("inline result: %+v", workerErr)
+			}
+		})
+	}
+}
+
+func TestAOTQueryAlternatives(t *testing.T) {
+	b := SemanticBundle{Declarations: Declarations{Predicates: []PredicateDecl{
+		{Name: "allow", ArgTypes: []string{"User", "Document"}},
+		{Name: "allow__1", SourceName: "allow", ArgTypes: []string{"ServiceAccount", "Document"}},
+	}}}
+	var ops []BundleOperation
+	for _, actor := range []string{"User", "ServiceAccount"} {
+		ops = append(ops, BundleOperation{Kind: "query", Predicate: "allow", Args: []QueryArg{
+			{Bound: &GroundValue{Kind: "identity", EntityType: actor, ID: "reviewer"}},
+			{Bound: &GroundValue{Kind: "identity", EntityType: "Document", ID: "draft"}},
+		}})
+	}
+	b.Requests = []BundleRequest{{Operations: ops}}
+	spec, err := buildAOTBundleSpec(b, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.OrderedQueries) != 2 || spec.OrderedQueries[1].Inputs[0].TypeName != "ServiceAccount" {
+		t.Fatalf("query variants = %+v", spec.OrderedQueries)
 	}
 }

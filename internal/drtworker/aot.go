@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -21,6 +22,7 @@ import (
 
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/codegen"
+	"useverdict.dev/go/verdict/internal/language"
 )
 
 // AOTBatchResult holds the evaluated WorkerResponses for one verdict-gen sql_variants mode.
@@ -28,6 +30,9 @@ type AOTBatchResult struct {
 	Mode      string           `json:"mode"`
 	Responses []WorkerResponse `json:"responses"`
 }
+
+//go:embed telemetry.go
+var telemetrySource []byte
 
 var goNameWords = regexp.MustCompile(`[A-Za-z0-9]+`)
 
@@ -204,16 +209,26 @@ func evaluateEmptyAOTBundle(req WorkerRequest) (WorkerResponse, *WorkerError) {
 		for _, op := range r.Operations {
 			var value OperationResult
 			switch op.Kind {
+			case "prove":
+				value = OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}
 			case "authorize":
 				value = boolResult(false)
 			case "enumerate", "filter", "sql.exists", "sql.enumerate":
+				if op.Mode != "" {
+					value = OperationResult{Kind: "unsupported", Reason: "paired-exists-unsupported"}
+					break
+				}
 				value = valuesResult([]GroundValue{})
 			case "query":
 				value = tuplesResult([][]GroundValue{})
 			default:
 				return WorkerResponse{}, &WorkerError{Code: "EXECUTION_ERROR", Message: fmt.Sprintf("request %s: unknown op kind %q", r.ID, op.Kind)}
 			}
-			result.Operations = append(result.Operations, OperationOutput{ID: op.ID, Result: value})
+			output := OperationOutput{ID: op.ID, Result: value}
+			if value.Kind != "unsupported" {
+				output.Telemetry = &telemetry{SQL: []string{}}
+			}
+			result.Operations = append(result.Operations, output)
 		}
 		results = append(results, result)
 	}
@@ -283,9 +298,15 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 			continue
 		}
 
+		program, err := language.Parse(policyVd)
+		if err != nil {
+			preErrors[i] = &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
+			continue
+		}
+		authorization := usesAuthorization(req.Bundle, program)
 		if _, err := verdict.NewSQLCompiler(verdict.SQLCompilerConfig{
 			Program:       policyVd,
-			Authorization: true,
+			Authorization: authorization,
 			UseSearchPath: true,
 		}); err != nil {
 			var engineErr *verdict.EngineError
@@ -302,7 +323,12 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 			}
 			continue
 		}
-		spec, err := buildAOTBundleSpec(req.Bundle, policyVd)
+		bundle := req.Bundle
+		if !authorization {
+			bundle.Rules.Allows = nil
+			bundle.Rules.Denies = nil
+		}
+		spec, err := buildAOTBundleSpec(bundle, policyVd)
 		if err != nil {
 			preErrors[i] = &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
 			continue
@@ -437,6 +463,9 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 	}
 
 	// Write single Go runner program compiling all generated AOT subpackages in one `go build`.
+	if err := os.WriteFile(filepath.Join(tmpDir, "telemetry.go"), telemetrySource, 0o644); err != nil {
+		return nil, err
+	}
 	runnerSrc := generateAOTRunnerMain(validItems, modes, driver, parsedByKey)
 	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(runnerSrc), 0o644); err != nil {
 		return nil, err
@@ -602,7 +631,7 @@ func buildAOTBundleSpec(bundle SemanticBundle, policyVd string) (aotBundleSpec, 
 			if _, exists := queryMethods[key]; exists {
 				continue
 			}
-			qSpec, ok := buildAOTQuerySpec(fmt.Sprintf("Q%d", nextQ), key, op, predArgTypes)
+			qSpec, ok := buildAOTQuerySpec(fmt.Sprintf("Q%d", nextQ), key, op, bundle.Declarations.Predicates)
 			if !ok {
 				continue
 			}
@@ -660,11 +689,19 @@ func queryOpCanonicalKey(op BundleOperation, predArgTypes map[string][]string) s
 	return b.String()
 }
 
-func buildAOTQuerySpec(methodName, key string, op BundleOperation, predArgTypes map[string][]string) (aotQuerySpec, bool) {
-	declTypes, exists := predArgTypes[op.Predicate]
-	if !exists || len(declTypes) != len(op.Args) {
-		return aotQuerySpec{}, false
+func buildAOTQuerySpec(methodName, key string, op BundleOperation, predicates []PredicateDecl) (aotQuerySpec, bool) {
+	for _, pred := range predicates {
+		if (pred.Name != op.Predicate && pred.SourceName != op.Predicate) || len(pred.ArgTypes) != len(op.Args) {
+			continue
+		}
+		if spec, ok := buildTypedAOTQuery(methodName, key, op, pred.ArgTypes); ok {
+			return spec, true
+		}
 	}
+	return aotQuerySpec{}, false
+}
+
+func buildTypedAOTQuery(methodName, key string, op BundleOperation, declTypes []string) (aotQuerySpec, bool) {
 
 	var termExprs []string
 	var inputs []aotQueryInput
@@ -1027,7 +1064,7 @@ import (
 
 `)
 	if driver == AdapterStdSQL {
-		b.WriteString("\t\"database/sql\"\n\t_ \"github.com/jackc/pgx/v5/stdlib\"\n")
+		b.WriteString("\t\"database/sql\"\n\t\"github.com/jackc/pgx/v5/stdlib\"\n\t\"github.com/jackc/pgx/v5\"\n")
 	} else {
 		b.WriteString("\t\"github.com/jackc/pgx/v5\"\n\t\"github.com/jackc/pgx/v5/pgxpool\"\n")
 	}
@@ -1157,7 +1194,7 @@ func emitBundleModeRunner(b *bytes.Buffer, pkgName string, item aotBundleItem, p
 	b.WriteString("\t\t_ = callOpts\n")
 	b.WriteString("\t\toutputs := make([]OperationOutput, 0, len(req.Operations))\n")
 	b.WriteString("\t\tfor _, op := range req.Operations {\n")
-	b.WriteString("\t\t\tvar res OperationResult\n")
+	b.WriteString("\t\t\tctx, trace := beginTrace(ctx,db)\n var res OperationResult\n")
 	b.WriteString("\t\t\tvar err error\n")
 	b.WriteString("\t\t\tswitch op.Kind {\n")
 
@@ -1174,7 +1211,8 @@ func emitBundleModeRunner(b *bytes.Buffer, pkgName string, item aotBundleItem, p
 	emitAOTFilterSwitch(b, p, item)
 
 	// sql.exists
-	b.WriteString("\t\t\tcase \"sql.exists\":\n")
+	b.WriteString("case \"prove\": res=OperationResult{Kind:\"unsupported\",Reason:\"prove-unsupported\"}\n")
+	b.WriteString("case \"sql.exists\": if op.Mode!=\"\" {res=OperationResult{Kind:\"unsupported\",Reason:\"paired-exists-unsupported\"};break}\n")
 	emitAOTSQLExistsSwitch(b, p, item)
 
 	// sql.enumerate
@@ -1188,7 +1226,7 @@ func emitBundleModeRunner(b *bytes.Buffer, pkgName string, item aotBundleItem, p
 	b.WriteString("\t\t\tdefault:\n\t\t\t\terr = fmt.Errorf(\"unknown op kind %q\", op.Kind)\n")
 	b.WriteString("\t\t\t}\n")
 	b.WriteString("\t\t\tif err != nil { return execErr(item.ID, req.ID, fmt.Errorf(\"op %s (%s): %w\", op.ID, op.Kind, err)) }\n")
-	b.WriteString("\t\t\toutputs = append(outputs, OperationOutput{ID: op.ID, Result: res})\n")
+	b.WriteString("\t\t\tif res.Kind==\"unsupported\" {trace=nil} else if err:=explainPending(ctx);err!=nil{return execErr(item.ID,req.ID,err)}\n outputs = append(outputs, OperationOutput{ID: op.ID, Result: res, Telemetry:trace})\n")
 	b.WriteString("\t\t}\n")
 	b.WriteString("\t\tresults = append(results, RequestResult{ID: req.ID, Operations: outputs})\n")
 	b.WriteString("\t}\n")
@@ -1487,7 +1525,8 @@ func openDriverDB(ctx context.Context, dsn, schema string) (driverDB, error) {
 	if err != nil { return nil, err }
 	if cfg.ConnConfig.RuntimeParams == nil { cfg.ConnConfig.RuntimeParams = make(map[string]string) }
 	cfg.ConnConfig.RuntimeParams["search_path"] = schema
-	cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
+	cfg.ConnConfig.Tracer=queryTracer{}
+ cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 	return pgxpool.NewWithConfig(ctx, cfg)
 }
 
@@ -1521,8 +1560,10 @@ type driverDB = *sql.DB
 func openDriverDB(ctx context.Context, dsn, schema string) (driverDB, error) {
 	schemaDSN, err := dsnWithSearchPath(dsn, schema)
 	if err != nil { return nil, err }
-	db, err := sql.Open("pgx", schemaDSN)
-	if err != nil { return nil, err }
+	cfg,err:=pgx.ParseConfig(schemaDSN)
+ if err!=nil{return nil,err}
+ cfg.Tracer=queryTracer{}
+ db:=stdlib.OpenDB(*cfg)
 	if err := db.PingContext(ctx); err != nil {
 		_ = db.Close()
 		return nil, err
@@ -1648,6 +1689,7 @@ type QueryArg struct {
 	TypeName string       ` + "`json:\"typeName,omitempty\"`" + `
 }
 type BundleOperation struct {
+ Mode string ` + "`json:\"mode\"`" + `
 	ID              string        ` + "`json:\"id\"`" + `
 	Kind            string        ` + "`json:\"kind\"`" + `
 	Actor           *GroundValue  ` + "`json:\"actor,omitempty\"`" + `
@@ -1691,6 +1733,7 @@ type aotRunnerInput struct {
 	Items []aotRunnerBundleInput ` + "`json:\"items\"`" + `
 }
 type OperationResult struct {
+ Reason string ` + "`json:\"reason,omitempty\"`" + `
 	Kind   string          ` + "`json:\"kind\"`" + `
 	Value  *bool           ` + "`json:\"value,omitempty\"`" + `
 	Values []GroundValue   ` + "`json:\"values,omitempty\"`" + `
@@ -1698,7 +1741,9 @@ type OperationResult struct {
 }
 func (r OperationResult) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
-	case "boolean":
+ case "unsupported":
+ return json.Marshal(map[string]string{"kind":r.Kind,"reason":r.Reason})
+ case "boolean":
 		v := false
 		if r.Value != nil { v = *r.Value }
 		return json.Marshal(struct {
@@ -1733,6 +1778,7 @@ func tuplesResult(tuples [][]GroundValue) OperationResult {
 	return OperationResult{Kind: "tuples", Tuples: tuples}
 }
 type OperationOutput struct {
+ Telemetry *telemetry ` + "`json:\"telemetry,omitempty\"`" + `
 	ID     string          ` + "`json:\"id\"`" + `
 	Result OperationResult ` + "`json:\"result\"`" + `
 }
@@ -1906,7 +1952,8 @@ func provisionBundle(ctx context.Context, db driverDB, schema string, item aotRu
 }
 
 func populateCandidateTable(ctx context.Context, db driverDB, tableName, ddlType string, values []GroundValue) error {
-	qTable := quotePGIdent(tableName)
+	if err:=explainPending(ctx);err!=nil{return err}
+ qTable := quotePGIdent(tableName)
 	if err := execSQL(ctx, db, "DROP TABLE IF EXISTS "+qTable); err != nil { return err }
 	if err := execSQL(ctx, db, fmt.Sprintf("CREATE TABLE %s (\"id\" %s NOT NULL)", qTable, ddlType)); err != nil { return err }
 	for _, val := range values {

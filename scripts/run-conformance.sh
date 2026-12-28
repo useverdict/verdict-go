@@ -10,14 +10,14 @@ case "$MODE" in
     ;;
 esac
 
-ORACLE_VERSION="0.1.0"
-CONFORMANCE_VERSION="0.1.1"
+ORACLE_VERSION="0.2.0"
+CONFORMANCE_VERSION="0.2.0"
 
 ORACLE_URL="https://registry.npmjs.org/@useverdict/oracle/-/oracle-${ORACLE_VERSION}.tgz"
-ORACLE_SHA512="dd9e33c8fedfbe757578bcc3b3a0f5c10c6459a9f77ba636fe31d2403f113bef6491a5cd9692e33eee0f0ea421ac52d25e952528148309b9296ab2b47cc56f76"
+ORACLE_SHA512="14ec0be15d08336ae3533fa041d1b26b0ac5c801802784f8d9fb749152af225cc14cbc302dc0ebfa8e6d545c5b5604bf12618341b7ba81334293aaec7e2bb00b"
 
 CONFORMANCE_URL="https://registry.npmjs.org/@useverdict/conformance/-/conformance-${CONFORMANCE_VERSION}.tgz"
-CONFORMANCE_SHA512="e0f8bc53f072361c33ccd1bd4b76aab8f6c8b623b3f82dac4b5c4d3f870ba21be5daba04f1eae8f9668ed05bf7d26fc18cd7ad11d595f119a9bbbdc00baaea0e"
+CONFORMANCE_SHA512="637a8b4f41d01ca8fbc52a93c68049af7307d183fe30c350da845e58afd28c65b39611eebc7ba32aff6d32d3c6b364ba050b957025e867476f071dccd51817bc"
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CACHE_DIR="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/verdict-conformance-${CONFORMANCE_VERSION}"
@@ -39,28 +39,32 @@ verify_sha512() {
   fi
 }
 
-mkdir -p "$CACHE_DIR"
+if [[ -z "${VERDICT_CONFORMANCE_BIN:-}" ]]; then
+  mkdir -p "$CACHE_DIR"
 
-if [[ ! -f "$ORACLE_TGZ" ]]; then
-  curl -fsSL "$ORACLE_URL" -o "${ORACLE_TGZ}.tmp"
-  mv "${ORACLE_TGZ}.tmp" "$ORACLE_TGZ"
-fi
-if [[ ! -f "$CONFORMANCE_TGZ" ]]; then
-  curl -fsSL "$CONFORMANCE_URL" -o "${CONFORMANCE_TGZ}.tmp"
-  mv "${CONFORMANCE_TGZ}.tmp" "$CONFORMANCE_TGZ"
-fi
+  if [[ ! -f "$ORACLE_TGZ" ]]; then
+    curl -fsSL "$ORACLE_URL" -o "${ORACLE_TGZ}.tmp"
+    mv "${ORACLE_TGZ}.tmp" "$ORACLE_TGZ"
+  fi
+  if [[ ! -f "$CONFORMANCE_TGZ" ]]; then
+    curl -fsSL "$CONFORMANCE_URL" -o "${CONFORMANCE_TGZ}.tmp"
+    mv "${CONFORMANCE_TGZ}.tmp" "$CONFORMANCE_TGZ"
+  fi
 
-verify_sha512 "$ORACLE_SHA512" "$ORACLE_TGZ"
-verify_sha512 "$CONFORMANCE_SHA512" "$CONFORMANCE_TGZ"
+  verify_sha512 "$ORACLE_SHA512" "$ORACLE_TGZ"
+  verify_sha512 "$CONFORMANCE_SHA512" "$CONFORMANCE_TGZ"
 
-if [[ ! -x "$CLI_BIN" || ! -f "$INSTALL_STAMP" ]]; then
-  printf '{"private":true}\n' > "${CACHE_DIR}/package.json"
-  rm -rf "${CACHE_DIR}/node_modules" "${CACHE_DIR}/package-lock.json" "$INSTALL_STAMP"
-  (
-    cd "$CACHE_DIR"
-    npm install --ignore-scripts --no-audit --no-fund --offline "./oracle-${ORACLE_VERSION}.tgz" "./conformance-${CONFORMANCE_VERSION}.tgz"
-  )
-  touch "$INSTALL_STAMP"
+  if [[ ! -x "$CLI_BIN" || ! -f "$INSTALL_STAMP" ]]; then
+    printf '{"private":true}\n' > "${CACHE_DIR}/package.json"
+    rm -rf "${CACHE_DIR}/node_modules" "${CACHE_DIR}/package-lock.json" "$INSTALL_STAMP"
+    (
+      cd "$CACHE_DIR"
+      npm install --ignore-scripts --no-audit --no-fund --offline "./oracle-${ORACLE_VERSION}.tgz" "./conformance-${CONFORMANCE_VERSION}.tgz"
+    )
+    touch "$INSTALL_STAMP"
+  fi
+
+  export VERDICT_CONFORMANCE_BIN="$CLI_BIN"
 fi
 
 RUN_DIR="$(mktemp -d "${TMPDIR:-/tmp}/verdict-go-conformance.XXXXXX")"
@@ -79,5 +83,4 @@ export CONFORMANCE_WORKER_BIN="$WORK_BIN"
 export VERDICT_TEST_POSTGRES_URL="${VERDICT_TEST_POSTGRES_URL:-${VERDICT_PG_TEST_URL:-postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable}}"
 
 export CONFORMANCE_OUT_DIR="${CONFORMANCE_OUT_DIR:-$OUT_DIR}"
-export VERDICT_CONFORMANCE_BIN="$CLI_BIN"
 node "$REPO_ROOT/scripts/run-conformance.mjs" "$MODE"

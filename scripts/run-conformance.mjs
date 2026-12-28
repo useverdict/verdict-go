@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { buildConformanceReport, shouldFailConformance, formatWorkflowAnnotation, renderJobSummary } from './conformance-report.mjs';
@@ -9,6 +9,14 @@ const worker = process.env.CONFORMANCE_WORKER_BIN;
 const outDir = process.env.CONFORMANCE_OUT_DIR ?? join(tmpdir(), 'verdict-go-conformance-reproducers');
 const dynamic = (name, flags = '--stdio') => ['--worker', `${name}="${worker}" ${flags}`];
 const aot = (suite) => ['--aot-worker', `go-${suite}-aot="${worker}" --aot-batch --aot-mode both --aot-driver pgx`];
+const cli = process.env.VERDICT_CONFORMANCE_BIN;
+function runCli(args) {
+  const script = cli.endsWith('.js') || cli.endsWith('.mjs');
+  return spawnSync(script ? process.execPath : cli, script ? [cli, ...args] : args, {
+    encoding: 'utf8', maxBuffer: 64 * 1024 * 1024,
+  });
+}
+
 function runPass(pass) {
   const start = performance.now();
   const level = pass === 'full' ? 250 : 25, aotCount = pass === 'full' ? 25 : 3, negative = pass === 'full' ? 500 : 150;
@@ -20,13 +28,23 @@ function runPass(pass) {
     ['level2-pg', 'Level 2 PostgreSQL', level, campaign(['level2', '--dialect', 'pg', ...dynamic('go-pgx', '--stdio --adapter pgx'), ...dynamic('go-stdsql', '--stdio --adapter stdsql'), ...dynamic('go-sqlgen-inline', '--stdio --adapter pgx --sqlgen-inline'), ...aot('l2'), '--aot-seeds', String(aotCount)], level), [['go-pgx', level], ['go-stdsql', level], ['go-sqlgen-inline', level], ...aotNames('l2')]],
     ['negative', 'Negative strict', negative, campaign(['negative', '--strict', ...dynamic('go-negative', '--negative-stdio')], negative), [['go-negative', negative]]],
   ];
+  const root = process.env.VERDICT_GO_MODULE_DIR ?? process.cwd();
+  const gates = ['--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
+    '--baseline', resolve(root, 'conformance-baseline.json')];
+  specs[1][3].push(...gates);
+  specs[2][3].push(...gates);
+  const pg = specs[2];
+  const args = pg[3].slice(0, pg[3].indexOf('--aot-seeds'));
+  args[0] = 'scenarios';
+  specs.push(['scenarios-pg', 'PostgreSQL scenarios', 19, [...args, ...gates],
+    pg[4].map(([name, , isAot]) => [name, 19, isAot])]);
   const suites = specs.map(([id, label, requested, args, names]) => {
     const started = performance.now();
     console.log(`==> ${label} (${requested} requested)`);
-    const result = spawnSync(process.env.VERDICT_CONFORMANCE_BIN, [...args, '--json'], {encoding:'utf8', maxBuffer:16*1024*1024});
+    const result = runCli([...args, '--json']);
     const suite = normalizeSuiteSummary(id, label, requested, names, result, performance.now()-started);
     if (suite.diagnostics.length) console.error(suite.diagnostics.join("\n"));
-    console.log(`${label}: ${suite.completed}/${requested} completed`);
+    console.log(`${label}: ${suite.completed}/${suite.requested} completed`);
     for (const t of suite.targets) console.log(`${t.target}: ${t.passed} passed / ${t.partial} partial / ${t.failed} failed / ${t.skipped} skipped / ${JSON.stringify(t.signatures)} signatures`);
     return suite;
   });
@@ -46,6 +64,19 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   try {
     if (result.error || result.signal) throw new Error('process failed');
     summary = JSON.parse(result.stdout);
+    if (summary.issues?.length) {
+      summary.fatal = true;
+      diagnostics.push(...summary.issues.slice(0, 10), String(summary.issues.length));
+    }
+    if (summary.aotRequested !== undefined && ['level1', 'level2-pg'].includes(id)) {
+      const minimumAot = names.find(([, , isAot]) => isAot)[1];
+      if (!Number.isSafeInteger(summary.requested) || summary.requested < requested ||
+          !Number.isSafeInteger(summary.aotRequested) || summary.aotRequested < minimumAot) {
+        throw new Error('invalid replay counts');
+      }
+      requested = summary.requested;
+      names = names.map(([name, , isAot]) => [name, isAot ? summary.aotRequested : requested, isAot]);
+    }
     if (!Number.isSafeInteger(summary.completed) || summary.completed < 0 || summary.completed > requested || typeof summary.fatal !== 'boolean' || (result.status !== 0 && !summary.fatal)) throw new Error('invalid summary');
     if (id !== 'reproducers' && (summary.requested !== requested || !names.every(([name, , isAot]) => { const score = summary.scores?.[name]; return score === undefined && isAot && summary.fatal || score && [score.passed, score.partial ?? 0, score.failed, score.skipped ?? 0].every(n => Number.isSafeInteger(n) && n >= 0); }))) throw new Error('invalid scores');
   } catch (error) {
