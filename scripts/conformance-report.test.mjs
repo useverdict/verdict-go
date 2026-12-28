@@ -70,6 +70,7 @@ test('smoke counts replayed ordinary and AOT seeds', async () => {
   assert.equal(suite.fatal, false);
   assert.equal(suite.requested, 26);
   assert.deepEqual(suite.targets.map(t => t.requested), [26, 4]);
+  assert.deepEqual(suite.targets.map(t => t.configuredRequested), [25, 3]);
 });
 
 test('missing and corrupt suite JSON record execution failure', async () => {
@@ -280,5 +281,112 @@ test('artifact reader requires the complete smoke suite and target shape', async
     }
   } finally {
     rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+function replayReport(l1, l2, counts) {
+  const suites = [['level1', 'l1', l1], ['level2-pg', 'l2', l2]].map(([id, level, requested]) => ({
+    id, label: id, requested: 25, completed: 25,
+    targets: ['shared', 'specialized'].map(mode => ({
+      target: `go-${level}-aot-${mode}`, suiteId: id, suiteLabel: id,
+      requested, completed: requested, passed: requested, failed: 0, skipped: 0,
+      configuredRequested: 3, baselineEntries: counts?.[level][mode],
+    })),
+  }));
+  return buildConformanceReport({
+    mode: 'smoke', suites,
+    totalBaselineEntries: counts && suites.flatMap(s => s.targets).reduce((n, t) => n + t.baselineEntries, 0),
+  });
+}
+
+const expanded = replayReport(15, 23, {
+  l1: {shared: 414, specialized: 0}, l2: {shared: 474, specialized: 52},
+});
+const cleared = replayReport(3, 3, {
+  l1: {shared: 0, specialized: 0}, l2: {shared: 0, specialized: 0},
+});
+
+test('removing 940 entries retires 64 replay evaluations without losing passes', () => {
+  const delta = compareConformanceReports(cleared, expanded);
+  assert.equal(delta.status, 'all-passing');
+  assert.equal(delta.regressedFailureCount, 0);
+  const markdown = renderConformanceComment(cleared, expanded);
+  assert.match(markdown, /All passing \(-940 baseline entries\)/);
+  assert.match(markdown, /3\/3 .*-414 baseline/);
+  assert.match(markdown, /-20 replay seeds/);
+  assert.doesNotMatch(markdown, /-\d+ passed/);
+});
+
+test('partial baseline reduction reports the remaining entries', () => {
+  const current = replayReport(8, 12, {
+    l1: {shared: 200, specialized: 0}, l2: {shared: 180, specialized: 20},
+  });
+  assert.equal(compareConformanceReports(current, expanded).status, 'improved');
+  assert.match(renderConformanceComment(current, expanded), /Improved \(-540 baseline entries, 400 remaining\)/);
+});
+
+test('five new baseline entries regress even when every seed passes', () => {
+  const current = replayReport(3, 3, {
+    l1: {shared: 5, specialized: 0}, l2: {shared: 0, specialized: 0},
+  });
+  assert.equal(compareConformanceReports(current, cleared).status, 'regressed');
+  assert.match(renderConformanceComment(current, cleared), /Regressed \(\+5 baseline entries\)/);
+});
+
+test('a fixed sample losing a pass to a skip regresses', () => {
+  assert.equal(compareConformanceReports(makeReport({passed: 11, skipped: 1}), makeReport()).status, 'regressed');
+});
+
+test('legacy artifacts preserve unknown counts and recognize expanded smoke samples', () => {
+  const legacy = replayReport(15, 23);
+  for (const t of legacy.targets) delete t.configuredRequested;
+  const parsed = parseConformanceReport(JSON.stringify(legacy));
+  assert.equal(parsed.totalBaselineEntries, undefined);
+  assert.equal(compareConformanceReports(cleared, parsed).status, 'all-passing');
+  assert.doesNotMatch(renderConformanceComment(cleared, parsed), /-940 baseline/);
+});
+
+test('invalid baseline telemetry is rejected', () => {
+  for (const fields of [{totalBaselineEntries: -1}, {baselineChecks: {native: {count: 1, targets: [42]}}}]) {
+    assert.throws(() => parseConformanceReport({...cleared, ...fields}), /Invalid conformance report/);
+  }
+  for (const fields of [{baselineEntries: -1}, {configuredRequested: 4}]) {
+    const raw = structuredClone(cleared);
+    Object.assign(raw.suites[0].targets[0], fields);
+    assert.throws(() => parseConformanceReport(raw), /Invalid conformance report/);
+  }
+});
+
+test('baseline categories follow suite dialects and preserve error codes', async () => {
+  const { summarizeBaseline } = await import('./run-conformance.mjs');
+  const targets = [
+    ['level1', 'go-dynamic', 'req_0/qry_1/native'],
+    ['level2-pg', 'go-pgx', 'request/authorize/binds'],
+    ['level2-sqlite', 'go-sqlite', 'request/cte'],
+    ['scenarios-pg', 'go-pgx', 'request/explain'],
+    ['scenarios-sqlite', 'go-sqlite', 'request/telemetry'],
+    ['negative', 'go-negative', 'error/invalid'],
+  ];
+  const suites = targets.map(([id, target]) => makeReport({suiteId: id, target}).suites[0]);
+  const entries = targets.map(([id, target, check_id]) => ({suite: id.split('-')[0], target, check_id}));
+  const report = buildConformanceReport({mode: 'full', suites, ...summarizeBaseline(entries, suites)});
+  assert.deepEqual(report.targets.map(t => t.baselineEntries), [1, 1, 1, 1, 1, 1]);
+  assert.deepEqual(Object.keys(report.baselineChecks), ['native', 'binds', 'cte', 'explain', 'telemetry', 'error/invalid']);
+  assert.match(renderConformanceComment(report), /Known-failure baseline breakdown/);
+  assert.match(renderJobSummary(report), /Evaluated \| Baseline/);
+});
+
+test('smaller samples still regress when coverage, completion or outcomes deteriorate', () => {
+  for (const fields of [
+    {configuredRequested: 2},
+    {passed: 2, skipped: 1},
+    {passed: 2, failed: 1},
+    {passed: 2, completed: 2},
+    {baselineEntries: 1},
+  ]) {
+    const raw = structuredClone(cleared);
+    Object.assign(raw.suites[0].targets[1], fields);
+    raw.totalBaselineEntries = fields.baselineEntries ?? 0;
+    assert.equal(compareConformanceReports(parseConformanceReport(raw), expanded).status, 'regressed');
   }
 });

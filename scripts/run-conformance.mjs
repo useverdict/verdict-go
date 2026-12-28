@@ -17,6 +17,27 @@ function runCli(args) {
   });
 }
 
+/** Count checks by category and match each entry to its dialect-specific suite. */
+export function summarizeBaseline(entries, suites) {
+  const targets = suites.flatMap(s => s.targets);
+  const byTarget = new Map(targets.map(t => {
+    t.baselineEntries = 0;
+    return [JSON.stringify([t.suiteId, t.target]), t];
+  }));
+  const baselineChecks = Object.create(null);
+  for (const {suite, target, check_id} of entries) {
+    const dialect = target.startsWith('go-sqlite') ? 'sqlite' : 'pg';
+    const id = ['level2', 'scenarios'].includes(suite) ? `${suite}-${dialect}` : suite;
+    const row = byTarget.get(JSON.stringify([id, target]));
+    if (row) row.baselineEntries++;
+    const category = check_id.startsWith('error/') ? check_id : check_id.split('/').at(-1);
+    const check = baselineChecks[category] ??= {count: 0, targets: []};
+    check.count++;
+    if (!check.targets.includes(target)) check.targets.push(target);
+  }
+  return {totalBaselineEntries: entries.length, baselineChecks};
+}
+
 function runPass(pass) {
   const start = performance.now();
   const level = pass === 'full' ? 250 : 25, aotCount = pass === 'full' ? 25 : 3, negative = pass === 'full' ? 500 : 150;
@@ -48,7 +69,8 @@ function runPass(pass) {
     for (const t of suite.targets) console.log(`${t.target}: ${t.passed} passed / ${t.partial} partial / ${t.failed} failed / ${t.skipped} skipped / ${JSON.stringify(t.signatures)} signatures`);
     return suite;
   });
-  const report = buildConformanceReport({mode:pass, headSha:process.env.GITHUB_SHA, prNumber:prNumber(), elapsedMs:performance.now()-start, suites});
+  const entries = JSON.parse(readFileSync(resolve(root, 'conformance-baseline.json'), 'utf8'));
+  const report = buildConformanceReport({...summarizeBaseline(entries, suites), mode:pass, headSha:process.env.GITHUB_SHA, prNumber:prNumber(), elapsedMs:performance.now()-start, suites});
   if (process.env.CONFORMANCE_REPORT_DIR) { mkdirSync(process.env.CONFORMANCE_REPORT_DIR, {recursive:true}); writeFileSync(join(process.env.CONFORMANCE_REPORT_DIR, `conformance-${pass}.json`), JSON.stringify(report, null, 2)+'\n'); }
   return report;
 }
@@ -59,6 +81,7 @@ function prNumber() {
 }
 
 export function normalizeSuiteSummary(id, label, requested, names, result, elapsedMs) {
+  const configured = new Map(names);
   const diagnostics = [result.stderr, result.error?.message].filter(Boolean);
   let summary;
   try {
@@ -86,7 +109,7 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   const targets = names.map(([target, count]) => {
     const score = summary.scores?.[target] ?? (id === 'reproducers' ? {passed:summary.completed} : {});
     const completed = Math.min(count, (score.passed ?? 0) + (score.partial ?? 0) + (score.failed ?? 0) + (score.skipped ?? 0));
-    return {target, suiteId:id, suiteLabel:label, requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
+    return {target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
   });
   return {id, label, requested, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
 }
