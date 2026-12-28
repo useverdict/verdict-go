@@ -408,7 +408,11 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 			if slices.ContainsFunc(definition.Sources, func(source language.Source) bool { return source.Provenance != nil }) ||
 				slices.ContainsFunc(definition.Context, func(context language.Context) bool { return context.Provenance != nil }) ||
 				slices.ContainsFunc(definition.Clauses, func(clause engine.Clause) bool { return clause.Provenance != nil }) {
-				cte = annotateSQL(cte, fmt.Sprintf("CTE: %s/%d", id.Name, id.Arity))
+				label := "Shared predicate: %s/%d"
+				if definition.Recursive {
+					label = "Recursive predicate: %s/%d"
+				}
+				cte = annotateSQL(cte, fmt.Sprintf(label, id.Name, id.Arity))
 			}
 			ctes = append(ctes, cte)
 		}

@@ -2,7 +2,7 @@
 -- Parameters: $1 = $org_id (Organization), $2 = actor (User)
 
 WITH
--- CTE: has_team_role/3
+-- Shared predicate: has_team_role/3
 "has_team_role"(c2) AS (
   -- @table("team_roles") declare has_team_role(User, string, Team)
   SELECT team_roles_row_2."team_id"
@@ -11,7 +11,7 @@ WITH
   AND team_roles_row_2."role" IN ('member', 'lead')
   AND team_roles_row_2."team_id" IS NOT NULL
 ),
--- CTE: is_staff/2
+-- Shared predicate: is_staff/2
 "is_staff"(unit) AS (
   -- is_staff <- has_org_role [role: "admin" | "staff"]
   SELECT 1

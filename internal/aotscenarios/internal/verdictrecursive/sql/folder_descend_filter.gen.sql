@@ -5,7 +5,7 @@ WITH RECURSIVE filter_candidates(native) AS (
   SELECT id
   FROM unnest($1::uuid[]) AS candidate(id)
 ),
--- CTE: folder_access/2
+-- Recursive predicate: folder_access/2
 "folder_access"("actor", "folder") AS (
   WITH RECURSIVE verdict_walk(candidate, node) AS (
     SELECT w.node, w.node
