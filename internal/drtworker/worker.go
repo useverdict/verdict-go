@@ -22,8 +22,10 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
-	_ "github.com/jackc/pgx/v5/stdlib"
+	"github.com/jackc/pgx/v5/stdlib"
 	"useverdict.dev/go/verdict"
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
 	verdictpgx "useverdict.dev/go/verdict/pgx"
 	"useverdict.dev/go/verdict/sqlgen"
 	verdictsql "useverdict.dev/go/verdict/stdsql"
@@ -193,12 +195,18 @@ type PhysicalColumn struct {
 }
 
 type PhysicalTable struct {
+	Indexes []struct {
+		Name    string   `json:"name"`
+		Method  string   `json:"method"`
+		Columns []string `json:"columns"`
+	} `json:"indexes,omitempty"`
 	TableName string                    `json:"tableName"`
 	Columns   []PhysicalColumn          `json:"columns"`
 	Rows      []map[string]*GroundValue `json:"rows"`
 }
 
 type PredicateDecl struct {
+	SourceName    string   `json:"sourceName,omitempty"`
 	Name          string   `json:"name"`
 	ArgTypes      []string `json:"argTypes"`
 	Kind          string   `json:"kind"`
@@ -235,6 +243,15 @@ type QueryArg struct {
 }
 
 type BundleOperation struct {
+	Terms          []GroundValue    `json:"terms,omitempty"`
+	Mode           string           `json:"mode,omitempty"`
+	Traversal      string           `json:"traversal,omitempty"`
+	ActorColumn    string           `json:"actorColumn,omitempty"`
+	ResourceColumn string           `json:"resourceColumn,omitempty"`
+	Pairs          [][2]GroundValue `json:"pairs,omitempty"`
+	Fragments      []struct {
+		Action string `json:"action"`
+	} `json:"fragments,omitempty"`
 	ID              string        `json:"id"`
 	Kind            string        `json:"kind"`
 	Actor           *GroundValue  `json:"actor,omitempty"`
@@ -284,6 +301,7 @@ type SemanticBundle struct {
 }
 
 type OperationResult struct {
+	Steps  []GroundFact    `json:"steps,omitempty"`
 	Kind   string          `json:"kind"`
 	Reason string          `json:"reason,omitempty"`
 	Value  *bool           `json:"value,omitempty"`
@@ -294,6 +312,12 @@ type OperationResult struct {
 // MarshalJSON ensures empty slices encode as [] rather than omitted or null.
 func (r OperationResult) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
+	case "proof":
+		return json.Marshal(struct {
+			Kind  string       `json:"kind"`
+			Value *bool        `json:"value"`
+			Steps []GroundFact `json:"steps"`
+		}{r.Kind, r.Value, r.Steps})
 	case "unsupported":
 		if r.Reason == "" {
 			return nil, errors.New("unsupported operation requires a reason")
@@ -363,8 +387,9 @@ func tuplesResult(tuples [][]GroundValue) OperationResult {
 }
 
 type OperationOutput struct {
-	ID     string          `json:"id"`
-	Result OperationResult `json:"result"`
+	Telemetry *telemetry      `json:"telemetry,omitempty"`
+	ID        string          `json:"id"`
+	Result    OperationResult `json:"result"`
 }
 
 type RequestResult struct {
@@ -618,6 +643,7 @@ func NewWorkerWithOptions(ctx context.Context, opts WorkerOptions) (*Worker, err
 		}
 		cfg.ConnConfig.RuntimeParams["search_path"] = schema
 		// Avoid cross-bundle prepared statement plan collisions when table column types change across seeds.
+		cfg.ConnConfig.Tracer = queryTracer{}
 		cfg.ConnConfig.DefaultQueryExecMode = pgx.QueryExecModeExec
 		pool, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
@@ -626,7 +652,12 @@ func NewWorkerWithOptions(ctx context.Context, opts WorkerOptions) (*Worker, err
 		w.pool = pool
 		w.exec = &pgxPoolExecutor{pool: pool}
 	case AdapterStdSQL:
-		db, err := sql.Open("pgx", schemaDSN)
+		cfg, err := pgx.ParseConfig(schemaDSN)
+		if err != nil {
+			return nil, err
+		}
+		cfg.Tracer = queryTracer{}
+		db := stdlib.OpenDB(*cfg)
 		if err != nil {
 			return nil, fmt.Errorf("open database/sql pgx: %w", err)
 		}
@@ -753,7 +784,7 @@ func handleWorkerLine(ctx context.Context, w *Worker, raw []byte) WorkerResponse
 }
 
 // EvaluateBundle provisions either Level 1 ground facts or Level 2 physical tables into the
-// isolated scratch schema, constructs one AuthorizationClient, verifies Level 2 tables, and
+// isolated scratch schema, constructs one client, verifies Level 2 tables, and
 // executes all requests sequentially on that client.
 func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]RequestResult, *WorkerError) {
 	var policyVd string
@@ -791,10 +822,23 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 		return nil, &WorkerError{Code: "BACKEND_ERROR", Message: err.Error()}
 	}
 
-	client, err := verdict.NewAuthorizationClient(verdict.Config{
-		Program: policyVd,
-		Backend: backend,
-	})
+	program, err := language.Parse(policyVd)
+	if err != nil {
+		return nil, &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
+	}
+	authorization := usesAuthorization(bundle, program)
+	config := verdict.Config{Program: policyVd, Backend: backend}
+	var client *verdict.AuthorizationClient
+	var queries queryClient
+	if authorization {
+		client, err = verdict.NewAuthorizationClient(config)
+		queries = client
+	} else {
+		if w.sqlgenInline {
+			return nil, &WorkerError{Code: "UNSUPPORTED_CAPABILITY", Message: "sqlgen requires the authorization profile"}
+		}
+		queries, err = verdict.NewGeneralClient(config)
+	}
 	if err != nil {
 		var engineErr *verdict.EngineError
 		if errors.As(err, &engineErr) && engineErr.Code == "unsupported" {
@@ -807,7 +851,7 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 	}
 
 	if isLevel2 {
-		if err := client.VerifyTables(ctx); err != nil {
+		if err := queries.VerifyTables(ctx); err != nil {
 			return nil, &WorkerError{
 				Code:    "VERIFY_TABLES_ERROR",
 				Message: fmt.Sprintf("VerifyTables failed: %v\n--- policy ---\n%s", err, policyVd),
@@ -834,9 +878,22 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 		inlineGen = gen
 	}
 
+	var proofPlan *engine.Plan
+	if inlineGen == nil {
+		for _, req := range bundle.Requests {
+			if !slices.ContainsFunc(req.Operations, func(op BundleOperation) bool { return op.Kind == "prove" }) {
+				continue
+			}
+			proofPlan, err = engine.Build(program, authorization, 0)
+			if err != nil {
+				return nil, &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
+			}
+			break
+		}
+	}
 	results := make([]RequestResult, 0, len(bundle.Requests))
 	for _, req := range bundle.Requests {
-		reqResult, execErr := w.executeRequest(ctx, client, inlineGen, bundle, req)
+		reqResult, execErr := w.executeRequest(ctx, client, queries, inlineGen, bundle, req, proofPlan)
 		if execErr != nil {
 			return nil, &WorkerError{
 				Code:    "EXECUTION_ERROR",
@@ -945,12 +1002,42 @@ func provisionLevel2Tables(ctx context.Context, exec sqlExecutor, schema string,
 	return nil
 }
 
+type queryClient interface {
+	VerifyTables(context.Context, ...verdict.CallOption) error
+	Query(context.Context, verdict.Query, ...verdict.QueryOption) (verdict.QueryResult, error)
+	Prove(context.Context, verdict.Query, ...verdict.CallOption) (verdict.ProofResult, error)
+}
+
+func usesAuthorization(bundle SemanticBundle, program language.Program) bool {
+	if program.Profile != "" {
+		return program.Profile == "authorization"
+	}
+	if slices.ContainsFunc(bundle.Declarations.Predicates, func(p PredicateDecl) bool {
+		return (p.Name == "allow" || p.Name == "deny") && len(p.ArgTypes) != 3
+	}) {
+		return false
+	}
+	if len(bundle.Rules.Allows)+len(bundle.Rules.Denies) > 0 {
+		return true
+	}
+	for _, req := range bundle.Requests {
+		for _, op := range req.Operations {
+			if op.Kind != "query" && op.Kind != "prove" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func (w *Worker) executeRequest(
 	ctx context.Context,
 	client *verdict.AuthorizationClient,
+	queries queryClient,
 	inlineGen *sqlgen.Generator,
 	bundle SemanticBundle,
 	req BundleRequest,
+	proofPlan *engine.Plan,
 ) (RequestResult, error) {
 	runtimeBindings, err := toVerdictRuntimeBindings(req.RuntimeBindings)
 	if err != nil {
@@ -969,11 +1056,32 @@ func (w *Worker) executeRequest(
 		callOpts = append(callOpts, verdict.WithContextFacts(contextFacts))
 	}
 
+	var db any = w.pool
+	if w.db != nil {
+		db = w.db
+	}
 	outputs := make([]OperationOutput, 0, len(req.Operations))
 	for _, op := range req.Operations {
+		ctx, trace := beginTrace(ctx, db)
 		var res OperationResult
 		var err error
-		if inlineGen != nil && (op.Kind == "sql.exists" || op.Kind == "sql.enumerate") {
+		if op.Kind == "prove" {
+			if inlineGen != nil {
+				res = OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}
+			} else {
+				res, err = executeProof(ctx, queries, proofPlan, bundle, op, callOpts)
+			}
+		} else if op.Kind == "query" {
+			res, err = w.executeQuery(ctx, queries, op, callOpts)
+		} else if client == nil {
+			return RequestResult{}, fmt.Errorf("general profile requires a query or proof")
+		} else if op.Kind == "sql.exists" && op.Pairs != nil {
+			if inlineGen != nil || op.Mode == "semi-join" {
+				res = OperationResult{Kind: "unsupported", Reason: "paired-exists-unsupported"}
+			} else {
+				res, err = executePairs(ctx, w.exec, client, bundle, op, runtimeBindings, contextFacts)
+			}
+		} else if inlineGen != nil && (op.Kind == "sql.exists" || op.Kind == "sql.enumerate") {
 			res, err = executeInlineSQLOperation(ctx, w.exec, inlineGen, bundle, req, op)
 		} else {
 			res, err = w.executeOperation(ctx, client, bundle, op, callOpts, runtimeBindings, contextFacts)
@@ -981,9 +1089,52 @@ func (w *Worker) executeRequest(
 		if err != nil {
 			return RequestResult{}, fmt.Errorf("op %s (%s): %w", op.ID, op.Kind, err)
 		}
-		outputs = append(outputs, OperationOutput{ID: op.ID, Result: res})
+		if res.Kind == "unsupported" {
+			trace = nil
+		} else {
+			if err := explainPending(ctx); err != nil {
+				return RequestResult{}, fmt.Errorf("op %s EXPLAIN: %w", op.ID, err)
+			}
+		}
+		outputs = append(outputs, OperationOutput{ID: op.ID, Result: res, Telemetry: trace})
 	}
 	return RequestResult{ID: req.ID, Operations: outputs}, nil
+}
+
+func executeProof(ctx context.Context, client queryClient, plan *engine.Plan, bundle SemanticBundle, op BundleOperation, opts []verdict.CallOption) (OperationResult, error) {
+	q := verdict.Query{Name: op.Predicate}
+	for _, v := range op.Terms {
+		term, err := toVerdictGroundTerm(v)
+		if err != nil {
+			return OperationResult{}, err
+		}
+		q.Terms = append(q.Terms, term)
+	}
+	if !plan.PositiveProof(engine.Of(q)) {
+		return OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}, nil
+	}
+	proof, err := client.Prove(ctx, q, opts...)
+	if err != nil {
+		return OperationResult{}, err
+	}
+	result := OperationResult{Kind: "proof", Value: &proof.Result, Steps: []GroundFact{}}
+	if proof.Evidence != nil {
+		for _, step := range proof.Evidence.Steps {
+			if name, synthetic := strings.CutPrefix(step.Fact.Name, "vconf_nullary_"); synthetic && slices.ContainsFunc(bundle.Declarations.Predicates, func(p PredicateDecl) bool { return p.Name == name && p.Kind == "fact" && len(p.ArgTypes) == 0 }) {
+				continue
+			}
+			fact := GroundFact{Predicate: step.Fact.Name, Terms: []GroundValue{}}
+			for _, term := range step.Fact.Terms {
+				value, err := fromVerdictGroundTerm(term)
+				if err != nil {
+					return OperationResult{}, err
+				}
+				fact.Terms = append(fact.Terms, value)
+			}
+			result.Steps = append(result.Steps, fact)
+		}
+	}
+	return result, nil
 }
 
 func (w *Worker) executeOperation(
@@ -1083,9 +1234,6 @@ func (w *Worker) executeOperation(
 
 	case "sql.enumerate":
 		return w.executeSQLEnumerate(ctx, client, bundle, op, runtimeBindings, contextFacts)
-
-	case "query":
-		return w.executeQuery(ctx, client, op, callOpts)
 
 	default:
 		return OperationResult{}, fmt.Errorf("unknown operation kind %q", op.Kind)
@@ -1207,7 +1355,7 @@ func (w *Worker) executeSQLEnumerate(
 
 func (w *Worker) executeQuery(
 	ctx context.Context,
-	client *verdict.AuthorizationClient,
+	client queryClient,
 	op BundleOperation,
 	callOpts []verdict.CallOption,
 ) (OperationResult, error) {
@@ -1261,6 +1409,9 @@ func (w *Worker) executeQuery(
 }
 
 func populateCandidateTable(ctx context.Context, exec sqlExecutor, tableName, ddlType string, values []GroundValue) error {
+	if err := explainPending(ctx); err != nil {
+		return err
+	}
 	qTable := quotePGIdent(tableName)
 	if err := exec.Exec(ctx, "DROP TABLE IF EXISTS "+qTable); err != nil {
 		return fmt.Errorf("drop candidate table %s: %w", tableName, err)
@@ -1281,6 +1432,9 @@ func populateCandidateTable(ctx context.Context, exec sqlExecutor, tableName, dd
 }
 
 func populateOrderedCandidateTable(ctx context.Context, exec sqlExecutor, tableName, ddlType string, values []GroundValue) error {
+	if err := explainPending(ctx); err != nil {
+		return err
+	}
 	qTable := quotePGIdent(tableName)
 	if err := exec.Exec(ctx, "DROP TABLE IF EXISTS "+qTable); err != nil {
 		return fmt.Errorf("drop candidate table %s: %w", tableName, err)
@@ -1515,6 +1669,16 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 			colDefs[i] = def
 		}
 		ddls = append(ddls, fmt.Sprintf("CREATE TABLE %s (%s)", quotePGIdent(tbl.TableName), strings.Join(colDefs, ", ")))
+		for _, index := range tbl.Indexes {
+			if index.Method != "btree" || len(index.Columns) == 0 {
+				return PreparedLevel2{}, &WorkerError{Code: "INVALID_BUNDLE", Message: "invalid B-tree index"}
+			}
+			columns := make([]string, len(index.Columns))
+			for i, col := range index.Columns {
+				columns[i] = quotePGIdent(col)
+			}
+			ddls = append(ddls, fmt.Sprintf("CREATE INDEX %s ON %s USING btree (%s)", quotePGIdent(index.Name), quotePGIdent(tbl.TableName), strings.Join(columns, ", ")))
+		}
 	}
 
 	allRules := make([]RuleAst, 0, len(bundle.Rules.Helpers)+len(bundle.Rules.Allows)+len(bundle.Rules.Denies))

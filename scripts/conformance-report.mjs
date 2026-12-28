@@ -548,10 +548,21 @@ export async function readArtifact(api, runId) {
       "level2-pg": [25, [["go-pgx", 25], ["go-stdsql", 25], ["go-sqlgen-inline", 25], ["go-l2-aot-specialized", 3], ["go-l2-aot-shared", 3]]],
       negative: [150, [["go-negative", 150]]],
     };
-    return report.mode === "smoke" && report.suites.length === 4 &&
-      Object.entries(expected).every(([id, [count, names]]) => report.suites.some(suite =>
-        suite.id === id && suite.requested === count && suite.targets.length === names.length &&
-        names.every(([name, requested]) => suite.targets.some(target => target.target === name && target.requested === requested)))) ? report : null;
+    expected["scenarios-pg"] = [19, expected["level2-pg"][1].map(([name]) => [name, 19])];
+    const valid = Object.entries(expected).every(([id, [count, names]]) => {
+      const suite = report.suites.find(s => s.id === id);
+      const replay = ["level1", "level2-pg"].includes(id);
+      if (!suite || suite.targets.length !== names.length ||
+          (replay ? suite.requested < count : suite.requested !== count)) return false;
+      const aotCount = suite.targets.find(t => t.target.endsWith("-aot-specialized"))?.requested;
+      return names.every(([name, requested]) => {
+        const target = suite.targets.find(t => t.target === name);
+        if (!target || target.requested < requested) return false;
+        if (!replay) return target.requested === requested;
+        return target.requested === (name.includes("-aot-") ? aotCount : suite.requested);
+      });
+    });
+    return report.mode === "smoke" && report.suites.length === Object.keys(expected).length && valid ? report : null;
   } catch (error) {
     console.warn("Invalid conformance artifact:", error.message);
     return null;

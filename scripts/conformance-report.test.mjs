@@ -58,6 +58,20 @@ test('fatal dynamic scores survive missing AOT scores', async () => {
   assert.equal(suite.targets[1].completed, 0);
 });
 
+test('smoke counts replayed ordinary and AOT seeds', async () => {
+  const { normalizeSuiteSummary } = await import('./run-conformance.mjs');
+  const names = [['dynamic', 25], ['aot', 3, true]];
+  const score = passed => ({passed, failed: 0, skipped: 0});
+  const result = {status: 0, stdout: JSON.stringify({
+    requested: 26, completed: 26, aotRequested: 4, fatal: false,
+    scores: {dynamic: score(26), aot: score(4)},
+  })};
+  const suite = normalizeSuiteSummary('level1', 'Level 1', 25, names, result, 1);
+  assert.equal(suite.fatal, false);
+  assert.equal(suite.requested, 26);
+  assert.deepEqual(suite.targets.map(t => t.requested), [26, 4]);
+});
+
 test('missing and corrupt suite JSON record execution failure', async () => {
   const { normalizeSuiteSummary } = await import('./run-conformance.mjs');
   for (const stdout of ['', '{']) {
@@ -247,12 +261,21 @@ test('artifact reader requires the complete smoke suite and target shape', async
       if (options?.binary) return readFileSync(join(directory, 'report.zip'));
       return { artifacts: [{ id: 1, name: 'conformance-report', size_in_bytes: 1000 }] };
     };
-    for (const valid of [true, false]) {
-      const raw = { schemaVersion: 1, mode: 'smoke', suites: valid ? suites : suites.slice(0, 3) };
+    const scenarios = {
+      ...suites[2], id: 'scenarios-pg', requested: 19, completed: 19,
+      targets: suites[2].targets.map(t => ({...t, suiteId: 'scenarios-pg', requested: 19, completed: 19, passed: 19})),
+    };
+    for (const [input, valid] of [
+      [[...suites, scenarios], true],
+      [suites, false],
+      [[...suites.slice(0, 3), scenarios], false],
+      [[...suites, {...scenarios, targets: scenarios.targets.slice(1)}], false],
+    ]) {
+      const raw = { schemaVersion: 1, mode: 'smoke', suites: input };
       writeFileSync(join(directory, 'conformance-smoke.json'), JSON.stringify(raw));
       execFileSync('zip', ['-q', 'report.zip', 'conformance-smoke.json'], { cwd: directory });
       const report = await readArtifact(api, 1);
-      if (valid) assert.equal(report.suites.length, 4);
+      if (valid) assert.equal(report.suites.length, input.length);
       else assert.equal(report, null);
     }
   } finally {

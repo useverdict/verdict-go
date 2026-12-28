@@ -1,0 +1,136 @@
+{
+  "targets": [
+    {
+      "target": "go-dynamic",
+      "dialect": "pg",
+      "skipped": 0,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-pgx",
+      "dialect": "pg",
+      "skipped": 0,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-stdsql",
+      "dialect": "pg",
+      "skipped": 0,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-sqlgen-inline",
+      "dialect": "pg",
+      "skipped": 162,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      },
+      "skipReasons": [
+        "context-relation",
+        "mixed-storage-authorized-ids"
+      ],
+      "skipCodes": [
+        "UNSUPPORTED_CAPABILITY"
+      ],
+      "skipMessages": [
+        "sqlgen requires the authorization profile"
+      ],
+      "minVerifiedInlineOperations": 1
+    },
+    {
+      "target": "go-l1-aot-specialized",
+      "dialect": "pg",
+      "skipped": 0,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-l1-aot-shared",
+      "dialect": "pg",
+      "skipped": 0,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-l2-aot-specialized",
+      "dialect": "pg",
+      "skipped": 1,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-l2-aot-shared",
+      "dialect": "pg",
+      "skipped": 1,
+      "requireTelemetry": true,
+      "capabilities": {
+        "inline-sql": "active",
+        "aot-specialized": "active",
+        "aot-shared": "active"
+      }
+    },
+    {
+      "target": "go-sqlite",
+      "dialect": "sqlite",
+      "skipped": 0,
+      "requireTelemetry": false,
+      "capabilities": {
+        "inline-sql": "deferred",
+        "aot-specialized": "deferred",
+        "aot-shared": "deferred"
+      }
+    },
+    {
+      "target": "go-sqlite-aot-specialized",
+      "dialect": "sqlite",
+      "skipped": 0,
+      "requireTelemetry": false,
+      "capabilities": {
+        "inline-sql": "deferred",
+        "aot-specialized": "deferred",
+        "aot-shared": "deferred"
+      }
+    },
+    {
+      "target": "go-sqlite-aot-shared",
+      "dialect": "sqlite",
+      "skipped": 0,
+      "requireTelemetry": false,
+      "capabilities": {
+        "inline-sql": "deferred",
+        "aot-specialized": "deferred",
+        "aot-shared": "deferred"
+      }
+    }
+  ]
+}
