@@ -51,7 +51,9 @@ func (r *renderer) reverseWalk(def *engine.Definition, step engine.LinearStep, b
 	if input, ok := r.request.Query.Terms[pos].(values.GroundTerm); ok {
 		value = r.queryGround(pos, input).nativeBound(key.physical)
 	} else if outer := r.request.Outer; outer != nil && outer.Position == pos {
-		from = " FROM " + r.outerName
+		if !outer.Direct {
+			from = " FROM " + r.outerName
+		}
 		value = r.outerTerm().native
 		if key.physical == "text" || key.physical != outer.Physical {
 			value = nativeBound(r.outerTerm().value, key.physical)

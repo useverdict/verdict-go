@@ -15,6 +15,7 @@ import (
 
 // SQLColumn is a validated reference to a caller-owned outer query column.
 type SQLColumn struct {
+	table        string
 	reference    string
 	qualifier    string
 	physicalType string
@@ -29,6 +30,17 @@ func Column(reference, qualifier string) (SQLColumn, error) {
 // WithPhysicalType supplies the PostgreSQL type of this column.
 func (c SQLColumn) WithPhysicalType(physicalType string) SQLColumn {
 	c.physicalType = physicalType
+	return c
+}
+
+// WithTable asserts that this qualified outer resource column belongs directly to the
+// named physical PostgreSQL table (with unmodified column names) so IsAuthorized can
+// read @primary_key-annotated root table columns directly from the outer row.
+// The qualifier must bind to the table itself, without a CTE, subquery, or column alias list.
+// Use a table or schema.table name. An unqualified name defaults to public unless
+// UseSearchPath is enabled. An empty table clears the assertion.
+func (c SQLColumn) WithTable(table string) SQLColumn {
+	c.table = table
 	return c
 }
 
@@ -201,6 +213,8 @@ func (c SQLComposer) AuthorizedIDs(actor, action, resource EnumArg, opts SQLOpti
 
 // IsAuthorized returns an authorization predicate for outer actor and resource columns.
 // At least one argument must be an outer column. Two outer columns are correlated directly.
+// WithTable on the resource column requires a matching @table and @primary_key mapping
+// and enables direct correlation even when Correlated is false.
 func (c SQLComposer) IsAuthorized(actor, action, resource EnumArg, opts SQLOptions) (SQLFragment, error) {
 	args := []EnumArg{actor, action, resource}
 	var columns [3]SQLColumn
@@ -208,6 +222,9 @@ func (c SQLComposer) IsAuthorized(actor, action, resource EnumArg, opts SQLOptio
 		if reference, ok := arg.(SQLColumn); ok {
 			if i == 1 || reference.reference == "" {
 				return SQLFragment{}, engine.Invalid("invalid-column", "IsAuthorized requires a valid actor or resource column")
+			}
+			if reference.table != "" && i != 2 {
+				return SQLFragment{}, engine.Invalid("invalid-column", "WithTable is only valid on the resource column")
 			}
 			columns[i] = reference
 			args[i] = Typed(reference.qualifier)
@@ -295,6 +312,14 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 		request.OuterActor = &pg.OuterColumn{Reference: actor.reference, Direct: true,
 			TypedColumn: pg.TypedColumn{Position: 0, Tag: tag, Physical: actorPhysical}}
 	}
+	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
+	var root *pg.RootTable
+	if reference.table != "" {
+		root, err = pg.ResolveRootTable(c.program.plan, c.program.defaultSchema, reference.table, reference.reference, typed.Tag, typed.Physical)
+		if err != nil {
+			return SQLFragment{}, err
+		}
+	}
 	start := opts.StartParameter
 	if start == 0 {
 		start = 1
@@ -323,12 +348,11 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 	}
 	request.DefensiveCollation = c.program.defensiveCollation
 	request.Distinct, request.Fragment, request.Start = !exists, true, start
-	typed := pg.TypedColumn{Position: position, Tag: language.Tag(qualifier), Physical: physical}
 	if exists {
-		request.Correlated = opts.Correlated || both
+		request.Correlated = opts.Correlated || both || root != nil
 		request.Traversal = string(opts.Traversal)
-		direct := both || opts.DirectOuterColumn || len(mapping) != 0 && opts.Correlated && strings.Contains(reference.reference, ".")
-		request.Outer = &pg.OuterColumn{Reference: reference.reference, Direct: direct && request.Correlated, TypedColumn: typed}
+		direct := root != nil || both || opts.DirectOuterColumn || len(mapping) != 0 && opts.Correlated && strings.Contains(reference.reference, ".")
+		request.Outer = &pg.OuterColumn{Reference: reference.reference, RootTable: root, Direct: direct && request.Correlated, TypedColumn: typed}
 	} else {
 		request.Projection = &typed
 		if candidates != nil {
