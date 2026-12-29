@@ -1,9 +1,8 @@
-package pg
+package sqlplan
 
 import (
 	"slices"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -12,7 +11,7 @@ import (
 // distributeRule pushes the surrounding conjunction into each combination of
 // positive producer arms. Negated producers retain their whole union so a
 // matching row in any arm still denies the result.
-func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause) []sqlArm {
+func (r *planner) distributeRule(relation engine.Relation, clause engine.Clause) []sqlArm {
 	if r.hasContext && clause.Index == -1 &&
 		len(clause.Joins) == 1 && len(clause.Tests) == 1 && r.emptyRelations[clause.Tests[0].Relation] &&
 		len(r.fixed[relation]) != 0 && !slices.ContainsFunc(r.fixed[relation], func(d engine.Demand) bool { return d.Tag == "" }) {
@@ -45,7 +44,7 @@ func (r *renderer) distributeRule(relation engine.Relation, clause engine.Clause
 // boundPredicate uses a separate probe for each arm. Scoping the caller's
 // column before introducing mapped tables also keeps unqualified references
 // from binding to an identically named column inside a probe.
-func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias string) string {
+func (r *planner) boundPredicate(root engine.Relation, arms []sqlArm, alias string) string {
 	outer := r.request.Outer
 	probes := make([]sqlArm, 0, len(arms))
 	for _, arm := range arms {
@@ -97,7 +96,7 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 }
 
 // A successful correlation equality already rejects a NULL mapped value.
-func (r *renderer) correlate(tests []string, value termSQL, column *OuterColumn) []string {
+func (r *planner) correlate(tests []string, value termSQL, column *OuterColumn) []string {
 	outer := r.outerColumnTerm(column)
 	if outer.physical == "uuid" && value.physical == "" {
 		value.physical = "text"
@@ -109,7 +108,7 @@ func (r *renderer) correlate(tests []string, value termSQL, column *OuterColumn)
 	return append(tests, test)
 }
 
-func (r *renderer) checkResult(predicate string) string {
+func (r *planner) checkResult(predicate string) string {
 	if len(r.gates) > 0 {
 		predicate = "(" + strings.Join(r.gates, " AND ") + " AND " + predicate + ")"
 	}
@@ -118,7 +117,7 @@ func (r *renderer) checkResult(predicate string) string {
 
 // extractPositiveGate hoists a common actor/action check from every allow arm.
 // Keeping the head variables bound inside each arm preserves its result rows.
-func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engine.Relation]bool) *engine.Definition {
+func (r *planner) extractPositiveGate(def *engine.Definition, cteFree map[engine.Relation]bool) *engine.Definition {
 	if len(def.Clauses) == 0 || len(def.Sources)+len(def.Facts)+len(def.Context) != 0 {
 		return def
 	}
@@ -178,7 +177,7 @@ func (r *renderer) extractPositiveGate(def *engine.Definition, cteFree map[engin
 	return def
 }
 
-func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.Term, bool) {
+func (r *planner) gateTerms(clause engine.Clause, join engine.Join) ([]values.Term, bool) {
 	key := slices.Clone(join.Terms)
 	for i, term := range join.Terms {
 		variable, ok := term.(values.Variable)
@@ -211,12 +210,12 @@ func (r *renderer) gateTerms(clause engine.Clause, join engine.Join) ([]values.T
 	return key, true
 }
 
-func (r *renderer) hasGateArgument(position int) bool {
+func (r *planner) hasGateArgument(position int) bool {
 	_, ground := r.request.Query.Terms[position].(values.GroundTerm)
 	return ground || r.request.OuterActor != nil && position == r.request.OuterActor.Position
 }
 
-func (r *renderer) gateArgument(position int) termSQL {
+func (r *planner) gateArgument(position int) termSQL {
 	if actor := r.request.OuterActor; actor != nil && position == actor.Position {
 		return r.outerColumnTerm(actor)
 	}
@@ -225,7 +224,7 @@ func (r *renderer) gateArgument(position int) termSQL {
 
 // recordLiteralScans tracks restrictions that every row inherited from a
 // mapped scan. A projection can forward the restriction through a helper.
-func (r *renderer) recordLiteralScans(def *engine.Definition) {
+func (r *planner) recordLiteralScans(def *engine.Definition) {
 	if len(def.Sources)+len(def.Facts)+len(def.Clauses)+len(def.Context) == 0 {
 		return
 	}
@@ -256,11 +255,11 @@ func (r *renderer) recordLiteralScans(def *engine.Definition) {
 	r.literalScans[def.Relation] = positions
 }
 
-func (r *renderer) mappedLiteralFilter(clause engine.Clause, filter engine.LiteralFilter) bool {
+func (r *planner) mappedLiteralFilter(clause engine.Clause, filter engine.LiteralFilter) bool {
 	return r.joinEnforcesLiterals(clause, filter.Term, filter.Values)
 }
 
-func (r *renderer) joinEnforcesLiterals(clause engine.Clause, term values.Term, allowed []values.GroundTerm) bool {
+func (r *planner) joinEnforcesLiterals(clause engine.Clause, term values.Term, allowed []values.GroundTerm) bool {
 	variable, ok := term.(values.Variable)
 	if !ok {
 		return false
@@ -286,7 +285,7 @@ func (r *renderer) joinEnforcesLiterals(clause engine.Clause, term values.Term, 
 
 // recordQueryScans tracks candidate and correlated inputs already enforced by
 // every producer. Candidate values still have to be projected in the result.
-func (r *renderer) recordQueryScans(def *engine.Definition) {
+func (r *planner) recordQueryScans(def *engine.Definition) {
 	if r.queryScans == nil || len(def.Facts) != 0 || len(def.Sources)+len(def.Clauses)+len(def.Context) == 0 {
 		return
 	}
@@ -328,7 +327,7 @@ func (r *renderer) recordQueryScans(def *engine.Definition) {
 	r.queryScans[def.Relation] = scanned
 }
 
-func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, query int) bool {
+func (r *planner) joinEnforcesQuery(clause engine.Clause, term values.Term, query int) bool {
 	variable, ok := term.(values.Variable)
 	if !ok || slices.ContainsFunc(clause.Equalities, func(assignment engine.Assignment) bool {
 		return assignment.Name == variable.Name
@@ -346,7 +345,7 @@ func (r *renderer) joinEnforcesQuery(clause engine.Clause, term values.Term, que
 	return false
 }
 
-func (r *renderer) scansCandidates(root engine.Relation) bool {
+func (r *planner) scansCandidates(root engine.Relation) bool {
 	for _, scanned := range r.queryScans[root] {
 		if scanned > 0 {
 			if input, ok := r.request.Query.Terms[scanned-1].(values.Variable); ok && input.Name == "candidate" {
@@ -359,7 +358,7 @@ func (r *renderer) scansCandidates(root engine.Relation) bool {
 
 // recordFixed keeps a bound column virtual when every producer guarantees
 // exactly the same value. Recursive definitions never use virtual columns.
-func (r *renderer) recordFixed(def *engine.Definition) {
+func (r *planner) recordFixed(def *engine.Definition) {
 	if r.layouts[def.Relation] == nil {
 		return
 	}
@@ -417,7 +416,7 @@ func (r *renderer) recordFixed(def *engine.Definition) {
 
 // A head assigned from a runtime binding can be virtual after the producer
 // checks equality against the query input.
-func (r *renderer) fixedRuntimeAssignment(clause engine.Clause, position int, demand engine.Demand) bool {
+func (r *planner) fixedRuntimeAssignment(clause engine.Clause, position int, demand engine.Demand) bool {
 	if !r.hasContext || demand.Query == 0 || demand.Tag == "" {
 		return false
 	}
@@ -433,7 +432,7 @@ func (r *renderer) fixedRuntimeAssignment(clause engine.Clause, position int, de
 
 // Head demand supplies unbound variables in checks, including wildcard deny
 // arguments. The first occurrence supplies the value for a repeated variable.
-func (r *renderer) headInputEnforces(clause engine.Clause, position int, demand engine.Demand) bool {
+func (r *planner) headInputEnforces(clause engine.Clause, position int, demand engine.Demand) bool {
 	variable, ok := clause.Head.Terms[position].(values.Variable)
 	if !ok {
 		return false
@@ -451,11 +450,11 @@ func (r *renderer) headInputEnforces(clause engine.Clause, position int, demand 
 	return false
 }
 
-func (r *renderer) fixedColumn(relation engine.Relation, position int) bool {
+func (r *planner) fixedColumn(relation engine.Relation, position int) bool {
 	return len(r.fixed[relation]) != 0 && r.fixed[relation][position].Tag != ""
 }
 
-func (r *renderer) clauseEnforces(clause engine.Clause, term values.Term, demand engine.Demand) bool {
+func (r *planner) clauseEnforces(clause engine.Clause, term values.Term, demand engine.Demand) bool {
 	if ground, ok := term.(values.GroundTerm); ok {
 		return len(demand.Literals) == 1 && demand.Literals[0] == ground
 	}

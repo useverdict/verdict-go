@@ -1,6 +1,7 @@
-package pg
+package sqlplan
 
 import (
+	"regexp"
 	"slices"
 	"strings"
 
@@ -9,6 +10,10 @@ import (
 	"useverdict.dev/go/verdict/internal/sqllex"
 	"useverdict.dev/go/verdict/internal/values"
 )
+
+// RootTable is a host scope's proven physical table binding. Only sources
+// whose primary key carries the root query demand may read this outer tuple.
+type RootTable struct{ Schema, Table, PrimaryKey, Qualifier string }
 
 // ResolveRootTable validates a caller's table assertion against the compiled mappings.
 func ResolveRootTable(plan *engine.Plan, defaultSchema, table, reference, tag, physical string) (*RootTable, error) {
@@ -55,7 +60,7 @@ func identifierPart(value string, token sqllex.Token) (string, bool) {
 	text := value[token.Start:token.End]
 	switch token.Kind {
 	case sqllex.Word:
-		if !fragmentIdentifier.MatchString(text) {
+		if !ValidFragmentIdentifier(text) {
 			return "", false
 		}
 		text = sqllex.FoldIdentifier(text)
@@ -86,7 +91,7 @@ func (root *RootTable) keyPosition(source language.Source, tag, physical string)
 	return 0, false
 }
 
-func (r *renderer) elideRootSource(relation engine.Relation, source language.Source) bool {
+func (r *planner) elideRootSource(relation engine.Relation, source language.Source) bool {
 	outer := r.request.Outer
 	if outer == nil || outer.RootTable == nil || source.PrimaryKey == "" {
 		return false
@@ -95,3 +100,8 @@ func (r *renderer) elideRootSource(relation engine.Relation, source language.Sou
 	demand := r.demands[relation]
 	return ok && len(demand) > i && demand[i].Query == outer.Position+1
 }
+
+var fragmentIdentifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{M}\p{N}_$]*$`)
+
+// ValidFragmentIdentifier checks the unquoted identifier grammar used by dynamic columns.
+func ValidFragmentIdentifier(name string) bool { return fragmentIdentifier.MatchString(name) }

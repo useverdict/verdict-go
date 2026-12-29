@@ -3,7 +3,6 @@ package pg
 import (
 	"strings"
 	"testing"
-
 	"useverdict.dev/go/verdict/internal/values"
 )
 

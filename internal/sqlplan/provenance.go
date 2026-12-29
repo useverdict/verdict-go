@@ -1,10 +1,9 @@
-package pg
+package sqlplan
 
 import (
 	"slices"
 	"strings"
 	"unicode"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -19,7 +18,7 @@ type provenanceStep struct {
 type sqlArm struct {
 	sql        string
 	provenance []provenanceStep
-	scope      *selectScope
+	scope      *SelectBlock
 }
 
 func (arm sqlArm) render(label string) string {
@@ -122,14 +121,14 @@ func sharedSteps(arms []sqlArm) []provenanceStep {
 	return shared
 }
 
-type selectScope struct {
+type SelectBlock struct {
 	from       string
 	tests      []string
 	columns    []termSQL
 	provenance []provenanceStep
 }
 
-func (r *renderer) ruleArm(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]sqlArm) sqlArm {
+func (r *planner) ruleArm(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]sqlArm) sqlArm {
 	arm := r.rule(relation, clause, gate, arms)
 	arm.provenance = append(clauseSteps(clause), arm.provenance...)
 	return arm

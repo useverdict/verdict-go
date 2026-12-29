@@ -280,9 +280,11 @@ func TestCompileInlinesPolicyConstants(t *testing.T) {
 	compiler, err := postgres.NewSQLCompiler(postgres.SQLCompilerConfig{
 		Authorization: true,
 		Program: `@database("postgres")
-			@table("access", actor: "text", role: "text", active: "boolean", expiry: "bigint", resource: "text")
-			declare access(User, string, boolean, int, Document);
-			allow(actor, $action, resource) if access(actor, $role, $active, expiry, resource) and expiry > $current_unix_time;
+			@table("access", actor: "text", role: "text", active: "boolean")
+			declare access(User, string, boolean);
+			@table("access", actor: "text", expiry: "bigint", resource: "text")
+			declare expires(User, int, Document);
+			allow(actor, $action, resource) if access(actor, $role, $active) and expires(actor, expiry, resource) and expiry > $current_unix_time;
 			const $action = "read";
 			const $role = "owner's\\role";
 			const $active = true;

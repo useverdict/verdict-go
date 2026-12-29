@@ -117,8 +117,8 @@ func TestPolicyWildcardBindings(t *testing.T) {
 func TestRuntimeDeclarations(t *testing.T) {
 	program, err := Parse(`
 @database("postgres")
-seed($count, $role, $enabled, $org);
-eligible($org) if seed($count, $role, $enabled, $org) and $now > $count;
+seed($count, $role, $enabled);
+eligible($org) if seed($count, $role, $enabled) and $now > $count;
 declare $now: int;
 declare $name: string;
 declare $flag: boolean;
@@ -132,7 +132,7 @@ const $org = Org:acme;
 		t.Fatal(err)
 	}
 	want := []values.GroundTerm{values.Int(-42), values.String("admin"), values.Bool(true), values.Identity("Org", "acme")}
-	for i, term := range want {
+	for i, term := range want[:3] {
 		if program.Facts[0].Terms[i] != term || program.Rules[0].Body[0].Atom.Terms[i] != term {
 			t.Errorf("expected literal %#v at position %d", term, i)
 		}

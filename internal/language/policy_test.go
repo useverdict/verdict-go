@@ -176,3 +176,16 @@ func TestInvariantAndAssumeErrors(t *testing.T) {
 		})
 	}
 }
+
+func TestPredicateArity(t *testing.T) {
+	for _, source := range []string{
+		"@context declare empty();",
+		"wide(1,2,3,4);",
+		"empty() if seed(x);",
+		"result(x) if seed(x) and not empty();",
+	} {
+		if _, err := Parse(`@database("postgres") ` + source); err == nil || !strings.Contains(err.Error(), "arity") {
+			t.Errorf("expected arity error for %q, got %v", source, err)
+		}
+	}
+}

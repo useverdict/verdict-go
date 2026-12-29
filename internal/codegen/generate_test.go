@@ -608,6 +608,31 @@ func TestGeneratedTimestampPredicates(t *testing.T) {
 	}
 }
 
+func TestGeneratedTimestampBindings(t *testing.T) {
+	for _, mode := range []string{"specialized", "shared"} {
+		for _, physical := range []string{"timestamptz:s", "timestamptz:ms"} {
+			t.Run(mode+"/"+physical, func(t *testing.T) {
+				m, err := buildModel(goConfig{
+					SQLVariants: mode,
+					Queries:     []queryConfig{{Name: "Attributes", Query: "attr(doc, stamp)", Mode: "query"}},
+				}, `@database("postgres")
+@table("attributes", doc: "uuid", stamp: "`+physical+`") declare attr(Document, int);`)
+				if err != nil {
+					t.Fatal(err)
+				}
+				sql := m.Templates[m.Queries[0].Variants[0].Call.Index].SQL
+				scale := ""
+				if physical == "timestamptz:ms" {
+					scale = " * 1000"
+				}
+				if !strings.Contains(sql, "FLOOR(EXTRACT(EPOCH FROM ") || !strings.Contains(sql, `."stamp")`+scale+")::bigint AS t1_value") {
+					t.Fatalf("expected native epoch integer: %s", sql)
+				}
+			})
+		}
+	}
+}
+
 func TestSQLInlineLintConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	write := func(name, body string) {
@@ -877,6 +902,23 @@ go:
 	}
 }
 
+func TestWildcardActionsFromFoldedEqualityGroups(t *testing.T) {
+	m, err := buildModel(goConfig{
+		Authorize: map[string]resourceConfig{
+			"Document": {Actions: actions{All: true}, Operations: []string{"authorize"}},
+		},
+	}, `@database("postgres")
+@table("grants", actor: "text", action: "text", doc: "text") declare grant(User, string, Document);
+allow(u,a,d) if grant(u,a,d) and (a = "read" or a = "edit") and (d = Document:x or d = Document:y);
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := m.Resources[0].Actions; !slices.Equal(got, []string{"edit", "read"}) {
+		t.Fatalf("wildcard actions = %v, want edit and read", got)
+	}
+}
+
 func TestRecursiveInSubqueryLintConfiguration(t *testing.T) {
 	dir := t.TempDir()
 	configPath := filepath.Join(dir, "verdict.gen.yaml")
@@ -987,5 +1029,44 @@ go:
 	}
 	if err := Generate(configPath, true); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSharedAuthorizationPartitionsActionDependencies(t *testing.T) {
+	m, err := buildModel(goConfig{
+		SQLVariants: "shared",
+		Authorize: map[string]resourceConfig{
+			"Document": {Actions: actions{Explicit: []string{"read", "edit", "print", "share"}}, Operations: []string{"authorize"}},
+		},
+	}, `@database("postgres")
+@table("readers", actor: "text", doc: "text") declare reader(User, Document);
+@table("editors", actor: "text", doc: "text") declare editor(User, Document);
+@table("grants", actor: "text", action: "text", doc: "text") declare grant(User, string, Document);
+allow(u, "read", d) if reader(u, d);
+allow(u, "edit", d) if editor(u, d);
+allow(u, a, d) if grant(u, a, d);
+`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	variants := m.Resources[0].Variants
+	if len(variants) != 3 {
+		t.Fatalf("expected two literal routes and one shared route, got %d", len(variants))
+	}
+	for i, table := range []string{"readers", "editors"} {
+		sql := m.Templates[variants[i].Calls["authorize"].Index].SQL
+		if !strings.Contains(sql, table) || strings.Contains(sql, []string{"editors", "readers"}[i]) {
+			t.Fatalf("unexpected %s route: %s", table, sql)
+		}
+	}
+	open := variants[2].Calls["authorize"]
+	shared := m.Templates[open.Index]
+	slot := slices.Index(shared.ParameterOrigins, "query:1")
+	if slot < 0 || open.Args[slot] != "string(action)" || !slices.Equal(variants[2].SharedActions, []string{"print", "share"}) ||
+		!strings.Contains(shared.SQL, fmt.Sprintf("$%d", slot+1)) || strings.Contains(shared.SQL, "'print'") || strings.Contains(shared.SQL, "'share'") {
+		t.Fatalf("expected a parameterized action for both open routes: %+v, %+v", variants[2], shared)
+	}
+	if strings.Contains(shared.SQL, "readers") || strings.Contains(shared.SQL, "editors") {
+		t.Fatalf("unexpected open action route: %+v", shared)
 	}
 }

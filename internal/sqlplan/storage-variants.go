@@ -1,8 +1,7 @@
-package pg
+package sqlplan
 
 import (
 	"slices"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -16,7 +15,7 @@ type storageBranch struct {
 // splitStorage gives positive consumers a concrete producer for each storage
 // layout. The merged definition is still available for recursive references,
 // antijoins, and the query's result boundary.
-func (r *renderer) splitStorage(definitions []*engine.Definition, root engine.Relation, limit int) ([]*engine.Definition, error) {
+func (r *planner) splitStorage(definitions []*engine.Definition, root engine.Relation, limit int) ([]*engine.Definition, error) {
 	alternatives := make(map[engine.Relation][]engine.Relation)
 	var expanded []*engine.Definition
 	nextVariant := 0
@@ -108,7 +107,7 @@ func (r *renderer) splitStorage(definitions []*engine.Definition, root engine.Re
 	return slices.DeleteFunc(expanded, func(def *engine.Definition) bool { return !used[def.Relation] }), nil
 }
 
-func (r *renderer) expandStorageClause(clause engine.Clause, alternatives map[engine.Relation][]engine.Relation, limit int, emit func(engine.Clause)) bool {
+func (r *planner) expandStorageClause(clause engine.Clause, alternatives map[engine.Relation][]engine.Relation, limit int, emit func(engine.Clause)) bool {
 	joins := slices.Clone(clause.Joins)
 	attempts := 0
 	var visit func(int) bool
@@ -142,7 +141,7 @@ func (r *renderer) expandStorageClause(clause engine.Clause, alternatives map[en
 	return visit(0)
 }
 
-func (r *renderer) compatibleStorageJoins(joins []engine.Join) bool {
+func (r *planner) compatibleStorageJoins(joins []engine.Join) bool {
 	variables := make(map[string]string)
 	for _, join := range joins {
 		for i, term := range join.Terms {
@@ -178,7 +177,7 @@ func ReachablePhysicalTypes(plan *engine.Plan, request Request) map[string]map[s
 		if action, ok := plan.BoundAction(request.Query); ok && !slices.Contains(request.Parameterized, 1) {
 			definitions = plan.SelectAction(definitions, root, action)
 		}
-		definitions, _, _ = plan.SpecializeDemands(definitions, root, queryDemands(request))
+		definitions, _, _ = plan.SpecializeDemands(definitions, root, QueryDemands(request))
 	}
 	types := make(map[string]map[string]bool)
 	for _, definition := range definitions {

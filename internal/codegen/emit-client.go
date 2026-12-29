@@ -186,8 +186,8 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 			for i, actor := range r.Actors {
 				actors[i] = fmt.Sprintf("kind == %q", entity(actor))
 			}
-			actions := make([]string, len(r.Actions))
-			for i, action := range r.Actions {
+			actions := make([]string, len(v.SharedActions))
+			for i, action := range v.SharedActions {
 				actions[i] = "action == " + r.Name + goName(action)
 			}
 			p.line("case (%s) && (%s):", strings.Join(actors, " || "), strings.Join(actions, " || "))

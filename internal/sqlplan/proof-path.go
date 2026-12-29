@@ -1,10 +1,8 @@
-package pg
+package sqlplan
 
 import (
 	"encoding/json"
 	"fmt"
-	"strings"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -27,7 +25,7 @@ type ProofPathStep struct {
 }
 
 // mappedProofPath renders a typed ancestor admission and ranked finite path.
-func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine.Relation) (string, bool) {
+func (r *planner) mappedProofPath(definitions []*engine.Definition, root engine.Relation) (string, bool) {
 	graph, ok := r.describeProofDomain(definitions, root)
 	if !ok {
 		return "", false
@@ -64,7 +62,7 @@ func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine
 	guard := ""
 	if graph.wrapper != nil {
 		action := r.queryGround(1, graph.requestedAction).value
-		guard = " WHERE " + action + ` COLLATE "C" = ` + r.groundValue(graph.action, "program")
+		guard = " WHERE " + r.profile.collate(action) + " = " + r.groundValue(graph.action, "program")
 	}
 	names := r.plan.MappedNames()
 	nodes := allocateName(names, "verdict_proof_nodes")
@@ -75,10 +73,10 @@ func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine
 	recovery := allocateName(names, "verdict_proof_path")
 	table := func(source language.Source) string { return RelationName(source.Schema, source.Table) }
 	column := func(source language.Source, i int) string {
-		return "s." + Quote(source.Columns[i].Name) + ` COLLATE "C"`
+		return r.profile.collate("s." + Quote(source.Columns[i].Name))
 	}
 	projected := func(source language.Source, i int) string {
-		return "s." + Quote(source.Columns[i].Name) + `::text COLLATE "C"`
+		return r.profile.collate(r.profile.Cast("s."+Quote(source.Columns[i].Name), "text"))
 	}
 	edge := graph.walk.Edges
 	child, parent := column(edge, 0), column(edge, 1)
@@ -87,18 +85,14 @@ func (r *renderer) mappedProofPath(definitions []*engine.Definition, root engine
 	for _, grant := range graph.walk.Grants {
 		resource := column(grant, 1)
 		grantRows = append(grantRows, fmt.Sprintf("SELECT %s, %s FROM %s AS s WHERE %s = %s AND %s IN (SELECT node FROM %s)",
-			projected(grant, 1), literal(grant.Predicate), table(grant), column(grant, 0), actor, resource, nodes))
-	}
-	ctes := []string{
-		fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT %s FROM %s AS w JOIN %s AS s ON %s = w.node WHERE %s IS NOT NULL)`, nodes, node, guard, parentText, nodes, table(edge), child, parent),
-		fmt.Sprintf("%s(node, route) AS (%s)", grants, strings.Join(grantRows, " UNION ALL ")),
-		fmt.Sprintf("%s AS (SELECT 1 FROM %s LIMIT 1)", admitted, grants),
-		fmt.Sprintf("%s(node, depth) AS (SELECT node, 0 FROM %s UNION SELECT %s, d.depth + 1 FROM %s AS d JOIN %s AS s ON %s = d.node WHERE d.depth < (SELECT count(*) - 1 FROM %s) AND %s IN (SELECT node FROM %s))", distances, grants, childText, distances, table(edge), parent, nodes, child, nodes),
-		fmt.Sprintf("%s(node, depth) AS (SELECT node, min(depth) FROM %s GROUP BY node)", ranks, distances),
-		fmt.Sprintf("%s(node, path, depth) AS (SELECT r.node, ARRAY[r.node], r.depth FROM %s AS r WHERE r.node = %s UNION ALL SELECT next.node, p.path || next.node, next.depth FROM %s AS p CROSS JOIN LATERAL (SELECT r.node, r.depth FROM %s AS s JOIN %s AS r ON %s = r.node WHERE %s = p.node AND r.depth = p.depth - 1 ORDER BY r.node LIMIT 1) AS next)", recovery, ranks, node, recovery, table(edge), ranks, parent, child),
+			projected(grant, 1), r.literal(grant.Predicate), table(grant), column(grant, 0), actor, resource, nodes))
 	}
 	r.output.ProofPath = &path
-	return "WITH RECURSIVE " + strings.Join(ctes, ", ") + fmt.Sprintf(` SELECT COALESCE((SELECT jsonb_build_array(g.route, p.path)::text FROM %s AS p JOIN %s AS g ON p.node = g.node WHERE p.depth = 0 ORDER BY g.route COLLATE "C" LIMIT 1), '') AS proof_steps FROM %s`, recovery, grants, admitted), true
+	return r.profile.PathQuery(PathQuery{
+		Nodes: nodes, Grants: grants, Admitted: admitted, Distances: distances, Ranks: ranks, Recovery: recovery,
+		Node: node, Guard: guard, Edge: table(edge), Child: child, Parent: parent, ChildText: childText, ParentText: parentText,
+		GrantRows: grantRows,
+	}), true
 }
 
 // Decode reconstructs original source evidence from one admitted path.

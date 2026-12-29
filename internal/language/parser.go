@@ -95,7 +95,7 @@ func parse(text string, captureDocs bool) (Program, error) {
 	if err := program.resolveRuntimeTerms(p.facts); err != nil {
 		return Program{}, err
 	}
-	return program, nil
+	return normalize(program), nil
 }
 
 // ParseAtom reads one query or grounded fixture literal in program syntax.
@@ -203,6 +203,7 @@ func (p *parser) declaration(program *Program) {
 	}
 	p.require(")")
 	p.require(";")
+	p.checkArity(name, len(terms))
 	declaration := Context{Predicate: name, Terms: terms}
 	program.Declarations = append(program.Declarations, declaration)
 	if context {
@@ -273,13 +274,11 @@ func (p *parser) rule(program *Program) {
 		return
 	}
 	p.inBody = true
-	for _, body := range p.disjunction() {
-		rule := Rule{Index: index, Head: head, Body: body}
-		if p.captureDocs {
-			rule.Provenance = ruleProvenance(doc, head.Name, body)
-		}
-		program.Rules = append(program.Rules, rule)
+	rule := Rule{Index: index, Head: head, Body: []Goal{{alternatives: p.disjunction()}}}
+	if p.captureDocs {
+		rule.Provenance = &RuleProvenance{Doc: doc, head: head.Name}
 	}
+	program.Rules = append(program.Rules, rule)
 	p.inBody = false
 	p.take(";")
 }
@@ -287,11 +286,10 @@ func (p *parser) rule(program *Program) {
 func (p *parser) disjunction() [][]Goal {
 	var alternatives [][]Goal
 	for {
-		conjunction := [][]Goal{nil}
+		var conjunction []Goal
 		for {
-			var next [][]Goal
 			if p.take("(") {
-				next = p.disjunction()
+				conjunction = append(conjunction, Goal{alternatives: p.disjunction()})
 				p.require(")")
 			} else {
 				p.lookups = nil
@@ -299,20 +297,14 @@ func (p *parser) disjunction() [][]Goal {
 				if len(p.lookups) != 0 && goal.Negated {
 					p.fail("attribute access under negation requires an explicit helper predicate")
 				}
-				next = [][]Goal{append(p.lookups, goal)}
+				conjunction = append(conjunction, p.lookups...)
+				conjunction = append(conjunction, goal)
 			}
-			var product [][]Goal
-			for _, left := range conjunction {
-				for _, right := range next {
-					product = append(product, append(append([]Goal(nil), left...), right...))
-				}
-			}
-			conjunction = product
 			if !p.take("and") {
 				break
 			}
 		}
-		alternatives = append(alternatives, conjunction...)
+		alternatives = append(alternatives, conjunction)
 		if !p.take("or") {
 			return alternatives
 		}
@@ -352,7 +344,14 @@ func (p *parser) atom() values.Atom {
 		}
 	}
 	p.require(")")
+	p.checkArity(atom.Name, len(atom.Terms))
 	return atom
+}
+
+func (p *parser) checkArity(name string, arity int) {
+	if p.err == nil {
+		p.err = ValidateArity(name, arity)
+	}
 }
 
 func (p *parser) term(allowWildcard bool) values.Term {

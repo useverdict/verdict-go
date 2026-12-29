@@ -23,6 +23,13 @@ func ruleProvenance(doc, head string, body []Goal) *RuleProvenance {
 	goals := make([]string, len(body))
 	for i, goal := range body {
 		name := describeCall(goal.Atom.Name, goal.Atom.Terms)
+		if len(goal.Literals) != 0 {
+			choices := make([]string, len(goal.Literals))
+			for i, lit := range goal.Literals {
+				choices[i] = DescribeTerm(goal.Left) + " = " + DescribeTerm(lit)
+			}
+			name = "(" + strings.Join(choices, " or ") + ")"
+		}
 		if goal.Comparison != "" {
 			name = DescribeTerm(goal.Left) + " " + goal.Comparison + " " + DescribeTerm(goal.Right)
 		}

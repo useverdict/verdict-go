@@ -3,10 +3,10 @@ package pg
 import (
 	"fmt"
 	"maps"
-	"math"
 	"slices"
 	"strconv"
 	"strings"
+	"useverdict.dev/go/verdict/internal/sqlplan"
 
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
@@ -51,8 +51,8 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 	}
 	key := shape(request)
-	request.contextUUIDTags, request.filterContextUUIDTags = c.contextUUIDShape(request)
-	for _, tag := range slices.Sorted(maps.Keys(request.contextUUIDTags)) {
+	request.ContextUUIDTags, request.FilterContextUUIDTags = c.contextUUIDShape(request)
+	for _, tag := range slices.Sorted(maps.Keys(request.ContextUUIDTags)) {
 		key += fmt.Sprintf("/context-uuid:%q", tag)
 	}
 	if request.Mode != Proof {
@@ -101,7 +101,7 @@ func (c *Compiler) VerifyFragment(sql string, start, parameters int) error {
 func (t template) bind(request Request) (Statement, error) {
 	result := t.statement
 	result.Parameters = make([]any, len(t.slots))
-	var contextRows map[contextInput][]values.Fact
+	var contextRows map[sqlplan.ContextInput][]values.Fact
 	for i, slot := range t.slots {
 		var term values.GroundTerm
 		switch slot.origin {
@@ -111,19 +111,19 @@ func (t template) bind(request Request) (Statement, error) {
 		case "query":
 			term = request.Query.Terms[slot.index].(values.GroundTerm)
 		case "context-array":
-			input := contextInput{relation: engine.Relation{Name: slot.key, Arity: slot.arity}, filter: slot.filter}
+			input := sqlplan.ContextInput{Relation: engine.Relation{Name: slot.key, Arity: slot.arity}, Filter: slot.filter}
 			rows, found := contextRows[input]
 			if !found {
 				if contextRows == nil {
-					contextRows = make(map[contextInput][]values.Fact)
+					contextRows = make(map[sqlplan.ContextInput][]values.Fact)
 				}
-				rows = input.rows(request.Context)
+				rows = input.Rows(request.Context)
 				contextRows[input] = rows
 			}
-			result.Parameters[i] = contextColumn(rows, slot.position, slot.encoding)
+			result.Parameters[i] = sqlplan.ContextColumn(rows, slot.position, slot.encoding)
 			continue
 		case "candidate-array":
-			result.Parameters[i] = candidateColumn(request.Candidates, slot.key == "tag", result.UUIDCandidates)
+			result.Parameters[i] = sqlplan.CandidateColumn(request.Candidates, slot.key == "tag", result.UUIDCandidates)
 			continue
 		case "runtime":
 			term = request.Runtime[slot.key]
@@ -173,7 +173,7 @@ func shape(request Request) string {
 	if actor := request.OuterActor; actor != nil {
 		fmt.Fprintf(&key, "/outer-actor:%q:%q:%q", actor.Reference, actor.Tag, actor.Physical)
 	}
-	fmt.Fprintf(&key, "/poly:%v/%d/%t/%d", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds, request.ContextIDs)
+	fmt.Fprintf(&key, "/poly:%v/%d/%t/%d/%t", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds, request.ContextIDs, request.NativeBindings)
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
 	}
@@ -199,10 +199,10 @@ func shape(request Request) string {
 		key.WriteString("/request-context")
 	}
 	if len(request.Candidates) > 0 {
-		tag := candidateTag(request.Candidates)
+		tag := sqlplan.CandidateTag(request.Candidates)
 		fmt.Fprintf(&key, "/c%q", tag)
 		if tag == "integer" {
-			key.WriteString(integerCandidateType(request.Candidates))
+			key.WriteString(sqlplan.IntegerCandidateType(request.Candidates))
 		}
 	}
 	// The SQL embeds each runtime term's type but binds its value at execution.
@@ -210,13 +210,4 @@ func shape(request Request) string {
 		fmt.Fprintf(&key, "/b%q:%q", name, request.Runtime[name].Tag())
 	}
 	return key.String()
-}
-
-func integerCandidateType(candidates []values.GroundTerm) string {
-	for _, c := range candidates {
-		if n := c.IntValue(); n < math.MinInt32 || n > math.MaxInt32 {
-			return "bigint"
-		}
-	}
-	return "integer"
 }

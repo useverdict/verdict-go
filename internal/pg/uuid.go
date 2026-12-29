@@ -3,24 +3,13 @@ package pg
 import (
 	"strconv"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/sqllex"
 )
 
-func (term termSQL) nativeBound(physical string) string {
-	if physical == term.physical && term.native != "" {
-		return term.native
-	}
-	if physical == "uuid" && term.parameter != "" {
-		return term.parameter + "::uuid"
-	}
-	return nativeBound(term.value, physical)
-}
-
 // A bind slot has one PostgreSQL type across the entire statement. UUID probes
 // can use a native bind only if every use accepts the canonical UUID or NULL.
-func (r *renderer) bindUUIDParameters(query string) string {
+func (r *emitter) bindUUIDParameters(query string) string {
 	if len(r.output.Parameters) == 0 || !strings.Contains(query, "::uuid") {
 		return query
 	}
@@ -34,7 +23,7 @@ func (r *renderer) bindUUIDParameters(query string) string {
 	)
 	var probes []uuidUse
 	uses := make([]uint8, len(r.output.Parameters))
-	startParameter := max(1, r.request.Start)
+	startParameter := max(1, r.offset)
 	for token := range sqllex.Tokens(query) {
 		if token.Kind != sqllex.Parameter {
 			continue
@@ -76,11 +65,11 @@ func (r *renderer) bindUUIDParameters(query string) string {
 }
 
 // A rendered producer may be inlined away after allocating a bind slot.
-func (r *renderer) removeUnusedParameters(query string) string {
+func (r *emitter) removeUnusedParameters(query string) string {
 	if len(r.output.Parameters) == 0 {
 		return query
 	}
-	start := max(1, r.request.Start)
+	start := max(1, r.offset)
 	indexes := make([]int, len(r.output.Parameters))
 	readSlot := func(token sqllex.Token) int {
 		index, _ := strconv.Atoi(query[token.Start+1 : token.End])

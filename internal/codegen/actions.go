@@ -56,6 +56,18 @@ func (b *builder) actionDomain(term values.Term, rules []language.Rule, index in
 			if goal.Negated {
 				continue
 			}
+			if len(goal.Literals) != 0 {
+				if v, ok := goal.Left.(values.Variable); ok && v.Name == variable.Name {
+					allowed := actionSet{Literals: make(map[string]bool)}
+					for _, literal := range goal.Literals {
+						if literal.Tag() == "string" {
+							allowed.Literals[literal.Text()] = true
+						}
+					}
+					domain = intersectActions(domain, allowed)
+				}
+				continue
+			}
 			if goal.Comparison != "" {
 				if goal.Comparison == "=" {
 					for _, terms := range [][2]values.Term{{goal.Left, goal.Right}, {goal.Right, goal.Left}} {

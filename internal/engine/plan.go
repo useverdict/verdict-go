@@ -124,10 +124,18 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		definition.Sources = append(definition.Sources, source)
 	}
 	for _, context := range program.Context {
+		if err := ValidateArity(context.Predicate, len(context.Terms)); err != nil {
+			return nil, err
+		}
 		definition := declare(Relation{Name: context.Predicate, Arity: len(context.Terms)})
 		definition.Context = append(definition.Context, context)
 	}
 	for _, rule := range program.Rules {
+		if !rule.Synthetic {
+			if err := ValidateArity(rule.Head.Name, len(rule.Head.Terms)); err != nil {
+				return nil, err
+			}
+		}
 		if authorization && slices.ContainsFunc(rule.Body, func(goal language.Goal) bool { return goal.Atom.Name == "authorize" }) {
 			return nil, Invalid("reserved-predicate", "authorize cannot be used in an authorization rule body")
 		}
@@ -142,6 +150,9 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		definition.Facts = append(definition.Facts, fact)
 	}
 	for _, declaration := range program.Declarations {
+		if err := ValidateArity(declaration.Predicate, len(declaration.Terms)); err != nil {
+			return nil, err
+		}
 		id := Relation{Name: declaration.Predicate, Arity: len(declaration.Terms)}
 		definition := plan.definitions[id]
 		if definition == nil || !coveredDeclaration(definition, declaration) {
@@ -151,6 +162,14 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 	for _, definition := range declared {
 		for _, rule := range definition.Rules {
 			for _, goal := range rule.Body {
+				if len(goal.Literals) != 0 {
+					continue
+				}
+				if goal.Comparison == "" && !goal.Synthetic {
+					if err := ValidateArity(goal.Atom.Name, len(goal.Atom.Terms)); err != nil {
+						return nil, err
+					}
+				}
 				if goal.Comparison == "" && plan.definitions[Of(goal.Atom)] == nil {
 					return nil, Invalid("undefined-predicate", "undefined predicate %s/%d", goal.Atom.Name, len(goal.Atom.Terms))
 				}
@@ -181,6 +200,9 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 			clause, err := lowerClause(rule)
 			if err != nil {
 				return nil, err
+			}
+			if rule.Synthetic && len(clause.Unbound) != 0 {
+				return nil, Invalid("unbound-output", "disjunction in rule %d requires a bound variable", rule.Index)
 			}
 			definition.Clauses = append(definition.Clauses, clause)
 		}
@@ -275,14 +297,22 @@ func (p *Plan) ValidateContext(facts []values.Fact, authorization bool) error {
 	return nil
 }
 
+// ValidateArity reports invalid argument counts for programmatic inputs.
+func ValidateArity(name string, arity int) error {
+	if err := language.ValidateArity(name, arity); err != nil {
+		return Invalid("invalid-arity", "%v", err)
+	}
+	return nil
+}
+
 // ValidateSource checks identifier and physical storage restrictions.
 func ValidateSource(source language.Source) error {
 	names := []string{source.Predicate, source.Table}
 	if source.Schema != "" {
 		names = append(names, source.Schema)
 	}
-	if len(source.Columns) == 0 {
-		return Invalid("invalid-source", "%s requires at least one mapped column", source.Predicate)
+	if err := ValidateArity(source.Predicate, len(source.Columns)); err != nil {
+		return err
 	}
 	for _, column := range source.Columns {
 		names = append(names, column.Name)
@@ -437,6 +467,9 @@ func isBound(term values.Term, bound map[string]bool) bool {
 }
 
 func validateFact(fact values.Fact) error {
+	if err := ValidateArity(fact.Name, len(fact.Terms)); err != nil {
+		return err
+	}
 	for _, term := range fact.Terms {
 		if err := term.Validate(); err != nil {
 			return Invalid("invalid-term", "%s: %v", fact.Name, err)
@@ -509,7 +542,7 @@ func (p *Plan) PositiveProof(root Relation) bool {
 	for _, definition := range p.Reachable(root) {
 		for _, rule := range definition.Rules {
 			for _, goal := range rule.Body {
-				if goal.Negated || goal.Comparison != "" {
+				if goal.Negated || goal.Comparison != "" || len(goal.Literals) != 0 {
 					return false
 				}
 			}

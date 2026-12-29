@@ -1,10 +1,9 @@
-package pg
+package sqlplan
 
 import (
 	"fmt"
 	"slices"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -14,6 +13,7 @@ import (
 // resource. The domain itself contains typed nodes only, so distinct evidence
 // paths cannot enlarge its recursive state.
 type proofDomain struct {
+	syntax   ScalarSyntax
 	walk     engine.GrantWalk
 	nodes    string
 	admitted string
@@ -28,7 +28,7 @@ type mappedProofGraph struct {
 	wrapper                 *engine.Definition
 }
 
-func (r *renderer) describeProofDomain(definitions []*engine.Definition, root engine.Relation) (mappedProofGraph, bool) {
+func (r *planner) describeProofDomain(definitions []*engine.Definition, root engine.Relation) (mappedProofGraph, bool) {
 	if !r.proof || r.request.Fragment || len(r.request.Context) != 0 || len(r.request.Candidates) != 0 {
 		return mappedProofGraph{}, false
 	}
@@ -76,7 +76,7 @@ func (r *renderer) describeProofDomain(definitions []*engine.Definition, root en
 	return mappedProofGraph{walk, actor, node, action, requestedAction, nodePosition, wrapper}, true
 }
 
-func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root engine.Relation, reserved map[string]bool) []string {
+func (r *planner) prepareProofDomain(definitions []*engine.Definition, root engine.Relation, reserved map[string]bool) []string {
 	graph, ok := r.describeProofDomain(definitions, root)
 	if !ok {
 		return nil
@@ -84,6 +84,7 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 	walk, actor, node := graph.walk, graph.actor, graph.node
 	nodePosition := graph.nodePosition
 	domain := proofDomain{
+		syntax:   r.profile.ScalarSyntax,
 		walk:     walk,
 		nodes:    allocateName(reserved, "verdict_proof_nodes"),
 		admitted: allocateName(reserved, "verdict_proof_admitted"),
@@ -94,15 +95,19 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 	filter := ""
 	if root.Arity == 3 {
 		requested := r.queryGround(1, graph.requestedAction).value
-		filter = ` WHERE ` + requested + ` COLLATE "C" = ` + r.groundValue(graph.action, "program")
+		filter = ` WHERE ` + r.profile.collate(requested) + " = " + r.groundValue(graph.action, "program")
 	}
 	edge := walk.Edges
-	walkSQL := fmt.Sprintf(`%s(node) AS (SELECT %s COLLATE "C"%s UNION SELECT e.%s::text COLLATE "C" FROM %s AS w JOIN %s AS e ON e.%s COLLATE "C" = w.node WHERE e.%s IS NOT NULL)`,
-		domain.nodes, start, filter, Quote(edge.Columns[1].Name), domain.nodes, RelationName(edge.Schema, edge.Table), Quote(edge.Columns[0].Name), Quote(edge.Columns[1].Name))
+	parent := "e." + Quote(edge.Columns[1].Name)
+	child := "e." + Quote(edge.Columns[0].Name)
+	walkSQL := fmt.Sprintf("%s(node) AS (SELECT %s%s UNION SELECT %s FROM %s AS w JOIN %s AS e ON %s = w.node WHERE %s IS NOT NULL)",
+		domain.nodes, r.profile.collate(start), filter, r.profile.collate(r.profile.Cast(parent, "text")), domain.nodes, RelationName(edge.Schema, edge.Table), r.profile.collate(child), parent)
 	grants := make([]string, 0, len(walk.Grants))
 	for _, grant := range walk.Grants {
-		grants = append(grants, fmt.Sprintf(`EXISTS (SELECT 1 FROM %s AS g WHERE g.%s COLLATE "C" = %s AND g.%s COLLATE "C" = w.node)`,
-			RelationName(grant.Schema, grant.Table), Quote(grant.Columns[0].Name), domain.actor, Quote(grant.Columns[1].Name)))
+		actor := r.profile.collate("g." + Quote(grant.Columns[0].Name))
+		node := r.profile.collate("g." + Quote(grant.Columns[1].Name))
+		grants = append(grants, fmt.Sprintf("EXISTS (SELECT 1 FROM %s AS g WHERE %s = %s AND %s = w.node)",
+			RelationName(grant.Schema, grant.Table), actor, domain.actor, node))
 	}
 	return []string{walkSQL, fmt.Sprintf("%s AS (SELECT 1 FROM %s AS w WHERE %s LIMIT 1)", domain.admitted, domain.nodes, strings.Join(grants, " OR "))}
 }
@@ -112,7 +117,7 @@ func (r *renderer) prepareProofDomain(definitions []*engine.Definition, root eng
 // stored edges and grants.
 func (d *proofDomain) sourceTests(source language.Source) []string {
 	inDomain := func(column language.Column) string {
-		return fmt.Sprintf(`%s COLLATE "C" IN (SELECT node FROM %s)`, Quote(column.Name), d.nodes)
+		return fmt.Sprintf(`%s IN (SELECT node FROM %s)`, d.syntax.collate(Quote(column.Name)), d.nodes)
 	}
 	admitted := "EXISTS (SELECT 1 FROM " + d.admitted + ")"
 	if source.Predicate == d.walk.Edges.Predicate && len(source.Columns) == 2 {
@@ -120,7 +125,7 @@ func (d *proofDomain) sourceTests(source language.Source) []string {
 	}
 	for _, grant := range d.walk.Grants {
 		if source.Predicate == grant.Predicate && len(source.Columns) == 2 {
-			return []string{admitted, Quote(source.Columns[0].Name) + ` COLLATE "C" = ` + d.actor, inDomain(source.Columns[1])}
+			return []string{admitted, d.syntax.collate(Quote(source.Columns[0].Name)) + " = " + d.actor, inDomain(source.Columns[1])}
 		}
 	}
 	return nil

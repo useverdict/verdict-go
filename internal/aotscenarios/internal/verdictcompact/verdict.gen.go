@@ -266,26 +266,34 @@ func decodeIdentityWorkspaceSlug(term verdicttypes.GroundTerm) (string, error) {
 	return string(term.Text()), nil
 }
 
-//go:embed sql/document_authorize.gen.sql
+//go:embed sql/document_authorize_2.gen.sql
 var templateSQL0 string
 
-//go:embed sql/document_enumerate.gen.sql
+//go:embed sql/document_enumerate_2.gen.sql
 var templateSQL1 string
 
-//go:embed sql/query_documents.gen.sql
+//go:embed sql/document_authorize.gen.sql
 var templateSQL2 string
 
-//go:embed sql/query_has_container.gen.sql
+//go:embed sql/document_enumerate.gen.sql
 var templateSQL3 string
 
-//go:embed sql/query_containers.gen.sql
+//go:embed sql/query_documents.gen.sql
 var templateSQL4 string
+
+//go:embed sql/query_has_container.gen.sql
+var templateSQL5 string
+
+//go:embed sql/query_containers.gen.sql
+var templateSQL6 string
 var templates = []aot.Template{
-	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:2", "query-tag:0", "query:0", "query:1"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query-tag:0", "query:0", "query:1"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query-tag:0", "query:0", "query-tag:1", "query:1"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:2", "query-tag:0", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query:2", "query-tag:0", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL5), ParameterOrigins: []string{"query-tag:0", "query:0", "query-tag:1", "query:1"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL6), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
 }
 var tables = []aot.Table{
 	{Schema: "public", Table: "poly_team_grants", WhereSQL: "", Columns: []aot.Column{
@@ -407,8 +415,10 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	}
 	_ = resourceID
 	switch {
-	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentView || action == DocumentEdit):
-		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(resourceID), "identity:" + kind, actorID, string(action)})
+	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentView):
+		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(resourceID), "identity:" + kind, actorID})
+	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentEdit):
+		return aot.Check(ctx, r.c.db, templates[2], []any{aot.UUIDParameter(resourceID), "identity:" + kind, actorID})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
@@ -459,8 +469,14 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 	}
 	_ = actorID
 	switch {
-	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentView || action == DocumentEdit):
-		result, limited, err = aot.Read(ctx, r.c.db, templates[1], []any{"identity:" + kind, actorID, string(action)}, call.limit, decodeDocumentResource)
+	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentView):
+		result, limited, err = aot.Read(ctx, r.c.db, templates[1], []any{"identity:" + kind, actorID}, call.limit, decodeDocumentResource)
+		if err == nil && limited && call.throw {
+			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
+		}
+		return result, limited && call.truncate, err
+	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentEdit):
+		result, limited, err = aot.Read(ctx, r.c.db, templates[3], []any{"identity:" + kind, actorID}, call.limit, decodeDocumentResource)
 		if err == nil && limited && call.throw {
 			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
@@ -530,7 +546,7 @@ func (c client) Documents(ctx context.Context, inputSubject EntityRef, opts ...C
 		return nil, fmt.Errorf("unsupported entity type %q for Subject", kindSubject)
 	}
 	kindSubject = "identity:" + kindSubject
-	rows, truncated, err := aot.Read(ctx, c.db, templates[2], []any{kindSubject, valueSubject}, call.limit, decodeDocumentsRow)
+	rows, truncated, err := aot.Read(ctx, c.db, templates[4], []any{kindSubject, valueSubject}, call.limit, decodeDocumentsRow)
 	if err == nil && truncated && call.throw {
 		return nil, &verdicttypes.QueryLimitExceededError{Limit: call.limit}
 	}
@@ -566,7 +582,7 @@ func (c client) HasContainer(ctx context.Context, inputSubject EntityRef, inputG
 		return false, fmt.Errorf("unsupported entity type %q for Group", kindGroup)
 	}
 	kindGroup = "identity:" + kindGroup
-	return aot.Check(ctx, c.db, templates[3], []any{kindSubject, valueSubject, kindGroup, valueGroup})
+	return aot.Check(ctx, c.db, templates[5], []any{kindSubject, valueSubject, kindGroup, valueGroup})
 }
 func decodeContainersRow(rows aot.Rows) (EntityRef, error) {
 	var zero EntityRef
@@ -612,7 +628,7 @@ func (c client) Containers(ctx context.Context, inputSubject EntityRef, opts ...
 		return nil, fmt.Errorf("unsupported entity type %q for Subject", kindSubject)
 	}
 	kindSubject = "identity:" + kindSubject
-	rows, truncated, err := aot.Read(ctx, c.db, templates[4], []any{kindSubject, valueSubject}, call.limit, decodeContainersRow)
+	rows, truncated, err := aot.Read(ctx, c.db, templates[6], []any{kindSubject, valueSubject}, call.limit, decodeContainersRow)
 	if err == nil && truncated && call.throw {
 		return nil, &verdicttypes.QueryLimitExceededError{Limit: call.limit}
 	}

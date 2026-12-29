@@ -17,7 +17,7 @@ WITH "container"(t0_tag, "subject", t1_tag, "group") AS (
   WHERE poly_service_grants_row."subject" IS NOT NULL
   AND poly_service_grants_row."container" IS NOT NULL
 )
-SELECT DISTINCT 'identity:Document'::text AS t0_tag, (root."document")::text COLLATE "C" AS t0_value
+SELECT DISTINCT 'identity:Document'::text AS t0_tag, root."document" AS t0_value
 FROM (
   SELECT container_row.t0_tag, container_row."subject", team_document_row."document"
   FROM "container" AS container_row
