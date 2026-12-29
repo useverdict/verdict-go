@@ -286,8 +286,9 @@ func TestVerifyTablesVarcharCollationAndTypeMismatches(t *testing.T) {
 			client, err := verdict.NewGeneralClient(verdict.Config{
 				Backend: backend,
 				Program: `@database("postgres")
-					@table("checked", nd_vc: "` + mappingType + `", fixed: "` + mappingType + `", status: "` + mappingType + `", num: "` + mappingType + `")
-					declare checked(a: string, b: string, c: string, d: string);`,
+					@table("checked", nd_vc: "` + mappingType + `", fixed: "` + mappingType + `", status: "` + mappingType + `") declare checked(a: string, b: string, c: string);
+					@table("checked", num: "` + mappingType + `")
+					declare checked_number(d: string);`,
 			})
 			if err != nil {
 				t.Fatal(err)

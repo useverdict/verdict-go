@@ -64,19 +64,21 @@ const hierarchyProgram = `@database("postgres")
 	declare $org_id: Organization;
 	@table("folders", id:"uuid", parent:"uuid") @where(deleted_at == null)
 	declare parent(child: Folder, folder: Folder);
-	@table("shares", actor:"uuid", folder:"uuid", role:"text", org:"uuid") @where(deleted_at == null)
-	declare share(user: User, folder: Folder, role: string, org: Organization);
-	@table("group_shares", team:"uuid", folder:"uuid", role:"text", org:"uuid")
-	declare team_share(team: Team, folder: Folder, role: string, org: Organization);
+	@table("shares", actor:"uuid", folder:"uuid", role:"text") @where(deleted_at == null)
+	declare share(user: User, folder: Folder, role: string);
+	@table("group_shares", team:"uuid", folder:"uuid", role:"text")
+	declare team_share(team: Team, folder: Folder, role: string);
+	@table("shares", folder:"uuid", org:"uuid") @where(deleted_at == null) declare share_org(Folder, Organization);
+	@table("group_shares", folder:"uuid", org:"uuid") declare team_org(Folder, Organization);
 	@table("members", actor:"uuid", team:"uuid") declare member(user: User, team: Team);
 	@table("suspended", actor:"uuid") declare is_suspended(user: User);
 	@table("blocked", actor:"uuid", folder:"uuid") declare blocked(user: User, folder: Folder);
 	role_grants("editor","can_edit");
 	role_grants("editor","can_view");
 	role_grants("viewer","can_view");
-	granted(u,f,a) if share(u,f,r,$org_id) and role_grants(r,a);
-	granted(u,f,a) if member(u,t) and team_share(t,f,r,$org_id) and role_grants(r,a);
-	allow(u,"can_view",f) if share(u,f,"folder_viewer",$org_id);
+	granted(u,f,a) if share(u,f,r) and share_org(f,$org_id) and role_grants(r,a);
+	granted(u,f,a) if member(u,t) and team_share(t,f,r) and team_org(f,$org_id) and role_grants(r,a);
+	allow(u,"can_view",f) if share(u,f,"folder_viewer") and share_org(f,$org_id);
 	deny(u: User,_,_) if is_suspended(u);
 	deny(u,_,f) if blocked(u,f);
 `

@@ -306,6 +306,29 @@ type TableMismatchIssue = verdicttypes.TableMismatchIssue`)
 	for _, r := range m.Resources {
 		emitResource(&p, m, r)
 	}
+	if slices.ContainsFunc(m.Queries, func(q customQuery) bool {
+		return slices.ContainsFunc(q.Outputs, func(field parameter) bool { return field.Tag == "boolean" })
+	}) {
+		p.line(`// pgx requires a bool destination for binary PostgreSQL booleans.
+type booleanRows struct {
+	aot.Rows
+	positions []int
+}
+
+func (r booleanRows) Scan(dest ...any) error {
+	values := make([]bool, len(r.positions))
+	text := make([]*string, len(r.positions))
+	for i, pos := range r.positions {
+		text[i] = dest[pos].(*string)
+		dest[pos] = &values[i]
+	}
+	if err := r.Rows.Scan(dest...); err != nil { return err }
+	for i, value := range values {
+		*text[i] = strconv.FormatBool(value)
+	}
+	return nil
+}`)
+	}
 	for _, q := range m.Queries {
 		emitQuery(&p, m, q)
 	}
@@ -737,9 +760,18 @@ func emitEntityRefs(p *printer, m *model) {
 
 func emitDecoder(p *printer, m *model, name, typ string, output []parameter) {
 	p.line(`func %s(rows aot.Rows) (%s, error) {
-		var zero %s
-		terms, err := aot.DecodeTerms(rows, %d)
-		if err != nil { return zero, err }`, name, typ, typ, len(output))
+		var zero %s`, name, typ, typ)
+	var booleans []string
+	for i, field := range output {
+		if field.Tag == "boolean" {
+			booleans = append(booleans, strconv.Itoa(2*i+1))
+		}
+	}
+	if len(booleans) > 0 {
+		p.line("rows = booleanRows{Rows: rows, positions: []int{%s}}", strings.Join(booleans, ", "))
+	}
+	p.line(`terms, err := aot.DecodeTerms(rows, %d)
+		if err != nil { return zero, err }`, len(output))
 	for i, field := range output {
 		if field.Tag == entityUnion {
 			p.line("var value%d EntityRef; switch terms[%d].Tag() {", i, i)

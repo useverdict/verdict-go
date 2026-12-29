@@ -5,7 +5,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/sqllex"
 )
 

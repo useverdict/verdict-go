@@ -1,6 +1,9 @@
 -- Parameters: ["alice"]
 
-SELECT DISTINCT 'identity:Team'::text COLLATE "C" AS t0_tag, s."team_id"::text COLLATE "C" AS t0_value
-FROM "visible_memberships" AS s
-WHERE s."team_id" IS NOT NULL
-AND s."user_id" = $1::text
+SELECT 'identity:Team'::text AS t0_tag, member_row.c1 AS t0_value
+FROM (
+  SELECT DISTINCT visible_memberships_row."team_id"::text COLLATE "C"
+  FROM "visible_memberships" AS visible_memberships_row
+  WHERE visible_memberships_row."user_id" = $1::text
+  AND visible_memberships_row."team_id" IS NOT NULL
+) AS member_row(c1)

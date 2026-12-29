@@ -5,7 +5,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -34,14 +33,16 @@ func TestSpecializeRuntimeAndOrdering(t *testing.T) {
 	c := specializationCompiler(t, `
 		declare $org_id: Organization;
 		declare $team_role: string;
-		@table("documents", owner: "uuid", id: "uuid", org: "uuid", distance: "integer", depth: "bigint")
-		declare document(user: User, doc: Document, org: Organization, distance: int, depth: int);
+		@table("documents", owner: "uuid", id: "uuid", org: "uuid")
+		declare document(user: User, doc: Document, org: Organization);
+		@table("documents", id: "uuid", distance: "integer", depth: "bigint")
+		declare limits(doc: Document, distance: int, depth: int);
 		@table("teams", member: "uuid", id: "uuid", role: "text")
 		declare team(user: User, team: Team, role: string);
 		@table("suspended", id: "uuid") declare suspended(user: User);
-		allow(u, "read", d) if document(u, d, $org_id, distance, depth) and distance < depth;
+		allow(u, "read", d) if document(u, d, $org_id) and limits(d, distance, depth) and distance < depth;
 		allow(u, "read", t) if team(u, t, $team_role);
-		allow(u, "edit", d) if document(u, d, $org_id, _, _) and team(u, _, $team_role);
+		allow(u, "edit", d) if document(u, d, $org_id) and team(u, _, $team_role);
 		deny(u: User, _, _) if suspended(u);`)
 	req := authorizationRequest("read", "Document", "b")
 	req.Runtime = map[string]values.GroundTerm{"org_id": values.Identity("Organization", "org")}
@@ -49,7 +50,7 @@ func TestSpecializeRuntimeAndOrdering(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `documents_row."org" = $3::uuid`, `documents_row."distance" < documents_row."depth"`} {
+	for _, want := range []string{`"owner" = $1::uuid`, `"suspended"`, `document_row."org" = $3::uuid`, `limits_row."distance" < limits_row."depth"`} {
 		if !strings.Contains(stmt.SQL, want) {
 			t.Errorf("missing %s in %s", want, stmt.SQL)
 		}
@@ -108,7 +109,7 @@ func TestSpecializeForwardedAction(t *testing.T) {
 			t.Errorf("%s parameter origins: %v", action, stmt.Origins)
 		}
 		for _, tag := range []string{"identity:Folder", "identity:User", "string"} {
-			if strings.Contains(stmt.SQL, literal(tag)+" = "+literal(tag)) {
+			if strings.Contains(stmt.SQL, cast(stringLiteral(tag), "text")+" = "+cast(stringLiteral(tag), "text")) {
 				t.Errorf("redundant %s tag in %s", tag, stmt.SQL)
 			}
 		}
@@ -125,18 +126,19 @@ func TestSpecializeDeclaredScalarTypes(t *testing.T) {
 	c := specializationCompiler(t, `
 		declare $org: Organization;
 		declare $limit: int;
-		@table("members", id: "uuid", rank: "integer", name: "text", active: "boolean")
-		declare member(u: User, rank: int, name: string, active: boolean);
-		allow(u, "read", $org) if member(u, _, _, _);
-		allow(u, "read", Folder:one) if member(u, n, name, active) and n < $limit and name >= "a" and active > false;`)
+		@table("members", id: "uuid", rank: "integer", name: "text")
+		declare member(u: User, rank: int, name: string);
+		@table("members", id: "uuid", active: "boolean") declare status(User, boolean);
+		allow(u, "read", $org) if member(u, _, _);
+		allow(u, "read", Folder:one) if member(u, n, name) and status(u, active) and n < $limit and name >= "a" and active > false;`)
 	req := authorizationRequest("read", "Folder", "one")
 	req.Runtime = map[string]values.GroundTerm{"limit": values.Int(2)}
 	stmt, err := c.Prepare(req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, `members_row."rank" < `) ||
-		!strings.Contains(stmt.SQL, `members_row."name"::text COLLATE "C" >= `) || !strings.Contains(stmt.SQL, `members_row."active" > `) {
+	if stmt.ComparisonValidation || !strings.Contains(stmt.SQL, `member_row."rank" < `) ||
+		!strings.Contains(stmt.SQL, `member_row."name" COLLATE "C" >= `) || !strings.Contains(stmt.SQL, `status_row."active" > `) {
 		t.Fatal(stmt.SQL)
 	}
 }
@@ -165,7 +167,7 @@ func TestRecursiveDemands(t *testing.T) {
 		t.Run(physical, func(t *testing.T) {
 			typ := "Folder"
 			req := authorizationRequest("read", typ, "folder")
-			if numeric(physical) {
+			if physical == "integer" || physical == "bigint" {
 				typ = "int"
 				req.Query.Terms[2] = values.Int(42)
 			}
@@ -266,5 +268,23 @@ func TestPermissionRecursionStrata(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestRoleWalk(t *testing.T) {
+	c := specializationCompiler(t, `
+		@table("grants", actor:"uuid", role:"text", folder:"uuid") declare grant(User, string, Folder);
+		@table("edges", child:"uuid", parent:"uuid") declare edge(Folder, Folder);
+		access(u,r,f) if grant(u,r,f);
+		access(u,r,f) if edge(f,p) and access(u,r,p);
+		allow(u,"read",f) if access(u,"viewer",f);`)
+	stmt, err := c.Prepare(authorizationRequest("read", "Folder", "folder"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"(candidate, node)", `"actor" = $1::uuid`, `"role"`, "viewer"} {
+		if !strings.Contains(stmt.SQL, want) {
+			t.Errorf("missing %s in %s", want, stmt.SQL)
+		}
 	}
 }

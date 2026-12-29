@@ -1,7 +1,29 @@
 // Package language parses PostgreSQL Verdict programs.
 package language
 
-import "useverdict.dev/go/verdict/internal/values"
+import (
+	"fmt"
+
+	"useverdict.dev/go/verdict/internal/values"
+)
+
+// ArityError identifies a predicate outside the supported argument range.
+type ArityError struct {
+	Name  string
+	Arity int
+}
+
+func (e *ArityError) Error() string {
+	return fmt.Sprintf("predicate %s has arity %d, expected 1 to 3 arguments", e.Name, e.Arity)
+}
+
+// ValidateArity checks the argument count of a user-defined predicate.
+func ValidateArity(name string, arity int) error {
+	if arity < 1 || arity > 3 {
+		return &ArityError{Name: name, Arity: arity}
+	}
+	return nil
+}
 
 // Program is a parsed program with source-order mappings and rules.
 type Program struct {
@@ -49,19 +71,23 @@ type SignatureTerm struct {
 
 // Rule defines its head for each successful execution of the conjunctive body.
 type Rule struct {
+	Synthetic  bool
 	Index      int
 	Head       values.Atom
 	Body       []Goal
 	Provenance *RuleProvenance
 }
 
-// Goal is either a predicate invocation or a comparison.
+// Goal represents a predicate call, comparison, or folded literal test.
 type Goal struct {
-	Atom       values.Atom
-	Negated    bool
-	Comparison string
-	Left       values.Term
-	Right      values.Term
+	Synthetic    bool
+	alternatives [][]Goal
+	Literals     []values.GroundTerm
+	Atom         values.Atom
+	Negated      bool
+	Comparison   string
+	Left         values.Term
+	Right        values.Term
 }
 
 // Tag maps program type names to the term representation used by the engine.

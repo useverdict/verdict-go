@@ -53,6 +53,11 @@ func lowerClause(rule language.Rule) (Clause, error) {
 	clause := Clause{Head: rule.Head, Index: rule.Index, Provenance: rule.Provenance}
 	bound := make(map[string]bool)
 	for i, goal := range rule.Body {
+		if len(goal.Literals) != 0 {
+			clause.LiteralFilters = append(clause.LiteralFilters, LiteralFilter{Term: goal.Left, Values: goal.Literals})
+			continue
+		}
+		i -= len(clause.LiteralFilters)
 		if goal.Negated || goal.Comparison != "" {
 			clause.Tests = append(clause.Tests, Test{Goal: goal, Index: i, Relation: Of(goal.Atom)})
 			continue

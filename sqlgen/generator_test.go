@@ -61,9 +61,11 @@ func TestInlinePolicyDependencies(t *testing.T) {
 func TestStaticSQLUsesEscapedLiteralsAndCallerBinds(t *testing.T) {
 	g, err := sqlgen.New(sqlgen.Config{Policy: `
 		@database("postgres")
-		@table("grants", actor: "uuid", document: "uuid", role: "text", action: "text")
-		declare grant(User, Document, string, string);
-		allow(user, action, document) if grant(user, document, "owner's\\role $19", action);
+		@table("grants", actor: "uuid", document: "uuid", role: "text")
+		declare grant(User, Document, string);
+		@table("role_actions", role: "text", action: "text")
+		declare role_action(string, string);
+		allow(user, action, document) if grant(user, document, role) and role_action(role, action) and role = "owner's\\role $19";
 	`})
 	if err != nil {
 		t.Fatal(err)

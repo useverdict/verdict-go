@@ -149,12 +149,12 @@ func TestContextSupportsWildcardAndExactLiteral(t *testing.T) {
 	client, err := verdict.NewGeneralClient(verdict.Config{
 		Backend: backend, Program: `@database("postgres")
 			@context declare input(actor, flag: primitive, limit: 9223372036854775807);
-			matched() if input(actor, flag, limit);`,
+			matched(true) if input(actor, flag, limit);`,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	request := verdict.Query{Name: "matched"}
+	request := verdict.Query{Name: "matched", Terms: []verdict.Term{verdict.Bool(true)}}
 	actor := verdict.Identity("User", "alice")
 	leaf := []verdict.GroundTerm{actor, verdict.Bool(false), verdict.Int(math.MaxInt64)}
 	_, err = client.Check(t.Context(), request, verdict.WithContextFacts([]verdict.Fact{{Name: "input", Terms: leaf}}))
@@ -288,8 +288,8 @@ func TestClientRequiresExplicitCurrentUnixTime(t *testing.T) {
 		Program: `@database("postgres")
 			declare $current_unix_time: int;
 			@context declare seed(int);
-			ready();
-			clock($current_unix_time) if ready();`,
+			ready(true);
+			clock($current_unix_time) if ready(true);`,
 	})
 	if err != nil {
 		t.Fatal(err)

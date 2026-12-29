@@ -1,20 +1,16 @@
 -- Parameters: ["00000000-0000-0000-0000-000000000001","open"]
 
-SELECT 'integer'::text AS t0_tag, invoice_status_row."amount"::text COLLATE "C" AS t0_value
+SELECT 'integer'::text AS t0_tag, (invoice_status_row_2.c1)::text COLLATE "C" AS t0_value
 FROM (
-  SELECT DISTINCT "user_id", "invoice_id" COLLATE "C" AS "invoice_id"
-  FROM "approvers"
-  WHERE "user_id" IS NOT NULL
-  AND "invoice_id" IS NOT NULL
-) AS approver_row
+  SELECT DISTINCT 1
+  FROM "approvers" AS approvers_row
+  WHERE approvers_row."user_id" = $1::uuid
+  AND approvers_row."invoice_id" = $2::text
+) AS approver_row(unit)
 CROSS JOIN (
-  SELECT DISTINCT "invoice_id" COLLATE "C" AS "invoice_id", "amount", "open"
-  FROM "invoice_status"
-  WHERE "invoice_id" IS NOT NULL
-  AND "amount" IS NOT NULL
-  AND "open" IS NOT NULL
-) AS invoice_status_row
-WHERE approver_row."user_id" = $1::uuid
-AND approver_row."invoice_id" = $2::text
-AND invoice_status_row."invoice_id" = $2::text
-AND invoice_status_row."open" = 'true'::text::boolean
+  SELECT DISTINCT invoice_status_row."amount"
+  FROM "invoice_status" AS invoice_status_row
+  WHERE invoice_status_row."invoice_id" = $2::text
+  AND invoice_status_row."amount" IS NOT NULL
+  AND invoice_status_row."open" = ('true'::text)::boolean
+) AS invoice_status_row_2(c1)

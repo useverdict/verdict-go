@@ -52,6 +52,9 @@ func programLiterals(program language.Program) map[values.GroundTerm]bool {
 		for _, goal := range rule.Body {
 			add(goal.Atom.Terms...)
 			add(goal.Left, goal.Right)
+			for _, literal := range goal.Literals {
+				result[literal] = true
+			}
 		}
 	}
 	for _, signature := range append(slices.Clone(program.Context), program.Declarations...) {

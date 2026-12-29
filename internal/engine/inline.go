@@ -64,7 +64,9 @@ func foldInlineLiterals(clauses []Clause) []Clause {
 func inlineDifference(a, b Clause) (inlineSite, values.GroundTerm, values.GroundTerm, bool) {
 	var site inlineSite
 	var left, right values.GroundTerm
-	if !slices.Equal(a.Head.Terms, b.Head.Terms) || !slices.Equal(a.Equalities, b.Equalities) ||
+	if !slices.EqualFunc(a.LiteralFilters, b.LiteralFilters, func(x, y LiteralFilter) bool {
+		return x.Term == y.Term && slices.Equal(x.Values, y.Values)
+	}) || !slices.Equal(a.Head.Terms, b.Head.Terms) || !slices.Equal(a.Equalities, b.Equalities) ||
 		len(a.Joins) != len(b.Joins) || len(a.Tests) != len(b.Tests) {
 		return site, left, right, false
 	}
@@ -150,7 +152,7 @@ func (site inlineSite) fold(c Clause, literals []values.GroundTerm) Clause {
 		join.Terms = slices.Clone(join.Terms)
 		join.Terms[site.position] = site.variable
 	}
-	c.LiteralFilters = []LiteralFilter{{Term: site.variable, Values: literals}}
+	c.LiteralFilters = append(slices.Clone(c.LiteralFilters), LiteralFilter{Term: site.variable, Values: literals})
 	if c.Provenance != nil {
 		body := make([]language.Goal, len(c.Joins)+len(c.Tests))
 		position := func(index int) int {

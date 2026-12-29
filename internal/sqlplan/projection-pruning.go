@@ -1,8 +1,7 @@
-package pg
+package sqlplan
 
 import (
 	"slices"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -33,7 +32,7 @@ func literalConsumers(definitions []*engine.Definition) map[engine.Relation][]li
 
 // recordDeadLiterals removes a finite-domain column only if every call leaves
 // it unused or relies solely on literal filters already enforced by its producer.
-func (r *renderer) recordDeadLiterals(def *engine.Definition, consumers []literalConsumer) {
+func (r *planner) recordDeadLiterals(def *engine.Definition, consumers []literalConsumer) {
 	if len(def.Sources) > 1 || len(def.Sources) == 1 && len(def.Clauses)+len(def.Facts)+len(def.Context) != 0 {
 		return
 	}
@@ -96,22 +95,22 @@ func literalsWithin(actual, allowed []values.GroundTerm) bool {
 	})
 }
 
-func (r *renderer) omitColumn(relation engine.Relation, position int) {
+func (r *planner) omitColumn(relation engine.Relation, position int) {
 	if r.dead[relation] == nil {
 		r.dead[relation] = make([]bool, relation.Arity)
 	}
 	r.dead[relation][position] = true
 }
 
-func (r *renderer) deadColumn(relation engine.Relation, position int) bool {
+func (r *planner) deadColumn(relation engine.Relation, position int) bool {
 	return r.dead[relation] != nil && r.dead[relation][position]
 }
 
-func (r *renderer) omitted(relation engine.Relation, position int) bool {
+func (r *planner) omitted(relation engine.Relation, position int) bool {
 	return r.deadColumn(relation, position) || r.fixedColumn(relation, position)
 }
 
-func (r *renderer) correlatedRootUnit(root engine.Relation) bool {
+func (r *planner) correlatedRootUnit(root engine.Relation) bool {
 	outer := r.request.Outer
 	return outer != nil && r.fixedColumn(root, outer.Position) &&
 		slices.Equal(r.relationColumns(root), []string{"unit"})

@@ -1,11 +1,10 @@
-package pg
+package sqlplan
 
 import (
 	"fmt"
 	"maps"
 	"strconv"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -20,7 +19,7 @@ func allocateName(reserved map[string]bool, name string) string {
 }
 
 // Correlated references must resolve to the caller's qualifiers.
-func (r *renderer) alias(name string) string {
+func (r *planner) alias(name string) string {
 	if r.outerQualifiers[name] {
 		return allocateName(maps.Clone(r.outerQualifiers), "verdict_local_"+name[:min(len(name), 49)])
 	}
@@ -47,7 +46,7 @@ func sqlIdentifier(name, fallback string) string {
 	return result
 }
 
-func (r *renderer) scanAlias(name string) string {
+func (r *planner) scanAlias(name string) string {
 	base := sqlIdentifier(name, "input")
 	return allocateName(r.scanAliases, r.alias(base[:min(len(base), 59)]+"_row"))
 }

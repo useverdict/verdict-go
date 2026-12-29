@@ -148,13 +148,20 @@ func (program *Program) resolveRuntimeTerms(facts []values.Atom) error {
 		}
 		program.Facts = append(program.Facts, fact)
 	}
-	for _, rule := range program.Rules {
-		resolveAtom(rule.Head)
-		for i := range rule.Body {
-			goal := &rule.Body[i]
+	var resolveBody func([]Goal)
+	resolveBody = func(body []Goal) {
+		for i := range body {
+			goal := &body[i]
+			for _, branch := range goal.alternatives {
+				resolveBody(branch)
+			}
 			resolveAtom(goal.Atom)
 			goal.Left, goal.Right = resolve(goal.Left), resolve(goal.Right)
 		}
+	}
+	for _, rule := range program.Rules {
+		resolveAtom(rule.Head)
+		resolveBody(rule.Body)
 	}
 	return err
 }

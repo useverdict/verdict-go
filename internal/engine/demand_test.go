@@ -73,24 +73,20 @@ func TestSpecializeDemandBoundOnLayeredRules(t *testing.T) {
 	const depth = 12
 	var policy strings.Builder
 	policy.WriteString(`@database("postgres")
-		@table("items"`)
-	var columns, vars, types []string
+		@table("items", a:"text", b:"text", c:"text") declare layer12(string, string, string);
+	`)
 	for i := range depth {
-		name := fmt.Sprintf("v%d", i)
-		columns = append(columns, name+`: "text"`)
-		vars = append(vars, name)
-		types = append(types, name+": string")
-	}
-	fmt.Fprintf(&policy, ", %s) declare layer%d(%s);\n", strings.Join(columns, ", "), depth, strings.Join(types, ", "))
-	for i := range depth {
-		for _, tag := range []string{`"left"`, `"right"`} {
-			terms := slices.Clone(vars)
-			terms[i] = tag
-			args := strings.Join(terms, ", ")
-			fmt.Fprintf(&policy, "layer%d(%s) if layer%d(%s);\n", i, args, i+1, args)
+		tags := []string{"left", "right"}
+		if i%4 == 3 {
+			// The last two positions already have four combinations. Three
+			// choices for the new position exceed the eight-variant limit.
+			tags = append(tags, "middle")
+		}
+		for _, tag := range tags {
+			fmt.Fprintf(&policy, "layer%d(x,y,z) if layer%d(y,z,%q);\n", i, i+1, tag)
 		}
 	}
-	defs, demands := specializePolicy(t, policy.String(), Relation{Name: "layer0", Arity: depth})
+	defs, demands := specializePolicy(t, policy.String(), Relation{Name: "layer0", Arity: 3})
 	var rows [depth + 1]int
 	for i := range rows {
 		for _, def := range defs {

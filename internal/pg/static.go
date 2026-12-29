@@ -2,31 +2,13 @@ package pg
 
 import (
 	"slices"
+	"useverdict.dev/go/verdict/internal/sqlplan"
 
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-// StaticInput is a validated SQL expression supplied by a template caller.
-type StaticInput struct {
-	SQL, Physical, Qualifier string
-}
-
-// StaticInputs identifies SQL expressions by compiler bind origin.
-type StaticInputs map[string]StaticInput
-
-func (r *renderer) staticInput(origin string, value values.GroundTerm) (termSQL, bool) {
-	input, ok := r.request.StaticInputs[origin]
-	if !ok {
-		return termSQL{}, false
-	}
-	term := physicalTerm(literal(value.Tag()), input.SQL, input.Physical)
-	term.staticOrigin = origin
-	return term, true
-}
-
-// checkDependencies validates the specialized plan before rendering can
 // discard unused inputs or interpret missing context as an empty relation.
 func (c *StaticCompiler) checkDependencies(request Request) error {
 	root := engine.Of(request.Query)
@@ -34,7 +16,7 @@ func (c *StaticCompiler) checkDependencies(request Request) error {
 	if action, ok := c.plan.BoundAction(request.Query); ok {
 		defs = c.plan.SelectAction(defs, root, action)
 	}
-	defs, _, _ = c.plan.SpecializeDemands(defs, root, queryDemands(request))
+	defs, _, _ = c.plan.SpecializeDemands(defs, root, sqlplan.QueryDemands(request))
 	for _, def := range defs {
 		if len(def.Context) > 0 {
 			return engine.Invalid("unsupported-context", "SQL generation requires @context relation %s/%d to be supplied by a table", def.Name, def.Arity)
@@ -78,17 +60,6 @@ func missingStaticRuntime(clause engine.Clause, runtime map[string]values.Ground
 	return ""
 }
 
-func (inputs StaticInputs) qualifiers() map[string]bool {
-	result := make(map[string]bool, len(inputs)+2)
-	for _, input := range inputs {
-		if input.Qualifier != "" {
-			result[input.Qualifier] = true
-		}
-	}
-	return result
-}
-
-// StaticCompiler prepares SQL for build-time callers using the same policy
 // planner as the runtime compiler.
 type StaticCompiler struct {
 	plan      *engine.Plan

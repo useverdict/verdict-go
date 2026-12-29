@@ -1,10 +1,9 @@
-package pg
+package sqlplan
 
 import (
 	"fmt"
 	"strconv"
 	"strings"
-
 	"useverdict.dev/go/verdict/internal/db"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/values"
@@ -12,7 +11,7 @@ import (
 
 // contextStorage derives transport types from declarations even when no facts
 // were supplied. Heterogeneous positions retain the tag alongside the value.
-func (r *renderer) contextStorage(definition *engine.Definition) []storage {
+func (r *planner) contextStorage(definition *engine.Definition) []storage {
 	layout := make([]storage, definition.Arity)
 	for i := range layout {
 		tag := definition.Context[0].Terms[i].Tag
@@ -31,7 +30,7 @@ func (r *renderer) contextStorage(definition *engine.Definition) []storage {
 			layout[i] = storage{}
 		default:
 			physical := "text"
-			if r.request.contextUUIDTags[tag] || r.filterContextUUID(definition.Relation, i, tag) {
+			if r.request.ContextUUIDTags[tag] || r.filterContextUUID(definition.Relation, i, tag) {
 				physical = "uuid"
 			}
 			layout[i] = storage{tag, physical}
@@ -40,45 +39,16 @@ func (r *renderer) contextStorage(definition *engine.Definition) []storage {
 	return layout
 }
 
-func (r *renderer) filterContextUUID(relation engine.Relation, i int, tag string) bool {
+func (r *planner) filterContextUUID(relation engine.Relation, i int, tag string) bool {
 	required := r.contextUUIDFilters[engine.Relation{Name: relation.Name, Arity: relation.Arity}]
-	return r.request.filterContextUUIDTags[tag] && len(required) != 0 && required[i]
+	return r.request.FilterContextUUIDTags[tag] && len(required) != 0 && required[i]
 }
 
-type contextInput struct {
-	relation engine.Relation
-	filter   string
-}
-
-// Each array must encode the same rows because unnest pairs columns by index.
-func (input contextInput) rows(facts []values.Fact) []values.Fact {
-	var positions []int
-	for part := range strings.SplitSeq(input.filter, ",") {
-		if part != "" {
-			position, _ := strconv.Atoi(part)
-			positions = append(positions, position)
-		}
+func (r *planner) contextScan(definition *engine.Definition, alias string) (string, []termSQL, []string) {
+	if !r.profile.ArrayUnnest {
+		r.err = engine.Invalid("unsupported-batch", "context arrays require unnest")
+		return "", nil, nil
 	}
-	var rows []values.Fact
-	for _, fact := range facts {
-		if fact.Name != input.relation.Name || len(fact.Terms) != input.relation.Arity {
-			continue
-		}
-		valid := true
-		for _, position := range positions {
-			if !db.ValidUUID(fact.Terms[position].Text()) {
-				valid = false
-				break
-			}
-		}
-		if valid {
-			rows = append(rows, fact)
-		}
-	}
-	return rows
-}
-
-func (r *renderer) contextScan(definition *engine.Definition, alias string) (string, []termSQL, []string) {
 	layout := r.contextStorage(definition)
 	var positions []string
 	for i, column := range layout {
@@ -87,28 +57,28 @@ func (r *renderer) contextScan(definition *engine.Definition, alias string) (str
 		}
 	}
 	filter := strings.Join(positions, ",")
-	rows := (contextInput{relation: definition.Relation, filter: filter}).rows(r.request.Context)
+	rows := (ContextInput{Relation: definition.Relation, Filter: filter}).Rows(r.request.Context)
 	var params, columns, tests []string
 	add := func(position int, column, physical, encoding string) {
 		origin := fmt.Sprintf("context-array:%s:%d:%d:%s", definition.Name, definition.Arity, position, encoding)
 		if filter != "" {
 			origin += "/" + filter
 		}
-		value := contextColumn(rows, position, encoding)
+		value := ContextColumn(rows, position, encoding)
 		bindType := physical
 		if physical == "uuid" && r.request.ContextIDs != TypedContextIDs && !r.request.NativeArrayBinds {
 			bindType = "text"
 		}
 		parameter := r.arrayParameter(value, origin, bindType)
 		if bindType != physical {
-			parameter += "::" + physical + "[]"
+			parameter = r.profile.Cast(parameter, physical+"[]")
 		}
 		params = append(params, parameter)
 		columns = append(columns, column)
 	}
 	terms := make([]termSQL, len(layout))
 	for i, col := range layout {
-		tag, column := literal(col.tag), fmt.Sprintf("v%d", i)
+		tag, column := r.literal(col.tag), fmt.Sprintf("v%d", i)
 		physical := col.physical
 		if col.tag == "" {
 			name := fmt.Sprintf("t%d", i)
@@ -116,7 +86,7 @@ func (r *renderer) contextScan(definition *engine.Definition, alias string) (str
 			tag, physical = alias+"."+name, "text"
 		}
 		add(i, column, physical, physical)
-		term := physicalTerm(tag, alias+"."+column, physical)
+		term := r.physicalTerm(tag, alias+"."+column, physical)
 		term.rawText = physical == "text"
 		terms[i] = term
 		if demands := r.demands[definition.Relation]; len(demands) != 0 {
@@ -126,10 +96,10 @@ func (r *renderer) contextScan(definition *engine.Definition, alias string) (str
 	if len(layout) == 0 {
 		add(0, "unit", "boolean", "unit")
 	}
-	return "unnest(" + strings.Join(params, ", ") + ") AS " + alias + "(" + strings.Join(columns, ", ") + ")", terms, tests
+	return r.profile.ArrayScan(alias, columns, params), terms, tests
 }
 
-func (r *renderer) contextDemandTests(term termSQL, demand engine.Demand) []string {
+func (r *planner) contextDemandTests(term termSQL, demand engine.Demand) []string {
 	var tests []string
 	if demand.Query != 0 {
 		position := demand.Query - 1
@@ -140,7 +110,7 @@ func (r *renderer) contextDemandTests(term termSQL, demand engine.Demand) []stri
 			if outer := r.request.Outer; outer != nil && position == outer.Position && (!r.output.Predicate || r.boundArms != nil) {
 				ref := r.outerTerm()
 				if !outer.Direct && r.boundArms == nil {
-					ref = physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
+					ref = r.physicalTerm(r.literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
 				}
 				tests = append(tests, r.equal(term, ref))
 			} else if input.Name == "candidate" && len(r.request.Candidates) != 0 {
@@ -157,7 +127,40 @@ func (r *renderer) contextDemandTests(term termSQL, demand engine.Demand) []stri
 	return tests
 }
 
-func contextColumn(facts []values.Fact, position int, encoding string) any {
+type ContextInput struct {
+	Relation engine.Relation
+	Filter   string
+}
+
+// Each array must encode the same rows because unnest pairs columns by index.
+func (input ContextInput) Rows(facts []values.Fact) []values.Fact {
+	var positions []int
+	for part := range strings.SplitSeq(input.Filter, ",") {
+		if part != "" {
+			position, _ := strconv.Atoi(part)
+			positions = append(positions, position)
+		}
+	}
+	var rows []values.Fact
+	for _, fact := range facts {
+		if fact.Name != input.Relation.Name || len(fact.Terms) != input.Relation.Arity {
+			continue
+		}
+		valid := true
+		for _, position := range positions {
+			if !db.ValidUUID(fact.Terms[position].Text()) {
+				valid = false
+				break
+			}
+		}
+		if valid {
+			rows = append(rows, fact)
+		}
+	}
+	return rows
+}
+
+func ContextColumn(facts []values.Fact, position int, encoding string) any {
 	switch encoding {
 	case "boolean", "unit":
 		column := make([]bool, 0, len(facts))

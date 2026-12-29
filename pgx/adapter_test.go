@@ -359,9 +359,9 @@ func TestBoundMappedUUIDPreservesExactIdentity(t *testing.T) {
 			@database("postgres")
 			declare $input: Document;
 			@table("resources", id: "uuid") declare resource(id: Document);
-			matches() if resource($input);
-			differs() if resource(id) and id != $input;
-			matches_or_differs() if matches() or differs();
+			matches(true) if resource($input);
+			differs(true) if resource(id) and id != $input;
+			matches_or_differs(true) if matches(true) or differs(true);
 		`,
 	})
 	if err != nil {
@@ -385,11 +385,11 @@ func TestBoundMappedUUIDPreservesExactIdentity(t *testing.T) {
 	t.Run("a shared runtime slot also used for inequality", func(t *testing.T) {
 		for _, input := range []string{id, strings.ToUpper(id), "malformed-uuid"} {
 			opts := verdict.WithRuntimeBindings(map[string]verdict.GroundTerm{"input": doc(input)})
-			differs, err := client.Check(t.Context(), verdict.Query{Name: "differs"}, opts)
+			differs, err := client.Check(t.Context(), verdict.Query{Name: "differs", Terms: []verdict.Term{verdict.Bool(true)}}, opts)
 			if err != nil || differs != (input != id) {
 				t.Fatalf("differs for %q = %t, %v", input, differs, err)
 			}
-			matchesOrDiffers, err := client.Check(t.Context(), verdict.Query{Name: "matches_or_differs"}, opts)
+			matchesOrDiffers, err := client.Check(t.Context(), verdict.Query{Name: "matches_or_differs", Terms: []verdict.Term{verdict.Bool(true)}}, opts)
 			if err != nil || !matchesOrDiffers {
 				t.Fatalf("matches_or_differs for %q = %t, %v", input, matchesOrDiffers, err)
 			}
@@ -464,15 +464,19 @@ func TestSpecializedAuthorization(t *testing.T) {
 	client := newClient(`
 		declare $org_id: Organization;
 		declare $team_role: string;
-		@table("roles", actor: "text", role: "text", folder: "uuid", org: "uuid", distance: "integer", depth: "bigint")
-		declare role_row(actor: User, role: string, folder: Folder, org: Organization, distance: int, depth: int);
+		@table("roles", actor: "text", role: "text", folder: "uuid")
+		declare role_row(actor: User, role: string, folder: Folder);
+		@table("roles", actor: "text", org: "uuid", distance: "integer")
+		declare role_scope(actor: User, org: Organization, distance: int);
+		@table("roles", actor: "text", depth: "bigint")
+		declare role_depth(actor: User, depth: int);
 		@table("suspended", actor: "text") declare suspended(actor: User);
 		role_grants("viewer", "view");
 		role_grants("editor", "view");
 		role_grants("editor", "edit");
 		staff_role("member");
 		staff_role("admin");
-		has_role(u, r, f) if role_row(u, r, f, $org_id, distance, depth) and distance < depth;
+		has_role(u, r, f) if role_row(u, r, f) and role_scope(u, $org_id, distance) and role_depth(u, depth) and distance < depth;
 		has_permission(u, a, f) if has_role(u, r, f) and role_grants(r, a);
 		has_permission(u, "view", f) if has_role(u, "folder_viewer", f);
 		has_permission(u, "edit", f) if has_role(u, r, f) and staff_role(r);

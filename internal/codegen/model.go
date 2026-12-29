@@ -38,6 +38,7 @@ type call struct {
 
 type variant struct {
 	Actor, Action    string
+	SharedActions    []string
 	Calls            map[string]call
 	CorrelatedExists call
 }
@@ -246,9 +247,14 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 	if limit != 0 && len(r.Actors) > limit/len(r.Actions) {
 		return r, b.variantLimitError(name)
 	}
-	for _, actor := range r.Actors {
-		for _, action := range r.Actions {
-			v := variant{Actor: actor, Action: action, Calls: make(map[string]call)}
+	variantActors := r.Actors
+	groups := b.actionGroups(r.Actions)
+	if limit == 0 {
+		variantActors = variantActors[:1]
+	}
+	for _, actor := range variantActors {
+		for _, group := range groups {
+			v := variant{Actor: actor, Action: group[0], SharedActions: group, Calls: make(map[string]call)}
 			for _, op := range r.Operations {
 				if op == "enforce" {
 					op = "authorize"
@@ -258,23 +264,39 @@ func (b *builder) resource(name string, cfg resourceConfig) (resource, error) {
 				}
 				c, err := b.resourceCall(r, v, op, false)
 				if err != nil {
-					return r, fmt.Errorf("%s %s %s: %w", name, action, op, err)
+					return r, fmt.Errorf("%s %s %s: %w", name, v.Action, op, err)
 				}
 				v.Calls[op] = c
 				if op == "sql.is_authorized" {
 					v.CorrelatedExists, err = b.resourceCall(r, v, op, true)
 					if err != nil {
-						return r, fmt.Errorf("%s %s correlated %s: %w", name, action, op, err)
+						return r, fmt.Errorf("%s %s correlated %s: %w", name, v.Action, op, err)
 					}
 				}
 			}
 			r.Variants = append(r.Variants, v)
-			if limit == 0 {
-				return r, nil
-			}
 		}
 	}
 	return r, nil
+}
+
+// actionGroups keeps literal-sensitive routes separate. Actions outside the
+// program's literal inventory share the same dependencies and a bound action.
+func (b *builder) actionGroups(actions []string) [][]string {
+	var groups [][]string
+	open := -1
+	for _, action := range actions {
+		if b.Config.SQLVariants != "shared" || b.plan.ActionClass(values.String(action)) != "" {
+			groups = append(groups, []string{action})
+			continue
+		}
+		if open < 0 {
+			open = len(groups)
+			groups = append(groups, nil)
+		}
+		groups[open] = append(groups[open], action)
+	}
+	return groups
 }
 
 func (b *builder) resourceCall(r resource, v variant, op string, correlated bool) (call, error) {
@@ -291,7 +313,6 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	}
 	queryTags := make(map[int]string)
 	if b.Config.SQLVariants == "shared" {
-		req.Parameterized = append(req.Parameterized, 1)
 		if len(r.Actors) > 1 {
 			req.PolymorphicInputs = []int{0}
 			queryTags[0] = `"identity:" + kind`
@@ -452,7 +473,8 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 	for _, combination := range combinations {
 		req := pg.Request{
 			Query: values.Atom{Name: atom.Name, Terms: slices.Clone(atom.Terms)}, Mode: mode,
-			Distinct: true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
+			NativeBindings: !q.Check,
+			Distinct:       true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
 			MaxStorageVariants: limit, ContextIDs: b.contextIDMode(),
 		}
 		positions, queryTags := make(map[int]string), make(map[int]string)

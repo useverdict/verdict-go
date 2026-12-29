@@ -103,6 +103,10 @@ func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
 func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, key string, authorization, defensiveCollation bool) (*preparedProgram, error) {
 	program, err := language.Parse(text)
 	if err != nil {
+		var arity *language.ArityError
+		if errors.As(err, &arity) {
+			return nil, engine.Invalid("invalid-arity", "%v", err)
+		}
 		var undeclared *language.UndeclaredRuntimeVariable
 		if errors.As(err, &undeclared) {
 			return nil, engine.Invalid("undeclared-runtime-variable", "%v", err)
@@ -431,6 +435,9 @@ func (c *preparedProgram) validateRequestInputs(request pg.Request, allowAbsentI
 	}
 	if err := values.Identifier(request.Query.Name); err != nil {
 		return engine.Invalid("invalid-query", "%v", err)
+	}
+	if err := engine.ValidateArity(request.Query.Name, len(request.Query.Terms)); err != nil {
+		return err
 	}
 	for _, term := range request.Query.Terms {
 		switch t := term.(type) {
