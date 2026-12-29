@@ -31,7 +31,7 @@ test('workflow commands escape control characters and property punctuation', () 
   // Exercise title escaping independently of the parser's fixed mode enum.
   report.mode = hostile;
   assert.equal(formatWorkflowAnnotation(report),
-    '::error title=Conformance (%25-%3A%3Aerror%2C a%3Ab)%3A 1 failed::11 passed, 0 partial, 1 failed, 0 skipped in 0.0s; signatures: %25-::error, a:b (1).');
+    '::error title=Conformance (%25-%3A%3Aerror%2C a%3Ab)%3A Regressed (+1 new failed)::11 passed, 0 partial, 0 known failed, 1 new failed, 0 skipped in 0.0s; signatures: %25-::error, a:b (1).');
 });
 
 test('signatures distinguish targets with the same name in different suites', () => {
@@ -109,16 +109,16 @@ test('new failures take precedence over a larger simultaneous resolution', () =>
   assert.equal(delta.status, 'regressed');
   assert.equal(delta.regressedFailureCount, 1);
   assert.equal(delta.resolvedFailureCount, 11);
-  assert.match(renderConformanceComment(current, baseline), /Regressed \(\+1 regressed, -11 resolved\)/);
+  assert.match(renderConformanceComment(current, baseline), /Regressed \(\+1 new failed\)/);
 });
 
 test('partial promotion increases passed counts without a regression', () => {
   for (const failed of [0, 1]) {
     const baseline = makeReport({ passed: 9 - failed, partial: 3, failed });
     const current = makeReport({ passed: 12 - failed, failed });
-    assert.equal(compareConformanceReports(current, baseline).status, failed ? 'improved' : 'all-passing');
+    assert.equal(compareConformanceReports(current, baseline).status, failed ? 'regressed' : 'all-passing');
     assert.match(renderConformanceComment(current, baseline),
-      failed ? /Improved \(\+3 passed, 1 failing\)/ : /All passing \(\+3 passed\)/);
+      failed ? /Regressed \(\+1 new failed\)/ : /All passing/);
   }
 });
 
@@ -277,6 +277,7 @@ test('artifact reader requires the complete smoke suite and target shape', async
     for (const [input, valid] of [
       [[...suites, scenarios], true],
       [[...suites, scenarios, ...sqlite], true],
+      [[...suites, scenarios, {...sqlite[0], id: 'sqlite-reproducers'}, ...sqlite.slice(1)], true],
       [[...suites, scenarios, ...sqlite.slice(1)], false],
       [suites, false],
       [[...suites.slice(0, 3), scenarios], false],
@@ -300,12 +301,12 @@ function replayReport(l1, l2, counts) {
     targets: ['shared', 'specialized'].map(mode => ({
       target: `go-${level}-aot-${mode}`, suiteId: id, suiteLabel: id,
       requested, completed: requested, passed: requested, failed: 0, skipped: 0,
-      configuredRequested: 3, baselineEntries: counts?.[level][mode],
+      configuredRequested: 3,
     })),
   }));
   return buildConformanceReport({
     mode: 'smoke', suites,
-    totalBaselineEntries: counts && suites.flatMap(s => s.targets).reduce((n, t) => n + t.baselineEntries, 0),
+    totalKnownCheckFailures: counts && Object.values(counts).flatMap(Object.values).reduce((a, b) => a + b, 0),
   });
 }
 
@@ -321,8 +322,8 @@ test('removing 940 entries retires 64 replay evaluations without losing passes',
   assert.equal(delta.status, 'all-passing');
   assert.equal(delta.regressedFailureCount, 0);
   const markdown = renderConformanceComment(cleared, expanded);
-  assert.match(markdown, /All passing \(-940 baseline entries\)/);
-  assert.match(markdown, /3\/3 .*-414 baseline/);
+  assert.match(markdown, /All passing \(940 known check failures fixed\)/);
+  assert.match(markdown, /940 \| 0 \| -940 fixed/);
   assert.match(markdown, /-20 replay seeds/);
   assert.doesNotMatch(markdown, /-\d+ passed/);
 });
@@ -332,7 +333,7 @@ test('partial baseline reduction reports the remaining entries', () => {
     l1: {shared: 200, specialized: 0}, l2: {shared: 180, specialized: 20},
   });
   assert.equal(compareConformanceReports(current, expanded).status, 'improved');
-  assert.match(renderConformanceComment(current, expanded), /Improved \(-540 baseline entries, 400 remaining\)/);
+  assert.match(renderConformanceComment(current, expanded), /Improved \(540 known check failures fixed, 400 remaining\)/);
 });
 
 test('five new baseline entries regress even when every seed passes', () => {
@@ -340,7 +341,7 @@ test('five new baseline entries regress even when every seed passes', () => {
     l1: {shared: 5, specialized: 0}, l2: {shared: 0, specialized: 0},
   });
   assert.equal(compareConformanceReports(current, cleared).status, 'regressed');
-  assert.match(renderConformanceComment(current, cleared), /Regressed \(\+5 baseline entries\)/);
+  assert.match(renderConformanceComment(current, cleared), /Regressed \(\+5 known check failures added\)/);
 });
 
 test('a fixed sample losing a pass to a skip regresses', () => {
@@ -351,16 +352,16 @@ test('legacy artifacts preserve unknown counts and recognize expanded smoke samp
   const legacy = replayReport(15, 23);
   for (const t of legacy.targets) delete t.configuredRequested;
   const parsed = parseConformanceReport(JSON.stringify(legacy));
-  assert.equal(parsed.totalBaselineEntries, undefined);
+  assert.equal(parsed.totalKnownCheckFailures, undefined);
   assert.equal(compareConformanceReports(cleared, parsed).status, 'all-passing');
   assert.doesNotMatch(renderConformanceComment(cleared, parsed), /-940 baseline/);
 });
 
 test('invalid baseline telemetry is rejected', () => {
-  for (const fields of [{totalBaselineEntries: -1}, {baselineChecks: {native: {count: 1, targets: [42]}}}]) {
+  for (const fields of [{totalKnownCheckFailures: -1}, {knownCheckFailures: {native: {count: 1, targets: [42]}}}]) {
     assert.throws(() => parseConformanceReport({...cleared, ...fields}), /Invalid conformance report/);
   }
-  for (const fields of [{baselineEntries: -1}, {configuredRequested: 4}]) {
+  for (const fields of [{knownFailed: -1}, {configuredRequested: 4}]) {
     const raw = structuredClone(cleared);
     Object.assign(raw.suites[0].targets[0], fields);
     assert.throws(() => parseConformanceReport(raw), /Invalid conformance report/);
@@ -378,12 +379,12 @@ test('baseline categories follow suite dialects and preserve error codes', async
     ['negative', 'go-negative', 'error/invalid'],
   ];
   const suites = targets.map(([id, target]) => makeReport({suiteId: id, target}).suites[0]);
-  const entries = targets.map(([id, target, check_id]) => ({suite: id.split('-')[0], target, check_id}));
+  const entries = targets.map(([id, target, check_id]) => ({suite: id, target, check_id}));
   const report = buildConformanceReport({mode: 'full', suites, ...summarizeBaseline(entries, suites)});
-  assert.deepEqual(report.targets.map(t => t.baselineEntries), [1, 1, 1, 1, 1, 1]);
-  assert.deepEqual(Object.keys(report.baselineChecks), ['native', 'binds', 'cte', 'explain', 'telemetry', 'error/invalid']);
-  assert.match(renderConformanceComment(report), /Known-failure baseline breakdown/);
-  assert.match(renderJobSummary(report), /Evaluated \| Baseline/);
+  assert.equal(report.totalKnownCheckFailures, 6);
+  assert.deepEqual(Object.keys(report.knownCheckFailures), ['native', 'binds', 'cte', 'explain', 'telemetry', 'error/invalid']);
+  assert.match(renderConformanceComment(report), /Known check failures/);
+  assert.match(renderJobSummary(report), /Evaluated \| Passed \| Partial \| Known Failed \| New Failed/);
 });
 
 test('smaller samples still regress when coverage, completion or outcomes deteriorate', () => {
@@ -392,11 +393,67 @@ test('smaller samples still regress when coverage, completion or outcomes deteri
     {passed: 2, skipped: 1},
     {passed: 2, failed: 1},
     {passed: 2, completed: 2},
-    {baselineEntries: 1},
+
   ]) {
     const raw = structuredClone(cleared);
     Object.assign(raw.suites[0].targets[1], fields);
-    raw.totalBaselineEntries = fields.baselineEntries ?? 0;
+
     assert.equal(compareConformanceReports(parseConformanceReport(raw), expanded).status, 'regressed');
   }
+});
+
+test('waived checks count once per evaluated seed and preserve new failures', async () => {
+  const { summarizeBaseline } = await import('./run-conformance.mjs');
+  const suite = makeReport({passed: 1, partial: 1, skipped: 2, failed: 1, requested: 5, completed: 5}).suites[0];
+  suite.issues = ['dynamic level1-4 req/cte stale baseline'];
+  const entries = [
+    [0, 'req/cte'], [0, 'req/native'], [1, 'req/binds'], [2, 'error/invalid'],
+    [3, 'skip-budget'], [4, 'req/cte'], [5, 'telemetry'],
+  ].map(([id, check_id]) => ({suite: 'level1', target: 'dynamic', seed_or_scenario: 'level1-' + id, check_id}));
+  const counts = summarizeBaseline(entries, [suite]);
+  const report = buildConformanceReport({mode: 'smoke', suites: [suite], ...counts});
+  const {passed, partial, knownFailed, failed, skipped, completed} = report.targets[0];
+  assert.deepEqual([passed, partial, knownFailed, failed, skipped], [0, 0, 3, 1, 1]);
+  assert.equal(passed + partial + knownFailed + failed + skipped, completed);
+  assert.equal(report.totalKnownCheckFailures, 6);
+  assert.equal(shouldFailConformance(report), true);
+  assert.match(renderConformanceComment(report), /Regressed \(\+1 new failed\)/);
+});
+
+test('smoke reports separate seed movements from all 940 known checks', async () => {
+  const { summarizeBaseline } = await import('./run-conformance.mjs');
+  const entries = [];
+  const add = (suite, target, seed, category, count) => {
+    for (let i = 0; i < count; i++)
+      entries.push({suite, target, seed_or_scenario: seed, check_id: 'req_' + i + '/' + category});
+  };
+  add('level1', 'go-l1-aot-shared', 'level1-aot-0', 'recursion', 450);
+  add('level1', 'go-l1-aot-shared', 'level1-aot-1', 'binds', 41);
+  add('level2-pg', 'go-l2-aot-specialized', 'level2-aot-8', 'native', 108);
+  const suites = structuredClone(cleared.suites);
+  const scenarios = makeReport({suiteId: 'scenarios-pg', target: 'go-l2-aot-shared',
+    requested: 19, completed: 19, passed: 19}).suites[0];
+  const cleanScenarios = structuredClone(scenarios);
+  suites.push(scenarios);
+  const ids = ['invoice-approval', 'permission-delegation', 'project-roles', 'todo-lists'];
+  for (const seed of ids) add('scenarios-pg', 'go-l2-aot-shared', seed, 'cte', 1);
+  for (const i of [0, 1, 2]) add('level2-pg', 'go-l2-aot-shared', 'level2-aot-' + i, 'cte', 1);
+  for (const i of [0, 2]) add('level2-pg', 'go-l2-aot-specialized', 'level2-aot-' + i, 'cte', 1);
+  add('level2-pg', 'go-l2-aot-shared', 'level2-aot-4', 'cte', 332);
+  const main = buildConformanceReport({mode: 'smoke', suites, ...summarizeBaseline(entries, suites)});
+  const current = buildConformanceReport({mode: 'smoke', suites: [...cleared.suites, cleanScenarios],
+    totalKnownCheckFailures: 0, knownCheckFailures: {}});
+  assert.equal(shouldFailConformance(main), false);
+  assert.equal(main.totalKnownFailed, 11);
+  const partialSuites = structuredClone(current.suites);
+  const partial = buildConformanceReport({mode: 'smoke', suites: partialSuites,
+    ...summarizeBaseline(entries.slice(450), partialSuites)});
+  assert.match(renderConformanceComment(partial, main),
+    /Improved \(\+1 passed, -1 known failed; 450 known check failures fixed, 490 remaining\)/);
+  const markdown = renderConformanceComment(current, main);
+  assert.match(markdown, /All passing \(\+11 passed, -11 known failed; 940 known check failures fixed\)/);
+  assert.match(markdown, /\+2 passed, -2 known failed/);
+  assert.match(markdown, /450 \| 0 \| -450 fixed/);
+  assert.doesNotMatch(markdown, /baseline/i);
+  assert.doesNotMatch(renderJobSummary(main), /baseline/i);
 });
