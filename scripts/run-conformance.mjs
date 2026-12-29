@@ -17,25 +17,64 @@ function runCli(args) {
   });
 }
 
-/** Count checks by category and match each entry to its dialect-specific suite. */
+/** Group corpus checks and move each evaluated, fully waived seed exactly once. */
 export function summarizeBaseline(entries, suites) {
-  const targets = suites.flatMap(s => s.targets);
-  const byTarget = new Map(targets.map(t => {
-    t.baselineEntries = 0;
-    return [JSON.stringify([t.suiteId, t.target]), t];
-  }));
-  const baselineChecks = Object.create(null);
-  for (const {suite, target, check_id} of entries) {
-    const dialect = target.startsWith('go-sqlite') ? 'sqlite' : 'pg';
-    const id = ['level2', 'scenarios'].includes(suite) ? `${suite}-${dialect}` : suite;
-    const row = byTarget.get(JSON.stringify([id, target]));
-    if (row) row.baselineEntries++;
+  const knownCheckFailures = Object.create(null);
+  let totalKnownCheckFailures = 0;
+  for (const {target, check_id} of entries) {
+    if (check_id === 'skip-budget') continue;
     const category = check_id.startsWith('error/') ? check_id : check_id.split('/').at(-1);
-    const check = baselineChecks[category] ??= {count: 0, targets: []};
+    const check = knownCheckFailures[category] ??= {count: 0, targets: []};
     check.count++;
+    totalKnownCheckFailures++;
     if (!check.targets.includes(target)) check.targets.push(target);
   }
-  return {totalBaselineEntries: entries.length, baselineChecks};
+  for (const suite of suites) {
+    const issues = new Set((suite.issues ?? []).map(issue => issue.split(' ', 2).join(' ')));
+    for (const row of suite.targets) {
+      const gateSuite = suite.id === 'level1-sqlite' ? 'level1' : suite.id;
+      const matches = entries.filter(e => e.target === row.target && e.suite === gateSuite);
+      const evaluated = evaluatedSeeds(row, suite.targets, entries, matches);
+      const waived = new Map();
+      for (const {seed_or_scenario: seed, check_id} of matches) {
+        if (check_id === 'skip-budget' || !evaluated.has(seed) || issues.has(`${row.target} ${seed}`)) continue;
+        const topLevel = check_id === 'telemetry' || check_id.startsWith('error/');
+        waived.set(seed, topLevel || waived.get(seed));
+      }
+      row.knownFailed = 0;
+      for (const topLevel of waived.values()) {
+        const bucket = topLevel ? 'skipped' : row.passed ? 'passed' : 'partial';
+        if (!row[bucket]) {
+          suite.fatal = true;
+          continue;
+        }
+        row[bucket]--;
+        row.knownFailed++;
+      }
+    }
+  }
+  return {totalKnownCheckFailures, knownCheckFailures};
+}
+
+/** Replay appends seeds shared by all workers in the same ordinary or AOT campaign. */
+function evaluatedSeeds(row, targets, entries, matches) {
+  // Scenarios always run the entire directory corpus. Only IDs with checks can move.
+  if (row.suiteId.startsWith('scenarios-')) {
+    if (row.completed !== row.requested) return new Set();
+    return new Set(matches.map(entry => entry.seed_or_scenario));
+  }
+  if (!row.suiteId.startsWith('level')) return new Set();
+  const aot = row.target.includes('-aot-');
+  const prefix = row.suiteId.split('-')[0] + (aot ? '-aot' : '');
+  const ids = new Set(Array.from({length: row.configuredRequested ?? row.requested}, (_, i) => `${prefix}-${i}`));
+  if (ids.size < row.requested) {
+    const peers = new Set(targets.filter(t => t.target.includes('-aot-') === aot).map(t => t.target));
+    for (const entry of entries) {
+      if (entry.suite === (row.suiteId === 'level1-sqlite' ? 'level1' : row.suiteId) && peers.has(entry.target) && /-aot-\d+$/.test(entry.seed_or_scenario) === aot)
+        ids.add(entry.seed_or_scenario);
+    }
+  }
+  return new Set([...ids].slice(0, row.completed));
 }
 
 function runPass(pass) {
@@ -67,11 +106,14 @@ function runPass(pass) {
     const suite = normalizeSuiteSummary(id, label, requested, names, result, performance.now()-started);
     if (suite.diagnostics.length) console.error(suite.diagnostics.join("\n"));
     console.log(`${label}: ${suite.completed}/${suite.requested} completed`);
-    for (const t of suite.targets) console.log(`${t.target}: ${t.passed} passed / ${t.partial} partial / ${t.failed} failed / ${t.skipped} skipped / ${JSON.stringify(t.signatures)} signatures`);
     return suite;
   });
   const entries = JSON.parse(readFileSync(resolve(root, 'conformance-baseline.json'), 'utf8'));
-  const report = buildConformanceReport({...summarizeBaseline(entries, suites), mode:pass, headSha:process.env.GITHUB_SHA, prNumber:prNumber(), elapsedMs:performance.now()-start, suites});
+  const counts = summarizeBaseline(entries, suites);
+  for (const suite of suites)
+    for (const t of suite.targets)
+      console.log(`${t.target}: ${t.passed} passed / ${t.partial} partial / ${t.knownFailed} known failed / ${t.failed} new failed / ${t.skipped} skipped / ${JSON.stringify(t.signatures)} signatures`);
+  const report = buildConformanceReport({...counts, mode:pass, headSha:process.env.GITHUB_SHA, prNumber:prNumber(), elapsedMs:performance.now()-start, suites});
   if (process.env.CONFORMANCE_REPORT_DIR) { mkdirSync(process.env.CONFORMANCE_REPORT_DIR, {recursive:true}); writeFileSync(join(process.env.CONFORMANCE_REPORT_DIR, `conformance-${pass}.json`), JSON.stringify(report, null, 2)+'\n'); }
   return report;
 }
@@ -92,8 +134,8 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
       summary.fatal = true;
       diagnostics.push(...summary.issues.slice(0, 10), String(summary.issues.length));
     }
-    if (summary.aotRequested !== undefined && ['level1', 'level2-pg'].includes(id)) {
-      const minimumAot = names.find(([, , isAot]) => isAot)[1];
+    if (summary.aotRequested !== undefined && ['level1', 'level2-pg', 'level1-sqlite', 'level2-sqlite'].includes(id)) {
+      const minimumAot = names.find(([, , isAot]) => isAot)?.[1] ?? 0;
       if (!Number.isSafeInteger(summary.requested) || summary.requested < requested ||
           !Number.isSafeInteger(summary.aotRequested) || summary.aotRequested < minimumAot) {
         throw new Error('invalid replay counts');
@@ -102,17 +144,17 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
       names = names.map(([name, , isAot]) => [name, isAot ? summary.aotRequested : requested, isAot]);
     }
     if (!Number.isSafeInteger(summary.completed) || summary.completed < 0 || summary.completed > requested || typeof summary.fatal !== 'boolean' || (result.status !== 0 && !summary.fatal)) throw new Error('invalid summary');
-    if (id !== 'reproducers' && (summary.requested !== requested || !names.every(([name, , isAot]) => { const score = summary.scores?.[name]; return score === undefined && isAot && summary.fatal || score && [score.passed, score.partial ?? 0, score.failed, score.skipped ?? 0].every(n => Number.isSafeInteger(n) && n >= 0); }))) throw new Error('invalid scores');
+    if (!id.includes('reproducers') && (summary.requested !== requested || !names.every(([name, , isAot]) => { const score = summary.scores?.[name]; return score === undefined && isAot && summary.fatal || score && [score.passed, score.partial ?? 0, score.failed, score.skipped ?? 0].every(n => Number.isSafeInteger(n) && n >= 0); }))) throw new Error('invalid scores');
   } catch (error) {
     diagnostics.push(`Invalid or missing suite JSON: ${error.message}`);
     summary = {completed:0, fatal:true, scores:Object.fromEntries(names.map(([name]) => [name, {passed:0, partial:0, failed:1, skipped:0, signatures:{'suite-execution-failed':1}}]))};
   }
   const targets = names.map(([target, count]) => {
-    const score = summary.scores?.[target] ?? (id === 'reproducers' ? {passed:summary.completed} : {});
+    const score = summary.scores?.[target] ?? (id.includes('reproducers') ? {passed:summary.completed} : {});
     const completed = Math.min(count, (score.passed ?? 0) + (score.partial ?? 0) + (score.failed ?? 0) + (score.skipped ?? 0));
     return {target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
   });
-  return {id, label, requested, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
+  return {id, label, requested, issues:summary.issues, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
@@ -120,7 +162,7 @@ const mode = process.argv[2] ?? 'smoke';
 if (!['smoke', 'full'].includes(mode)) throw new Error('Expected smoke or full');
 const passes = (mode === 'full' && process.env.CONFORMANCE_REPORT_DIR ? ['smoke', 'full'] : [mode]).map(runPass);
 const primary = passes.at(-1);
-console.log(`${primary.totalPassed} passed / ${primary.totalPartial} partial / ${primary.totalFailed} failed / ${primary.totalSkipped} skipped`);
+console.log(`${primary.totalPassed} passed / ${primary.totalPartial} partial / ${primary.totalKnownFailed} known failed / ${primary.totalFailed} new failed / ${primary.totalSkipped} skipped`);
 if (process.env.GITHUB_ACTIONS === 'true' || process.env.CONFORMANCE_EMIT_ANNOTATIONS === '1') console.log(formatWorkflowAnnotation(primary));
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, renderJobSummary(primary, {headSha:process.env.GITHUB_SHA}));
 if (passes.some(shouldFailConformance)) process.exitCode = 1;
