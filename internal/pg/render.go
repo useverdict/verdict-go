@@ -646,7 +646,7 @@ func (r *renderer) sourceScan(relation engine.Relation, source language.Source, 
 				nonnull = true
 			} else if outer := r.request.Outer; outer != nil && position == outer.Position && outer.Tag == column.Tag && (!r.output.Predicate || r.boundArms != nil) {
 				ref := r.outerTerm()
-				if r.boundArms == nil {
+				if !outer.Direct && r.boundArms == nil {
 					ref = physicalTerm(literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
 				}
 				tests = append(tests, r.scalarEquality(term, ref))

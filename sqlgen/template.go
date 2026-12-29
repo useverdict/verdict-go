@@ -395,12 +395,7 @@ func (t templateToken) is(text string) bool {
 func (t templateToken) identifier() string {
 	switch t.Kind {
 	case sqllex.Word:
-		return strings.Map(func(r rune) rune {
-			if r >= 'A' && r <= 'Z' {
-				return r + ('a' - 'A')
-			}
-			return r
-		}, t.text)
+		return sqllex.FoldIdentifier(t.text)
 	case sqllex.Identifier:
 		name, _ := unquoteTemplateToken(t.text, '"')
 		return name

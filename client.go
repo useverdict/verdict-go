@@ -52,6 +52,7 @@ type GeneralClient struct {
 }
 
 type preparedProgram struct {
+	defaultSchema      string
 	plan               *engine.Plan
 	compiler           *pg.Compiler
 	sources            []Source
@@ -185,6 +186,7 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		key = hex.EncodeToString(digest[:])
 	}
 	return &preparedProgram{
+		defaultSchema:      defaultSchema,
 		plan:               plan,
 		defensiveCollation: defensiveCollation,
 		compiler:           pg.NewCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),

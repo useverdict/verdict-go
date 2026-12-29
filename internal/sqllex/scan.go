@@ -149,3 +149,13 @@ func blockComment(sql string, i int) int {
 	}
 	return i
 }
+
+// FoldIdentifier applies PostgreSQL UTF-8 case folding to an unquoted identifier.
+func FoldIdentifier(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + ('a' - 'A')
+		}
+		return r
+	}, name)
+}
