@@ -246,3 +246,28 @@ func TestRuleComparisonGrammar(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestPrimaryKeyAnnotation(t *testing.T) {
+	for _, annotation := range []string{`@primary_key("id")`, `@primary_key("id") @where(active == true)`, `@where(active == true) @primary_key("id")`} {
+		program, err := Parse(`@database("postgres") @table("tasks", id: "text") ` + annotation + ` declare task(Task);`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if program.Sources[0].PrimaryKey != "id" {
+			t.Fatalf("primary key=%q", program.Sources[0].PrimaryKey)
+		}
+	}
+	for _, declaration := range []string{
+		`@primary_key("id") declare task(Task);`,
+		`@context @primary_key("id") declare task(Task);`,
+		`@table("tasks", id: "text") @primary_key("id") @primary_key("id") declare task(Task);`,
+		`@table("tasks", id: "text") @primary_key("missing") declare task(Task);`,
+		`@table("tasks", id: "text") @primary_key("") declare task(Task);`,
+		`@table("tasks", id: "text") @primary_key(id) declare task(Task);`,
+		`@table("tasks", id: "text") @primary_key("id", "id") declare task(Task);`,
+	} {
+		if _, err := Parse(`@database("postgres") ` + declaration); err == nil {
+			t.Fatalf("accepted %s", declaration)
+		}
+	}
+}

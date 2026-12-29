@@ -100,8 +100,13 @@ type TypedColumn struct {
 	Physical string
 }
 
+// RootTable is a host scope's proven physical table binding. Only sources
+// whose primary key carries the root query demand may read this outer tuple.
+type RootTable struct{ Schema, Table, PrimaryKey, Qualifier string }
+
 // OuterColumn captures the SQL reference and type of a correlated input.
 type OuterColumn struct {
+	RootTable *RootTable
 	Reference string
 	Direct    bool
 	TypedColumn
@@ -219,7 +224,7 @@ func renderRequest(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		if r.actorWalk {
 			input[2].Query = 0
 		}
-		if request.Outer != nil && request.Outer.Direct {
+		if request.Outer != nil && request.Outer.Direct && request.Outer.RootTable == nil {
 			// Put the correlation in the EXISTS scope. Offline analyzers
 			// can resolve its outer column without traversing a derived scan.
 			input[request.Outer.Position].Query = 0
@@ -577,7 +582,11 @@ func (r *renderer) source(relation engine.Relation, source language.Source) sqlA
 	if position, native := r.nativePositions[relation]; native {
 		projection += ", " + whereColumn(alias, source.Columns[position].Name)
 	}
-	arm := sqlArm{sql: selectPrefix(r.deduplicateSeeds[relation]) + projection + " FROM " + table + where(tests)}
+	from := ""
+	if table != "" {
+		from = " FROM " + table
+	}
+	arm := sqlArm{sql: selectPrefix(r.deduplicateSeeds[relation]) + projection + from + where(tests)}
 	if !r.deduplicateSeeds[relation] {
 		arm.scope = r.selectScope(relation, table, tests, terms)
 	}
@@ -588,6 +597,10 @@ func (r *renderer) sourceScan(relation engine.Relation, source language.Source, 
 	var terms []termSQL
 	var tests []string
 	rejectedNulls := make(map[string]bool)
+	elided := r.elideRootSource(relation, source)
+	if elided {
+		alias = r.request.Outer.RootTable.Qualifier
+	}
 	table := RelationName(source.Schema, source.Table)
 	if alias == "" {
 		for _, demand := range r.demands[relation] {
@@ -681,7 +694,9 @@ func (r *renderer) sourceScan(relation engine.Relation, source language.Source, 
 			}
 		}
 	}
-	if alias != "" {
+	if elided {
+		table = ""
+	} else if alias != "" {
 		table += " AS " + alias
 	}
 	if filter := renderWhere(source.Where, alias, r.request.DefensiveCollation, true); filter != "" {
@@ -768,7 +783,7 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 			input = r.input(join.Relation, alias)
 		}
 		var on []string
-		if len(from) != 0 && !join.Self {
+		if len(from) != 0 && !join.Self && input != "" {
 			on = []string{}
 		}
 		conditions, predicates := r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nonnull, on)
@@ -869,6 +884,8 @@ func (r *renderer) rule(relation engine.Relation, clause engine.Clause, gate boo
 		if !gate && !clause.Recursive {
 			arm.scope = r.selectScope(relation, input, tests, head)
 		}
+	} else if !gate && !clause.Recursive && r.request.Outer != nil && r.request.Outer.RootTable != nil {
+		arm.scope = r.selectScope(relation, "", tests, head)
 	}
 	return arm
 }

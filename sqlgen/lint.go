@@ -25,6 +25,7 @@ type lintRule struct {
 }
 
 var lintRules = map[string]lintRule{
+	"self-table-in-locking-query":   {LintWarn, "authorization still scans a table locked or changed by this statement and can read pre-lock values under READ COMMITTED; add @primary_key(\"<col>\") to the @table declaration when applicable, acquire the row lock in a first statement, then evaluate Verdict in a subsequent READ COMMITTED statement, or use REPEATABLE READ"},
 	"recursive-in-subquery":         {LintOff, "WITH RECURSIVE inside an IN or NOT IN subquery is unsupported by some SQL parsers (such as sqlc); hoist the CTE or use correlated => true"},
 	"unparenthesized-or-guard":      {LintError, "OR can bypass the authorization filter; parenthesize business conditions so authorization applies to every row"},
 	"outer-join-on-primary-entity":  {LintError, "authorization in this outer JOIN ON cannot filter rows on the preserved side; move the guard to WHERE"},
@@ -188,32 +189,13 @@ func newLintScanner(tokens []templateToken) *lintScanner {
 		if !t.is("(") {
 			continue
 		}
-		switch s.word(i + 1) {
-		case "select", "with", "insert", "update", "delete", "values":
+		if s.startsQuery(i + 1) {
 			scope := &lintScope{start: i + 1, end: s.close[i], parent: s.scope(i)}
 			s.scopes = append(s.scopes, scope)
-			// A CTE name precedes AS, optionally with a column list.
-			j := i - 1
-			if s.word(j) == "materialized" {
-				j--
-				if s.word(j) == "not" {
-					j--
-				}
-			}
-			if s.word(j) == "as" {
-				j--
-				if j >= 0 && tokens[j].is(")") {
-					j = s.parent[j] - 1
-				}
-				if j >= 0 {
-					if s.ctes[scope.parent] == nil {
-						s.ctes[scope.parent] = map[string]*lintScope{}
-					}
-					s.ctes[scope.parent][tokens[j].identifier()] = scope
-				}
-			}
 		}
 	}
+	s.registerCTEs()
+
 	for _, scope := range s.scopes {
 		s.classify(scope)
 	}
@@ -484,6 +466,83 @@ func (g *Generator) lintRecursive(filename, source, expanded string, replacement
 			}
 		}
 		base = offset + len("WITH")
+	}
+	return errors.Join(failures...)
+}
+
+// lintSelfTable compares only generated scans with the host statement's locked
+// relations. Scans in the template itself do not constitute authorization scans.
+func (g *Generator) lintSelfTable(filename, source, expanded string, replacements []sqlReplacement) error {
+	const code = "self-table-in-locking-query"
+	severity := lintRules[code].severity
+	if override, ok := g.lint[code]; ok {
+		severity = override
+	}
+	if severity == LintOff {
+		return nil
+	}
+	var failures []error
+	tokens := templateTokens(source)
+	for _, replacement := range replacements {
+		lo, hi := 0, len(source)
+		for _, token := range tokens {
+			if token.is(";") {
+				if token.End <= replacement.sourceStart {
+					lo = token.End
+				} else if token.Start >= replacement.sourceEnd {
+					hi = token.Start
+					break
+				}
+			}
+		}
+		if lintSuppressed(source[lo:replacement.sourceStart], code) {
+			continue
+		}
+		host := newLintScanner(templateTokens(source[lo:hi]))
+		locked := host.lockedRelations()
+		hostScope := host.scopes[0]
+		for i, token := range host.tokens {
+			if token.Start+lo == replacement.sourceStart {
+				hostScope = host.scope(i)
+				break
+			}
+		}
+		scanner := newLintScanner(templateTokens(expanded[replacement.outputStart:replacement.outputEnd]))
+		found := false
+		for _, scope := range scanner.scopes {
+			for _, scan := range scanner.relations(scope) {
+				if scan.child != nil {
+					continue
+				}
+				scans := []sqlRelation{scan}
+				if scan.schema == "" {
+					for owner := hostScope; owner != nil; owner = owner.parent {
+						if child := host.ctes[owner][scan.table]; child != nil {
+							scans = host.physicalRelations(sqlRelation{child: child}, map[*lintScope]bool{})
+							break
+						}
+					}
+				}
+				for _, physical := range scans {
+					for _, target := range locked {
+						if g.samePhysical(physical, target) {
+							found = true
+						}
+					}
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		diagnostic := templateError(filename, source, replacement.sourceStart, fmt.Errorf("%s [%s]: %s (suppress with -- verdict-sql: allow(%s))", severity, code, lintRules[code].message, code))
+		if severity == LintWarn && g.allowWarnings {
+			if g.onWarning != nil {
+				g.onWarning(diagnostic)
+			}
+		} else {
+			failures = append(failures, diagnostic)
+		}
 	}
 	return errors.Join(failures...)
 }

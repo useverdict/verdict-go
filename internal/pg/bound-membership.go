@@ -66,7 +66,11 @@ func (r *renderer) boundPredicate(root engine.Relation, arms []sqlArm, alias str
 			tests = r.correlate(tests, bound["actor"], actor)
 		}
 		filter := where(tests)
-		probe := "SELECT 1 FROM " + source + filter
+		probe := "SELECT 1"
+		if source != "" {
+			probe += " FROM " + source
+		}
+		probe += filter
 		if arm.scope == nil && filter == "" && (r.hasContext || r.correlatedRootUnit(root)) {
 			probe = arm.sql
 		}

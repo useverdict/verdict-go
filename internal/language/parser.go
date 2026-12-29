@@ -140,10 +140,37 @@ func (p *parser) declaration(program *Program) {
 			source.Columns = append(source.Columns, Column{Name: name, Physical: p.quoted()})
 		}
 		p.require(")")
-		if p.take("@where") {
-			p.require("(")
-			source.Where = p.whereOr()
-			p.require(")")
+
+		primaryKey, filtered := false, false
+		for p.peek() == "@where" || p.peek() == "@primary_key" {
+			if p.take("@primary_key") {
+				if primaryKey {
+					p.fail("duplicate @primary_key")
+					return
+				}
+				primaryKey = true
+				p.require("(")
+				source.PrimaryKey = p.quoted()
+				p.require(")")
+				found := false
+				for _, column := range source.Columns {
+					found = found || column.Name == source.PrimaryKey
+				}
+				if !found || source.PrimaryKey == "" {
+					p.fail("@primary_key must name a column declared in @table")
+					return
+				}
+			} else {
+				p.require("@where")
+				if filtered {
+					p.fail("duplicate @where")
+					return
+				}
+				filtered = true
+				p.require("(")
+				source.Where = p.whereOr()
+				p.require(")")
+			}
 		}
 	}
 	p.require("declare")

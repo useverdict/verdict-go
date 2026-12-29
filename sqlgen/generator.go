@@ -32,6 +32,8 @@ type Config struct {
 type Generator struct {
 	declaredPhysical map[string]map[string]bool
 	compiler         *pg.StaticCompiler
+	sources          []language.Source
+	useSearchPath    bool
 	types            map[string]bool
 	globals          map[string]string
 	lint             map[string]LintSeverity
@@ -56,7 +58,7 @@ func New(cfg Config) (*Generator, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &Generator{declaredPhysical: make(map[string]map[string]bool), compiler: compiler, types: make(map[string]bool), globals: policy.RuntimeTypes, lint: maps.Clone(cfg.Lint), allowWarnings: cfg.AllowWarnings, onWarning: cfg.OnWarning}
+	g := &Generator{declaredPhysical: make(map[string]map[string]bool), compiler: compiler, sources: policy.Sources, useSearchPath: cfg.UseSearchPath, types: make(map[string]bool), globals: policy.RuntimeTypes, lint: maps.Clone(cfg.Lint), allowWarnings: cfg.AllowWarnings, onWarning: cfg.OnWarning}
 	remember := func(tag string) {
 		if tag != "" {
 			g.types[tag] = true
@@ -294,7 +296,13 @@ func (g *Generator) inlineCall(call templateCall) (string, error) {
 		request.StaticInputs["runtime:"+named.name] = named.value.bind(physical, false)
 	}
 
+	if call.rootTable != nil {
+		request.Correlated = true
+	}
 	bothOuter := actor.outer && resource.outer
+	if bothOuter && (call.actor.qualifier == "" || call.resource.qualifier == "") {
+		return "", fmt.Errorf("qualify actor and resource columns when both arguments reference columns")
+	}
 	request.Correlated = request.Correlated || bothOuter
 	for _, arg := range []*argument{&actor, &resource} {
 		physical, err := physicalType(arg.tag, arg.entity.physical, physicalTypes[arg.tag])
@@ -314,11 +322,14 @@ func (g *Generator) inlineCall(call templateCall) (string, error) {
 		switch {
 		case arg.outer:
 			outer := &pg.OuterColumn{
-				Reference: arg.entity.expr, Direct: request.Correlated, TypedColumn: column,
+				Reference: arg.entity.expr, Direct: request.Correlated && arg.entity.qualifier != "", TypedColumn: column,
 			}
 			if bothOuter && arg.position == 0 {
 				request.OuterActor = outer
 			} else {
+				if arg.position == 2 {
+					outer.RootTable = call.rootTable
+				}
 				request.Outer = outer
 			}
 		case arg.array || arg.entity.expr == "":
