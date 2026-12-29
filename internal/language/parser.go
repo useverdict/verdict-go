@@ -42,20 +42,21 @@ func parse(text string, captureDocs bool) (Program, error) {
 	}
 	p := parser{tokens: tokens, captureDocs: captureDocs}
 	var program Program
-	hasDatabase := false
 	for p.peek() != "" && p.err == nil {
 		switch {
 		case p.peek() == "@where":
 			p.fail("@where must follow @table and precede declare")
 		case p.take("@database"):
-			if hasDatabase {
+			if program.Database != "" {
 				p.fail("@database must appear only once")
 			}
 			p.require("(")
-			p.require(`"postgres"`)
+			program.Database = p.quoted()
+			if program.Database != "postgres" && program.Database != "sqlite" {
+				p.fail("unknown database %q", program.Database)
+			}
 			p.require(")")
 			p.take(";")
-			hasDatabase = true
 		case p.take("@profile"):
 			if program.Profile != "" {
 				p.fail("@profile must appear only once")
@@ -86,7 +87,7 @@ func parse(text string, captureDocs bool) (Program, error) {
 			p.rule(&program)
 		}
 	}
-	if p.err == nil && !hasDatabase {
+	if p.err == nil && program.Database == "" {
 		p.fail("expected @database at root scope")
 	}
 	if p.err != nil {

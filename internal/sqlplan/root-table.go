@@ -13,7 +13,18 @@ import (
 
 // RootTable is a host scope's proven physical table binding. Only sources
 // whose primary key carries the root query demand may read this outer tuple.
-type RootTable struct{ Schema, Table, PrimaryKey, Qualifier string }
+type RootTable struct {
+	Schema, Table, PrimaryKey, Qualifier string
+	Qualified                            bool
+}
+
+func (root *RootTable) column(name string) Expr {
+	result := Expr{Op: OuterMappedColumn, Name: name, Qualifier: root.Qualifier}
+	if root.Qualified {
+		result.Data = &Operands{Columns: []string{root.Schema}}
+	}
+	return result
+}
 
 // ResolveRootTable validates a caller's table assertion against the compiled mappings.
 func ResolveRootTable(plan *engine.Plan, defaultSchema, table, reference, tag, physical string) (*RootTable, error) {
@@ -27,10 +38,15 @@ func ResolveRootTable(plan *engine.Plan, defaultSchema, table, reference, tag, p
 	if !ok {
 		return nil, engine.Invalid("invalid-column", "WithTable requires a valid table or schema.table identifier, got %q", table)
 	}
-	if strings.Contains(qualifier, ".") && qualifier != RelationName(schema, name) {
+	prefix, alias, qualified := strings.Cut(qualifier, ".")
+	if !qualified {
+		alias = prefix
+	}
+	alias = strings.Trim(alias, `"`)
+	if qualified && (strings.Trim(prefix, `"`) != schema || alias != name) {
 		return nil, engine.Invalid("invalid-column", "qualified resource column %s must match WithTable(%q)", reference, table)
 	}
-	root := &RootTable{Schema: schema, Table: name, PrimaryKey: column, Qualifier: qualifier}
+	root := &RootTable{Schema: schema, Table: name, PrimaryKey: column, Qualifier: alias, Qualified: qualified}
 	for _, source := range plan.Sources() {
 		if _, ok := root.keyPosition(source, tag, physical); ok {
 			return root, nil
@@ -69,7 +85,7 @@ func identifierPart(value string, token sqllex.Token) (string, bool) {
 			return "", false
 		}
 		name := strings.ReplaceAll(text[1:len(text)-1], `""`, `"`)
-		if Quote(name) != text {
+		if strings.ReplaceAll(name, `"`, `""`) != text[1:len(text)-1] {
 			return "", false
 		}
 		text = name

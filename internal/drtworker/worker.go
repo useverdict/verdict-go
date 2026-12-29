@@ -34,6 +34,7 @@ import (
 const defaultPostgresDSN = "postgres://postgres@127.0.0.1:5432/postgres?sslmode=disable"
 
 const (
+	AdapterSQLite = "sqlite"
 	AdapterPGX    = "pgx"
 	AdapterStdSQL = "stdsql"
 )
@@ -432,10 +433,10 @@ type PreparedLevel2 struct {
 	DDL      []string
 }
 
-// WorkerOptions configures the PostgreSQL adapter and execution modes of a Worker.
+// WorkerOptions configures the database adapter and execution modes of a Worker.
 type WorkerOptions struct {
 	DSN          string
-	Adapter      string // "pgx" (default) or "stdsql"
+	Adapter      string // "pgx" (default), "stdsql", or "sqlite"
 	SQLGenInline bool   // execute sql.exists & sql.enumerate via sqlgen.InlineSQL
 }
 
@@ -557,7 +558,7 @@ func (e *stdsqlExecutor) Close(context.Context) error {
 	return e.db.Close()
 }
 
-// Worker executes Level 1 and Level 2 SemanticBundles against an isolated PostgreSQL scratch schema.
+// Worker executes Level 1 and Level 2 SemanticBundles against an isolated database.
 type Worker struct {
 	adapter      string
 	sqlgenInline bool
@@ -602,9 +603,14 @@ func NewWorker(ctx context.Context, dsn string) (*Worker, error) {
 	return NewWorkerWithOptions(ctx, WorkerOptions{DSN: dsn, Adapter: AdapterPGX})
 }
 
-// NewWorkerWithOptions connects to PostgreSQL using the configured adapter ("pgx" or "stdsql")
-// with search_path pinned to an isolated scratch schema.
+// NewWorkerWithOptions uses a PostgreSQL scratch schema or an in-memory SQLite database.
 func NewWorkerWithOptions(ctx context.Context, opts WorkerOptions) (*Worker, error) {
+	if opts.Adapter == AdapterSQLite {
+		if opts.SQLGenInline {
+			return nil, errors.New("sqlgen-inline requires PostgreSQL")
+		}
+		return &Worker{adapter: AdapterSQLite}, nil
+	}
 	dsn := opts.DSN
 	if dsn == "" {
 		dsn = defaultPostgresURL()
@@ -614,7 +620,7 @@ func NewWorkerWithOptions(ctx context.Context, opts WorkerOptions) (*Worker, err
 		adapter = AdapterPGX
 	}
 	if adapter != AdapterPGX && adapter != AdapterStdSQL {
-		return nil, fmt.Errorf("unsupported adapter %q: expected pgx or stdsql", adapter)
+		return nil, fmt.Errorf("unsupported adapter %q: expected pgx, stdsql, or sqlite", adapter)
 	}
 
 	schema, err := allocateSchemaName()
@@ -686,7 +692,10 @@ func (w *Worker) Close(ctx context.Context) error {
 	if w == nil || w.exec == nil {
 		return nil
 	}
-	dropErr := w.exec.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", quotePGIdent(w.schema)))
+	var dropErr error
+	if w.adapter != AdapterSQLite {
+		dropErr = w.exec.Exec(ctx, fmt.Sprintf("DROP SCHEMA IF EXISTS %s CASCADE", quotePGIdent(w.schema)))
+	}
 	closeErr := w.exec.Close(ctx)
 	w.exec = nil
 	w.pool = nil
@@ -707,6 +716,8 @@ func (w *Worker) resetSchema(ctx context.Context) error {
 
 func (w *Worker) newBackend() (verdict.Backend, error) {
 	switch w.adapter {
+	case AdapterSQLite:
+		return sqliteBackend(w.db)
 	case AdapterPGX:
 		return verdictpgx.NewBackend(verdictpgx.Config{
 			Pool:          w.pool,
@@ -787,12 +798,18 @@ func handleWorkerLine(ctx context.Context, w *Worker, raw []byte) WorkerResponse
 // isolated scratch schema, constructs one client, verifies Level 2 tables, and
 // executes all requests sequentially on that client.
 func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]RequestResult, *WorkerError) {
+	if w.adapter == AdapterSQLite {
+		if err := w.openSQLite(ctx); err != nil {
+			return nil, &WorkerError{Code: "PROVISION_ERROR", Message: err.Error()}
+		}
+	}
 	var policyVd string
 	isLevel2 := false
 
 	switch bundle.Level {
 	case "deductive":
-		synth, wErr := SynthesizeLevel1(bundle)
+
+		synth, wErr := synthesizeLevel1(bundle, w.adapter == AdapterSQLite)
 		if wErr != nil {
 			return nil, wErr
 		}
@@ -800,8 +817,14 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 			return nil, &WorkerError{Code: "PROVISION_ERROR", Message: err.Error()}
 		}
 		policyVd = synth.PolicyVd
+		if w.adapter == AdapterSQLite {
+			bundle.RenderedPolicyVd = policyVd
+		}
 	case "physical-sql":
 		isLevel2 = true
+		if sqlitePolicy(bundle) != (w.adapter == AdapterSQLite) {
+			return nil, &WorkerError{Code: "UNSUPPORTED_CAPABILITY", Message: "policy database does not match worker adapter"}
+		}
 		plan, wErr := PrepareLevel2(bundle)
 		if wErr != nil {
 			return nil, wErr
@@ -906,12 +929,14 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 }
 
 func provisionLevel1Tables(ctx context.Context, exec sqlExecutor, schema string, synth SynthesizedLevel1, facts []GroundFact) error {
-	qSchema := quotePGIdent(schema)
-	if err := exec.Exec(ctx, "DROP SCHEMA IF EXISTS "+qSchema+" CASCADE"); err != nil {
-		return fmt.Errorf("drop scratch schema: %w", err)
-	}
-	if err := exec.Exec(ctx, "CREATE SCHEMA "+qSchema); err != nil {
-		return fmt.Errorf("create scratch schema: %w", err)
+	if schema != "" {
+		qSchema := quotePGIdent(schema)
+		if err := exec.Exec(ctx, "DROP SCHEMA IF EXISTS "+qSchema+" CASCADE"); err != nil {
+			return fmt.Errorf("drop scratch schema: %w", err)
+		}
+		if err := exec.Exec(ctx, "CREATE SCHEMA "+qSchema); err != nil {
+			return fmt.Errorf("create scratch schema: %w", err)
+		}
 	}
 	for _, ddl := range synth.DDL {
 		if err := exec.Exec(ctx, ddl); err != nil {
@@ -957,12 +982,14 @@ func provisionLevel1Tables(ctx context.Context, exec sqlExecutor, schema string,
 }
 
 func provisionLevel2Tables(ctx context.Context, exec sqlExecutor, schema string, ddls []string, tables []PhysicalTable) error {
-	qSchema := quotePGIdent(schema)
-	if err := exec.Exec(ctx, "DROP SCHEMA IF EXISTS "+qSchema+" CASCADE"); err != nil {
-		return fmt.Errorf("drop scratch schema: %w", err)
-	}
-	if err := exec.Exec(ctx, "CREATE SCHEMA "+qSchema); err != nil {
-		return fmt.Errorf("create scratch schema: %w", err)
+	if schema != "" {
+		qSchema := quotePGIdent(schema)
+		if err := exec.Exec(ctx, "DROP SCHEMA IF EXISTS "+qSchema+" CASCADE"); err != nil {
+			return fmt.Errorf("drop scratch schema: %w", err)
+		}
+		if err := exec.Exec(ctx, "CREATE SCHEMA "+qSchema); err != nil {
+			return fmt.Errorf("create scratch schema: %w", err)
+		}
 	}
 	for _, ddl := range ddls {
 		if err := exec.Exec(ctx, ddl); err != nil {
@@ -988,7 +1015,7 @@ func provisionLevel2Tables(ctx context.Context, exec sqlExecutor, schema string,
 				if row != nil {
 					cell = row[col.Name]
 				}
-				val, err := encodePhysicalCell(col, cell)
+				val, err := encodePhysicalCell(col, cell, schema == "")
 				if err != nil {
 					return fmt.Errorf("table %s row %d: %w", tbl.TableName, rowIdx, err)
 				}
@@ -1059,6 +1086,9 @@ func (w *Worker) executeRequest(
 	var db any = w.pool
 	if w.db != nil {
 		db = w.db
+		if w.adapter == AdapterSQLite {
+			db = w.exec
+		}
 	}
 	outputs := make([]OperationOutput, 0, len(req.Operations))
 	for _, op := range req.Operations {
@@ -1076,7 +1106,7 @@ func (w *Worker) executeRequest(
 		} else if client == nil {
 			return RequestResult{}, fmt.Errorf("general profile requires a query or proof")
 		} else if op.Kind == "sql.exists" && op.Pairs != nil {
-			if inlineGen != nil || op.Mode == "semi-join" {
+			if inlineGen != nil || (op.Mode == "semi-join" && w.adapter != AdapterSQLite) {
 				res = OperationResult{Kind: "unsupported", Reason: "paired-exists-unsupported"}
 			} else {
 				res, err = executePairs(ctx, w.exec, client, bundle, op, runtimeBindings, contextFacts)
@@ -1338,7 +1368,7 @@ func (w *Worker) executeSQLEnumerate(
 		return OperationResult{}, err
 	}
 	joinCond := `permitted."id" = c."id"`
-	if pgType == "text" {
+	if pgType == "text" && w.adapter != AdapterSQLite {
 		joinCond = `permitted."id" COLLATE "C" = c."id" COLLATE "C"`
 	}
 	idExpr := `c."id"`
@@ -1594,6 +1624,9 @@ func mappedPhysicalTypesForLogicalType(bundle SemanticBundle, logicalType string
 }
 
 func candidateStorageForType(bundle SemanticBundle, logicalType string, values []GroundValue) (pgType, ddlType string) {
+	if sqlitePolicy(bundle) {
+		return fixtureColumnType(logicalType, true)
+	}
 	switch logicalType {
 	case "int":
 		return "bigint", "bigint"
@@ -1622,7 +1655,7 @@ func candidateStorageForType(bundle SemanticBundle, logicalType string, values [
 	}
 }
 
-// PrepareLevel2 validates a Level 2 physical-sql SemanticBundle, builds PostgreSQL DDL
+// PrepareLevel2 validates a Level 2 physical-sql SemanticBundle, builds dialect-specific DDL
 // for all physical tables and any unmapped 0-rule derived predicates, and prepares the
 // compiled .vd policy text.
 func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
@@ -1632,13 +1665,7 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 			Message: fmt.Sprintf("PrepareLevel2 expects level \"physical-sql\", got %q", bundle.Level),
 		}
 	}
-	if (slices.Contains(bundle.Capabilities, "core-mapped-sqlite") && !slices.Contains(bundle.Capabilities, "core-mapped-pg")) ||
-		strings.Contains(bundle.RenderedPolicyVd, `@database("sqlite")`) {
-		return PreparedLevel2{}, &WorkerError{
-			Code:    "UNSUPPORTED_CAPABILITY",
-			Message: "Go worker supports PostgreSQL (core-mapped-pg), not SQLite (core-mapped-sqlite)",
-		}
-	}
+	isSQLite := sqlitePolicy(bundle)
 	if usesLogicalTimestamptz(bundle) {
 		return PreparedLevel2{}, &WorkerError{
 			Code:    "UNSUPPORTED_CAPABILITY",
@@ -1659,7 +1686,7 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 		}
 		colDefs := make([]string, len(tbl.Columns))
 		for i, col := range tbl.Columns {
-			def, err := physicalColumnDDL(col)
+			def, err := physicalColumnDDL(col, isSQLite)
 			if err != nil {
 				return PreparedLevel2{}, &WorkerError{
 					Code:    "INVALID_BUNDLE",
@@ -1677,7 +1704,11 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 			for i, col := range index.Columns {
 				columns[i] = quotePGIdent(col)
 			}
-			ddls = append(ddls, fmt.Sprintf("CREATE INDEX %s ON %s USING btree (%s)", quotePGIdent(index.Name), quotePGIdent(tbl.TableName), strings.Join(columns, ", ")))
+			method := " USING btree"
+			if isSQLite {
+				method = ""
+			}
+			ddls = append(ddls, fmt.Sprintf("CREATE INDEX %s ON %s%s (%s)", quotePGIdent(index.Name), quotePGIdent(tbl.TableName), method, strings.Join(columns, ", ")))
 		}
 	}
 
@@ -1715,14 +1746,10 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 		tableCols := make([]string, len(pred.ArgTypes))
 		declTypes := make([]string, len(pred.ArgTypes))
 		for i, ty := range pred.ArgTypes {
-			pgType := pgColumnType(ty)
-			ddlType := pgType
-			if ddlType == "text" {
-				ddlType = `text COLLATE "C"`
-			}
+			physicalType, ddlType := fixtureColumnType(ty, isSQLite)
 			colName := fmt.Sprintf("c%d", i)
 			ddlCols[i] = fmt.Sprintf(`"%s" %s NOT NULL`, colName, ddlType)
-			tableCols[i] = fmt.Sprintf(`%s: %s`, colName, renderVdString(pgType))
+			tableCols[i] = fmt.Sprintf(`%s: %s`, colName, renderVdString(physicalType))
 			declTypes[i] = vdTypeName(ty)
 		}
 		ddls = append(ddls, fmt.Sprintf("CREATE TABLE %s (%s)", quotePGIdent(tableName), strings.Join(ddlCols, ", ")))
@@ -1746,11 +1773,17 @@ func hasPredicateDeclaration(policyVd, predName string) bool {
 	return pat.MatchString(policyVd)
 }
 
-func physicalColumnDDL(col PhysicalColumn) (string, error) {
+func physicalColumnDDL(col PhysicalColumn, isSQLite bool) (string, error) {
 	var base string
+	if isSQLite && !slices.Contains([]string{"integer", "boolean", "text"}, col.SQLType) {
+		return "", fmt.Errorf("unsupported SQLite type %q for column %q", col.SQLType, col.Name)
+	}
 	switch col.SQLType {
 	case "text":
-		base = `text COLLATE "C"`
+		base = "text"
+		if !isSQLite {
+			base = `text COLLATE "C"`
+		}
 	case "varchar":
 		base = `varchar COLLATE "C"`
 	case "uuid":
@@ -1772,7 +1805,7 @@ func physicalColumnDDL(col PhysicalColumn) (string, error) {
 	return fmt.Sprintf("%s %s", quotePGIdent(col.Name), base), nil
 }
 
-func encodePhysicalCell(col PhysicalColumn, cell *GroundValue) (any, error) {
+func encodePhysicalCell(col PhysicalColumn, cell *GroundValue, isSQLite bool) (any, error) {
 	if cell == nil {
 		return nil, nil
 	}
@@ -1802,6 +1835,9 @@ func encodePhysicalCell(col PhysicalColumn, cell *GroundValue) (any, error) {
 		n, err := cell.Int64Value()
 		if err != nil {
 			return nil, fmt.Errorf("column %s (integer): %w", col.Name, err)
+		}
+		if isSQLite {
+			return n, nil
 		}
 		if n < math.MinInt32 || n > math.MaxInt32 {
 			return nil, fmt.Errorf("column %s (integer): value %d exceeds int32 range", col.Name, n)
@@ -1917,8 +1953,12 @@ func whereUsesTimestamptz(w *WhereAst) bool {
 }
 
 // SynthesizeLevel1 projects a Level 1 deductive SemanticBundle onto canonical 1:1 NOT NULL
-// PostgreSQL tables and a corresponding @database("postgres") policy string.
+// tables and a corresponding @database policy string.
 func SynthesizeLevel1(bundle SemanticBundle) (SynthesizedLevel1, *WorkerError) {
+	return synthesizeLevel1(bundle, false)
+}
+
+func synthesizeLevel1(bundle SemanticBundle, isSQLite bool) (SynthesizedLevel1, *WorkerError) {
 	if bundle.Level != "deductive" {
 		return SynthesizedLevel1{}, &WorkerError{
 			Code:    "UNSUPPORTED_LEVEL",
@@ -1936,7 +1976,11 @@ func SynthesizeLevel1(bundle SemanticBundle) (SynthesizedLevel1, *WorkerError) {
 	var ddls []string
 	tables := make(map[string]Level1TableSpec)
 
-	lines = append(lines, `@database("postgres")`, "")
+	dialect := "postgres"
+	if isSQLite {
+		dialect = "sqlite"
+	}
+	lines = append(lines, fmt.Sprintf(`@database("%s")`, dialect), "")
 
 	for _, gl := range bundle.Declarations.Globals {
 		lines = append(lines, fmt.Sprintf("declare $%s: %s;", gl.Name, vdTypeName(gl.TypeName)))
@@ -2002,14 +2046,10 @@ func SynthesizeLevel1(bundle SemanticBundle) (SynthesizedLevel1, *WorkerError) {
 		tableCols := make([]string, len(pred.ArgTypes))
 		declTypes := make([]string, len(pred.ArgTypes))
 		for i, ty := range pred.ArgTypes {
-			pgType := pgColumnType(ty)
-			ddlType := pgType
-			if ddlType == "text" {
-				ddlType = `text COLLATE "C"`
-			}
+			physicalType, ddlType := fixtureColumnType(ty, isSQLite)
 			colName := fmt.Sprintf("c%d", i)
 			ddlCols[i] = fmt.Sprintf(`"%s" %s NOT NULL`, colName, ddlType)
-			tableCols[i] = fmt.Sprintf(`%s: %s`, colName, renderVdString(pgType))
+			tableCols[i] = fmt.Sprintf(`%s: %s`, colName, renderVdString(physicalType))
 			declTypes[i] = vdTypeName(ty)
 		}
 		ddls = append(ddls, fmt.Sprintf("CREATE TABLE %s (%s)", quotePGIdent(tableName), strings.Join(ddlCols, ", ")))
@@ -2091,14 +2131,20 @@ func vdTypeName(typeName string) string {
 	return typeName
 }
 
-func pgColumnType(typeName string) string {
+func fixtureColumnType(typeName string, isSQLite bool) (string, string) {
 	switch typeName {
 	case "int":
-		return "bigint"
+		if isSQLite {
+			return "integer", "integer"
+		}
+		return "bigint", "bigint"
 	case "bool", "boolean":
-		return "boolean"
+		return "boolean", "boolean"
 	default:
-		return "text"
+		if isSQLite {
+			return "text", "text"
+		}
+		return "text", `text COLLATE "C"`
 	}
 }
 

@@ -97,7 +97,7 @@ func (g *Generator) bindRootTable(scanner *lintScanner, c lintCall) templateCall
 				}
 			}
 			qualifier := pg.Quote(matched.alias)
-			call.rootTable = &pg.RootTable{Schema: schema, Table: source.Table, PrimaryKey: column, Qualifier: qualifier}
+			call.rootTable = &pg.RootTable{Schema: schema, Table: source.Table, PrimaryKey: column, Qualifier: matched.alias}
 			if call.resource.qualifier == "" {
 				call.resource.expr = qualifier + "." + pg.Quote(column)
 				call.resource.qualifier = matched.alias

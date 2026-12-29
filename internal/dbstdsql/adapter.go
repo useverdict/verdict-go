@@ -22,6 +22,7 @@ type execer interface {
 }
 
 type adapter struct {
+	sqlite  bool
 	queryer queryer
 	begin   beginner
 	exec    execer
@@ -37,6 +38,16 @@ func Wrap(handle queryer) db.Session {
 		return &adapter{queryer: handle, begin: begin}
 	}
 	return WrapTx(handle)
+}
+
+// ForSQLite selects SQLite transaction options for database/sql handles.
+func ForSQLite(session db.Session) db.Session {
+	if handle, ok := session.(*adapter); ok {
+		copy := *handle
+		copy.sqlite = true
+		return &copy
+	}
+	return session
 }
 
 // WrapTx uses the caller's transaction for queries and savepoints.
@@ -102,7 +113,11 @@ func (e *adapter) WithSnapshot(ctx context.Context, fn func(context.Context, db.
 	if e.begin == nil {
 		return fn(ctx, snapshot{e})
 	}
-	tx, err := e.begin.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	if e.sqlite {
+		options = nil
+	}
+	tx, err := e.begin.BeginTx(ctx, options)
 	if err != nil {
 		return err
 	}

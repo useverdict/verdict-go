@@ -92,6 +92,9 @@ func buildModel(cfg goConfig, source string) (*model, error) {
 	if err != nil {
 		return nil, err
 	}
+	if program.Database != "postgres" {
+		return nil, fmt.Errorf("Go generation requires @database(\"postgres\")")
+	}
 	auth := program.Profile == "authorization" || (program.Profile == "" && len(cfg.Authorize) != 0)
 	if !auth && len(cfg.Authorize) != 0 {
 		return nil, fmt.Errorf("authorization resources require an authorization policy")

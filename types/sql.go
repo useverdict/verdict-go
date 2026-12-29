@@ -1,6 +1,6 @@
 package types
 
-// SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
+// SQLFragment contains SQL and ordered bind values for composition.
 type SQLFragment struct {
 	SQL              string   `json:"sql"`
 	Parameters       []any    `json:"parameters"`

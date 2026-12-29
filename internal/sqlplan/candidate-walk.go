@@ -1,7 +1,6 @@
 package sqlplan
 
 import (
-	"strings"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -48,35 +47,35 @@ func (r *planner) canReverse(id engine.Relation, step engine.LinearStep) bool {
 	return matches(id, step.Rule.Head.Terms)
 }
 
-func (r *planner) reverseWalk(def *engine.Definition, step engine.LinearStep, base string) string {
+func (r *planner) reverseWalk(def *engine.Definition, step engine.LinearStep, base Expr) Expr {
 	id := def.Relation
 	m := step.Moving
 	key := r.storage(id, m)
 	pos := r.walks[id].Start.Query - 1
-	var value, from string
+	var value, from Expr
 	if input, ok := r.request.Query.Terms[pos].(values.GroundTerm); ok {
 		value = r.queryGround(pos, input).nativeBound(r.profile, key.physical)
 	} else if outer := r.request.Outer; outer != nil && outer.Position == pos {
 		if !outer.Direct {
-			from = " FROM " + r.outerName
+			from = table(r.outerName, "")
 		}
 		value = r.outerTerm().native
 		if key.physical == "text" || key.physical != outer.Physical {
 			value = r.profile.NativeBound(r.outerTerm().value, key.physical)
 		}
 	} else {
-		from = " FROM " + r.candidateName
-		value = "native"
+		from = table(r.candidateName, "")
+		value = col("", "native")
 		if r.candidateType != key.physical {
 			r.candidateNeedsText = true
-			value = r.profile.NativeBound("value", key.physical)
+			value = r.profile.NativeBound(col("", "value"), key.physical)
 		}
 	}
 	if key.physical == "text" {
 		value = r.profile.collate(value)
 	}
 	walk := allocateName(r.plan.MappedNames(), "verdict_walk")
-	node := r.physicalTerm(r.literal(key.tag), "w.node", key.physical)
+	node := r.physicalTerm(r.literal(key.tag), col("w", "node"), key.physical)
 	edge := r.relationTerm(step.Edge, "e", step.From)
 	next := r.relationTerm(step.Edge, "e", 1-step.From)
 	nextValue := next.native
@@ -93,35 +92,37 @@ func (r *planner) reverseWalk(def *engine.Definition, step engine.LinearStep, ba
 		terms[i] = r.relationTerm(id, "b", i)
 	}
 	match := r.equal(node, terms[m])
-	terms[m] = r.physicalTerm(r.literal(key.tag), "w.candidate", key.physical)
+	terms[m] = r.physicalTerm(r.literal(key.tag), col("w", "candidate"), key.physical)
 	// Keep index probes parameterized even when PostgreSQL overestimates
 	// the size of the recursive work table for a batch of candidates.
-	hop := r.profile.EdgeProbe(r.input(step.Edge, "e"), nextValue, r.equal(edge, node))
-	input := "(SELECT " + value + " AS node" + from + ") AS w"
-	seed := "SELECT w.node, w.node FROM " + input + " WHERE w.node IS NOT NULL"
-	result := "SELECT DISTINCT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") ON " + match
+	hop := Join{Probe: &EdgeProbe{Source: r.input(step.Edge, "e"), Value: nextValue, Condition: r.equal(edge, node)}}
+	input := derived(scan([]Expr{as(value, "node")}, from), "w")
+	seed := scan([]Expr{node.native, node.native}, input, op(NotNull, node.native))
+	baseInput := derived(base, "b", r.relationColumns(id)...)
+	walkInput := table(walk, "w")
+	result := selectBlock(r.project(id, terms), []Join{{Source: walkInput}, {Source: baseInput, On: []Expr{match}}}, nil)
+	result.Data.Block.Distinct = true
 	if def.StrictClosure(step) {
-		seed = "SELECT w.node, hop.node FROM " + input + hop
+		seed = selectBlock([]Expr{node.native, col("hop", "node")}, []Join{{Source: input}, hop}, nil)
 		for _, clause := range def.Clauses {
 			if !clause.Recursive {
 				seed = annotateSteps(seed, "Recursive seed: ", clauseSteps(clause))
 			}
 		}
 		terms[1-m] = node
-		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w"
+		result = scan(r.project(id, terms), walkInput)
 	} else if reflexiveBase(def) {
-		// Several candidates can reach the same ancestor. Test its existence
-		// once, including any row filter on the reflexive base.
 		terms[1-m] = node
-		result = "SELECT " + r.project(id, terms) + " FROM " + walk + " AS w JOIN (" +
-			"SELECT n.node FROM (SELECT DISTINCT node FROM " + walk + ") AS n WHERE EXISTS (" +
-			"SELECT 1 FROM (" + base + ") AS b(" + strings.Join(r.relationColumns(id), ", ") + ") WHERE " +
-			r.equal(r.physicalTerm(node.tag, "n.node", key.physical), r.relationTerm(id, "b", m)) + " OFFSET 0)) AS active ON active.node = w.node"
+		nodes := distinct(col("", "node"), table(walk, ""), nil)
+		active := probe(baseInput, r.equal(r.physicalTerm(node.tag, col("n", "node"), key.physical), r.relationTerm(id, "b", m)))
+		active.Data.Block.Barrier = true
+		filtered := scan([]Expr{col("n", "node")}, derived(nodes, "n"), op(Exists, active))
+		result = selectBlock(r.project(id, terms), []Join{{Source: walkInput}, {Source: derived(filtered, "active"), On: []Expr{eq(col("active", "node"), node.native)}}}, nil)
 	}
-	recursive := annotateSteps("SELECT w.candidate, hop.node FROM "+walk+" AS w"+hop,
-		"Recursive step: ", clauseSteps(step.Rule))
-	return "WITH RECURSIVE " + walk + "(candidate, node) AS (\n" + seed +
-		"\nUNION\n" + recursive + "\n) " + result
+	recursive := annotateSteps(selectBlock([]Expr{col("w", "candidate"), col("hop", "node")}, []Join{{Source: walkInput}, hop}, nil), "Recursive step: ", clauseSteps(step.Rule))
+	query := op(With, result)
+	query.Data.CTEs = []CTE{{Name: walk, Columns: []string{"candidate", "node"}, Body: compound(false, seed, recursive)}}
+	return query
 }
 
 func reflexiveBase(def *engine.Definition) bool {

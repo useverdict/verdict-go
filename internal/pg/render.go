@@ -1,15 +1,16 @@
 package pg
 
 import (
-	"strconv"
 	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/sqlemit"
+	"useverdict.dev/go/verdict/internal/sqlite"
 	"useverdict.dev/go/verdict/internal/sqlplan"
 )
 
 type (
 	Mode          = sqlplan.Mode
 	Request       = sqlplan.Request
-	Statement     = sqlplan.Statement
+	Statement     = sqlemit.Statement
 	ContextIDMode = sqlplan.ContextIDMode
 	TypedColumn   = sqlplan.TypedColumn
 	OuterColumn   = sqlplan.OuterColumn
@@ -30,26 +31,52 @@ const (
 )
 
 var (
-	Quote                  = sqlplan.Quote
 	ResolveRootTable       = sqlplan.ResolveRootTable
-	RelationName           = sqlplan.RelationName
-	RenderWhere            = sqlplan.ScalarSyntax{Collation: cCollation, QuoteString: stringLiteral}.RenderWhere
 	ReachablePhysicalTypes = sqlplan.ReachablePhysicalTypes
 )
 
 func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) (Statement, error) {
-	e := emitter{maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
-	return sqlplan.Build(plan, request, sqlplan.DialectProfile{
-		Emit:                e.emit,
-		ValidateComparisons: validateComparisons,
-		PathQuery:           pathQuery,
-		ArrayScan:           arrayScan, CandidateRows: candidateRows, RecursiveStep: recursiveStep, EdgeProbe: edgeProbe,
-		ProofEntry: proofEntry, ProofStep: proofStep,
-		ProofStorage: "jsonb", ProofContains: func(a, b string) string { return a + " @> " + b }, ProofAppend: func(a, b string) string { return a + " || " + b },
-		Placeholder:  func(index int) string { return "$" + strconv.Itoa(index) },
-		ScalarSyntax: sqlplan.ScalarSyntax{QuoteString: stringLiteral, TextSuffix: "::text", Cast: cast, Collation: cCollation, NativeBound: nativeBound, Epoch: epochBigintExpr, TimestampBound: timestampBound},
+	return renderDialect(plan, request, maxParameters, maxSQLBytes, false)
+}
 
+func renderDialect(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, useSQLite bool) (Statement, error) {
+	profile := sqlplan.DialectProfile{
 		NativeTypes:            map[string]bool{"uuid": true, "text": true, "integer": true, "bigint": true, "boolean": true, "timestamptz:s": true, "timestamptz:ms": true},
 		LateralInRecursiveStep: true, ArrayUnnest: true, MaterializationHints: true,
-	})
+	}
+	if useSQLite {
+		profile = sqlplan.DialectProfile{
+			NativeTypes:           map[string]bool{"text": true, "integer": true, "bigint": true, "boolean": true},
+			StorageEncoding:       "native",
+			MaxCompoundTerms:      500,
+			CaseInsensitiveNames:  true,
+			CheckStorage:          true,
+			PreserveTextCollation: true,
+			NativeRangeScans:      true,
+			UseNativeLayouts:      true,
+			PruneEmpty:            true,
+			CandidateMembership:   true,
+			BooleanTextOutput:     true,
+		}
+		request.DefensiveCollation = true
+	}
+	emit := func(q sqlplan.SqlPlan) (Statement, error) {
+		if useSQLite {
+			return sqlite.Emit(q, maxParameters, maxSQLBytes)
+		}
+		return (emitter{maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}).emit(q)
+	}
+	query, err := sqlplan.Build(plan, request, profile)
+	if err != nil {
+		return Statement{}, err
+	}
+	statement, err := emit(query)
+	if err == nil {
+		return statement, nil
+	}
+	query, err = sqlplan.Fallback(plan, request, profile)
+	if err != nil {
+		return Statement{}, err
+	}
+	return emit(query)
 }

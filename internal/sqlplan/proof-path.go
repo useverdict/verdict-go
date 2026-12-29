@@ -25,15 +25,15 @@ type ProofPathStep struct {
 }
 
 // mappedProofPath renders a typed ancestor admission and ranked finite path.
-func (r *planner) mappedProofPath(definitions []*engine.Definition, root engine.Relation) (string, bool) {
+func (r *planner) mappedProofPath(definitions []*engine.Definition, root engine.Relation) (Expr, bool) {
 	graph, ok := r.describeProofDomain(definitions, root)
 	if !ok {
-		return "", false
+		return Expr{}, false
 	}
 	path := ProofPath{edge: graph.walk.Edges.Predicate, terminals: make(map[string]engine.Clause)}
 	if graph.wrapper != nil {
 		if len(graph.wrapper.Clauses) != 1 {
-			return "", false
+			return Expr{}, false
 		}
 		path.forwarding = &graph.wrapper.Clauses[0]
 	}
@@ -48,21 +48,21 @@ func (r *planner) mappedProofPath(definitions []*engine.Definition, root engine.
 			}
 			predicate := clause.Joins[0].Relation.Name
 			if _, exists := path.terminals[predicate]; exists {
-				return "", false
+				return Expr{}, false
 			}
 			path.terminals[predicate] = clause
 		}
 	}
 	if len(path.recursive.Joins) != 2 || len(path.terminals) != len(graph.walk.Grants) {
-		return "", false
+		return Expr{}, false
 	}
 
 	actor := r.queryGround(0, graph.actor).value
 	node := r.queryGround(graph.nodePosition, graph.node).value
-	guard := ""
+	guard := Expr{}
 	if graph.wrapper != nil {
 		action := r.queryGround(1, graph.requestedAction).value
-		guard = " WHERE " + r.profile.collate(action) + " = " + r.groundValue(graph.action, "program")
+		guard = eq(r.profile.collate(action), r.groundValue(graph.action, "program"))
 	}
 	names := r.plan.MappedNames()
 	nodes := allocateName(names, "verdict_proof_nodes")
@@ -71,28 +71,26 @@ func (r *planner) mappedProofPath(definitions []*engine.Definition, root engine.
 	distances := allocateName(names, "verdict_proof_distances")
 	ranks := allocateName(names, "verdict_proof_ranks")
 	recovery := allocateName(names, "verdict_proof_path")
-	table := func(source language.Source) string { return RelationName(source.Schema, source.Table) }
-	column := func(source language.Source, i int) string {
-		return r.profile.collate("s." + Quote(source.Columns[i].Name))
+	column := func(source language.Source, i int) Expr {
+		return r.profile.collate(mapped("s", source.Columns[i].Name))
 	}
-	projected := func(source language.Source, i int) string {
-		return r.profile.collate(r.profile.Cast("s."+Quote(source.Columns[i].Name), "text"))
+	projected := func(source language.Source, i int) Expr {
+		return r.profile.collate(r.profile.Cast(mapped("s", source.Columns[i].Name), "text"))
 	}
 	edge := graph.walk.Edges
 	child, parent := column(edge, 0), column(edge, 1)
 	childText, parentText := projected(edge, 0), projected(edge, 1)
-	var grantRows []string
+	var grantRows []Expr
 	for _, grant := range graph.walk.Grants {
 		resource := column(grant, 1)
-		grantRows = append(grantRows, fmt.Sprintf("SELECT %s, %s FROM %s AS s WHERE %s = %s AND %s IN (SELECT node FROM %s)",
-			projected(grant, 1), r.literal(grant.Predicate), table(grant), column(grant, 0), actor, resource, nodes))
+		grantRows = append(grantRows, scan([]Expr{projected(grant, 1), r.literal(grant.Predicate)}, relationSource(grant, "s"), eq(column(grant, 0), actor), op(In, resource, scan([]Expr{col("", "node")}, table(nodes, "")))))
 	}
 	r.output.ProofPath = &path
-	return r.profile.PathQuery(PathQuery{
+	return Expr{Op: Path, Data: &Operands{Path: &PathQuery{
 		Nodes: nodes, Grants: grants, Admitted: admitted, Distances: distances, Ranks: ranks, Recovery: recovery,
-		Node: node, Guard: guard, Edge: table(edge), Child: child, Parent: parent, ChildText: childText, ParentText: parentText,
+		Node: node, Guard: guard, Edge: relationSource(edge, ""), Child: child, Parent: parent, ChildText: childText, ParentText: parentText,
 		GrantRows: grantRows,
-	}), true
+	}}}, true
 }
 
 // Decode reconstructs original source evidence from one admitted path.

@@ -414,6 +414,9 @@ func renderCatalog(source []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	if program.Database != "postgres" {
+		return nil, fmt.Errorf("catalog generation requires @database(\"postgres\")")
+	}
 	sources := make([]verdict.Source, 0, len(program.Sources))
 	for _, m := range program.Sources {
 		if m.Schema == "" {

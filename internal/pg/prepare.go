@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"useverdict.dev/go/verdict/internal/sqlite"
 	"useverdict.dev/go/verdict/internal/sqlplan"
 
 	"useverdict.dev/go/verdict/internal/db"
@@ -15,6 +16,7 @@ import (
 
 // Compiler owns reusable statement templates for one immutable plan.
 type Compiler struct {
+	sqlite                     bool
 	plan                       *engine.Plan
 	contextUUIDTags            map[string]bool
 	templates                  *engine.Cache[template]
@@ -43,6 +45,13 @@ func NewCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes i
 	return &Compiler{plan: plan, contextUUIDTags: policyUUIDTags(plan), templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
 }
 
+func NewSQLiteCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes int) *Compiler {
+	c := NewCompiler(plan, entries, bytes, maxParameters, maxSQLBytes)
+	c.sqlite = true
+	c.contextUUIDTags = nil
+	return c
+}
+
 // Prepare reuses SQL templates without retaining request values.
 func (c *Compiler) Prepare(request Request) (Statement, error) {
 	for _, candidate := range request.Candidates {
@@ -68,9 +77,13 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 	}
 	if cached, ok := c.templates.Get(key); ok {
-		return cached.bind(request)
+		statement, err := cached.bind(request)
+		if err == nil && c.sqlite {
+			err = sqlite.EncodeParameters(&statement)
+		}
+		return statement, err
 	}
-	statement, err := render(c.plan, request, c.maxParameters, c.maxSQLBytes)
+	statement, err := renderDialect(c.plan, request, c.maxParameters, c.maxSQLBytes, c.sqlite)
 	if err != nil {
 		return Statement{}, err
 	}
@@ -90,6 +103,9 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 // VerifyFragment checks the caller's highest bind index and final SQL length.
 func (c *Compiler) VerifyFragment(sql string, start, parameters int) error {
 	if parameters != 0 && start+parameters-1 > c.maxParameters {
+		if c.sqlite {
+			return engine.Invalid("parameter-limit-exceeded", "SQL fragment exceeds SQLite bind index %d", c.maxParameters)
+		}
 		return engine.Invalid("parameter-limit-exceeded", "SQL fragment exceeds PostgreSQL bind index %d", c.maxParameters)
 	}
 	if len(sql) > c.maxSQLBytes {
@@ -168,7 +184,8 @@ func shape(request Request) string {
 		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
 	if request.Outer != nil && request.Outer.RootTable != nil {
-		fmt.Fprintf(&key, "/root-table:%q", *request.Outer.RootTable)
+		root := request.Outer.RootTable
+		fmt.Fprintf(&key, "/root-table:%q:%q:%q:%q:%t", root.Schema, root.Table, root.PrimaryKey, root.Qualifier, root.Qualified)
 	}
 	if actor := request.OuterActor; actor != nil {
 		fmt.Fprintf(&key, "/outer-actor:%q:%q:%q", actor.Reference, actor.Tag, actor.Physical)

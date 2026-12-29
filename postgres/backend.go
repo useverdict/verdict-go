@@ -47,6 +47,7 @@ type SQLCompilerConfig = verdict.SQLCompilerConfig
 
 // NewSQLCompiler prepares PostgreSQL statements without a connection.
 func NewSQLCompiler(cfg SQLCompilerConfig) (*verdict.SQLCompiler, error) {
+	cfg.Database = "postgres"
 	return verdict.NewSQLCompiler(cfg)
 }
 

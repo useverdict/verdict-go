@@ -2,7 +2,7 @@ package sqlplan
 
 import (
 	"slices"
-	"strings"
+
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -31,6 +31,7 @@ func (r *planner) distributeRule(relation engine.Relation, clause engine.Clause)
 			return
 		}
 		join := clause.Joins[position]
+
 		for _, arm := range r.boundArms[join.Relation] {
 			chosen[join.Index] = arm
 			selected[position] = arm
@@ -44,13 +45,13 @@ func (r *planner) distributeRule(relation engine.Relation, clause engine.Clause)
 // boundPredicate uses a separate probe for each arm. Scoping the caller's
 // column before introducing mapped tables also keeps unqualified references
 // from binding to an identically named column inside a probe.
-func (r *planner) boundPredicate(root engine.Relation, arms []sqlArm, alias string) string {
+func (r *planner) boundPredicate(root engine.Relation, arms []sqlArm, alias string) Expr {
 	outer := r.request.Outer
 	probes := make([]sqlArm, 0, len(arms))
 	for _, arm := range arms {
 		source := r.derivedInput(root, alias, arm.sql)
 		var columns []termSQL
-		var tests []string
+		var tests []Expr
 		if arm.scope != nil {
 			source, columns = arm.scope.from, arm.scope.columns
 			tests = append(tests, arm.scope.tests...)
@@ -64,55 +65,47 @@ func (r *planner) boundPredicate(root engine.Relation, arms []sqlArm, alias stri
 		if actor := r.request.OuterActor; actor != nil && !r.omitted(root, actor.Position) {
 			tests = r.correlate(tests, bound["actor"], actor)
 		}
-		filter := where(tests)
-		probe := "SELECT 1"
-		if source != "" {
-			probe += " FROM " + source
-		}
-		probe += filter
-		if arm.scope == nil && filter == "" && (r.hasContext || r.correlatedRootUnit(root)) {
+		probe := probe(source, tests...)
+		if arm.scope == nil && len(where(tests)) == 0 && (r.hasContext || r.correlatedRootUnit(root)) {
 			probe = arm.sql
 		}
 		probes = append(probes, sqlArm{sql: probe, provenance: arm.provenance})
 	}
-	predicate := renderArms(probes, " OR ", func(arm sqlArm) string {
-		return "EXISTS (" + arm.render("") + ")"
-	})
+	predicate := renderArms(probes, Or, func(arm sqlArm) Expr { return op(Exists, arm.render("")) })
 	if outer == nil {
 		if len(probes) > 1 || len(r.gates) == 0 {
-			predicate = "(" + predicate + ")"
+			predicate = group(predicate)
 		}
 		return r.checkResult(predicate)
 	}
 	if outer.Direct {
-		nonnull := outer.Reference + " IS NOT NULL"
+		nonnull := op(NotNull, external(outer.Reference))
 		if actor := r.request.OuterActor; actor != nil {
-			nonnull = actor.Reference + " IS NOT NULL AND " + nonnull
+			nonnull = op(And, op(NotNull, external(actor.Reference)), nonnull)
 		}
-		return "(" + nonnull + " AND (" + predicate + "))"
+		return group(op(And, nonnull, group(predicate)))
 	}
-	return "(SELECT " + r.outerName + ".value IS NOT NULL AND (" + predicate +
-		") FROM (SELECT " + outer.Reference + " AS value) AS " + r.outerName + ")"
+	input := derived(scan([]Expr{as(external(outer.Reference), "value")}, Expr{}), r.outerName)
+	return group(scan([]Expr{op(And, op(NotNull, col(r.outerName, "value")), group(predicate))}, input))
 }
 
-// A successful correlation equality already rejects a NULL mapped value.
-func (r *planner) correlate(tests []string, value termSQL, column *OuterColumn) []string {
+func (r *planner) correlate(tests []Expr, value termSQL, column *OuterColumn) []Expr {
 	outer := r.outerColumnTerm(column)
 	if outer.physical == "uuid" && value.physical == "" {
 		value.physical = "text"
 	}
 	test := r.equal(value, outer)
-	if test != "TRUE" && value.column != "" {
-		tests = withoutNonNullGuards(tests, map[string]bool{value.column: true})
+	if test != yes && !value.column.empty() {
+		tests = withoutNonNullGuards(tests, map[Expr]bool{value.column: true})
 	}
 	return append(tests, test)
 }
 
-func (r *planner) checkResult(predicate string) string {
+func (r *planner) checkResult(predicate Expr) Expr {
 	if len(r.gates) > 0 {
-		predicate = "(" + strings.Join(r.gates, " AND ") + " AND " + predicate + ")"
+		predicate = group(op(And, append(slices.Clone(r.gates), predicate)...))
 	}
-	return "SELECT " + predicate + " AS result"
+	return scan([]Expr{as(predicate, "result")}, Expr{})
 }
 
 // extractPositiveGate hoists a common actor/action check from every allow arm.
@@ -160,18 +153,18 @@ func (r *planner) extractPositiveGate(def *engine.Definition, cteFree map[engine
 		}
 		source := r.input(join.Relation, alias)
 		var columns []termSQL
-		var tests []string
+		var tests []Expr
 		if scope := r.inlineScopes[join.Relation]; scope != nil {
 			source, columns = scope.from, scope.columns
 			tests = append(tests, scope.tests...)
 		}
 		conditions, _ := r.matchTerms(join.Relation, join.Terms, alias, columns, bound, "program", nil, nil)
 		tests = append(tests, conditions...)
-		probe := "SELECT 1 FROM " + source + where(tests)
+		probe := probe(source, tests...)
 		if representative.Provenance != nil {
 			probe = annotateSQL(probe, "Actor gate: "+join.Relation.Name)
 		}
-		r.gates = append(r.gates, "EXISTS ("+probe+")")
+		r.gates = append(r.gates, op(Exists, probe))
 		return &rest
 	}
 	return def

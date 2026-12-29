@@ -1,9 +1,11 @@
 package verdict
 
 import (
+	"fmt"
 	"maps"
 	"slices"
 	"strconv"
+	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
@@ -15,8 +17,10 @@ import (
 type SQLParameter = values.Parameter
 
 // Param creates a typed bind for SQL compilation. With no token, the compiler
-// assigns a positional placeholder. Explicit tokens can use $N, @name, :name,
-// sqlc.arg(name), or sqlc.narg(name).
+// assigns a positional placeholder ($N for PostgreSQL, ?N for SQLite).
+// Explicit tokens accept $N, @name, :name, sqlc.arg(name), or sqlc.narg(name)
+// (with an optional ::type cast) for PostgreSQL, and ?N, @name, or :name for
+// SQLite.
 func Param(qualifier string, token ...string) (SQLParameter, error) {
 	if err := values.Identifier(qualifier); err != nil || qualifier == "any" || qualifier == "primitive" {
 		return SQLParameter{}, engine.Invalid("invalid-parameter", "SQL parameter requires a concrete type qualifier")
@@ -27,10 +31,25 @@ func Param(qualifier string, token ...string) (SQLParameter, error) {
 	if len(token) == 0 {
 		return values.NewParameter(qualifier, ""), nil
 	}
-	if err := pg.ValidatePlaceholder(token[0]); err != nil {
+	if err := validateSQLPlaceholder(token[0], ""); err != nil {
 		return SQLParameter{}, engine.Invalid("invalid-parameter", "%v", err)
 	}
 	return values.NewParameter(qualifier, token[0]), nil
+}
+
+// Param can be constructed before the caller selects a database. Check the
+// dialect again when the parameter is used in a statement.
+func validateSQLPlaceholder(token, database string) error {
+	if strings.HasPrefix(token, "?") && database != "postgres" {
+		if err := pg.ValidatePlaceholder("$" + token[1:]); err == nil && !strings.Contains(token, "::") {
+			return nil
+		}
+		return fmt.Errorf("invalid SQLite placeholder %q", token)
+	}
+	if database == "sqlite" && (!(strings.HasPrefix(token, "@") || strings.HasPrefix(token, ":")) || strings.Contains(token, "::")) {
+		return fmt.Errorf("invalid SQLite placeholder %q", token)
+	}
+	return pg.ValidatePlaceholder(token)
 }
 
 // WithSQLRuntimeParameters binds policy runtime names symbolically in
@@ -56,7 +75,8 @@ func (c *preparedProgram) parameterize(request *pg.Request, runtime map[string]s
 	if len(runtime) != 0 && request.Runtime == nil {
 		request.Runtime = make(map[string]GroundTerm)
 	}
-	for name, token := range runtime {
+	for _, name := range slices.Sorted(maps.Keys(runtime)) {
+		token := runtime[name]
 		tag := c.runtimeTypes[name]
 		if tag == "" {
 			return nil, engine.Invalid("invalid-parameter", "undeclared runtime parameter %q", name)
@@ -67,9 +87,10 @@ func (c *preparedProgram) parameterize(request *pg.Request, runtime map[string]s
 		request.Runtime[name] = values.Sample(tag)
 		mapping["runtime:"+name] = token
 	}
-	for _, token := range mapping {
+	for _, key := range slices.Sorted(maps.Keys(mapping)) {
+		token := mapping[key]
 		if token != "" {
-			if err := pg.ValidatePlaceholder(token); err != nil {
+			if err := validateSQLPlaceholder(token, c.database); err != nil {
 				return nil, engine.Invalid("invalid-parameter", "%v", err)
 			}
 		}
@@ -79,14 +100,14 @@ func (c *preparedProgram) parameterize(request *pg.Request, runtime map[string]s
 
 // applySQLParameters keeps values, origins, and placeholders in the same order.
 // Nil entries for symbolic binds are left for the caller to supply.
-func applySQLParameters(sql string, parameters []any, origins []string, start int, mapping map[string]string) (string, []string, int, error) {
+func (c *preparedProgram) applySQLParameters(sql string, parameters []any, origins []string, start int, mapping map[string]string) (string, []string, int, error) {
 	explicit := make(map[string]string)
 	for origin, token := range mapping {
 		if token != "" {
 			explicit[origin] = token
 		}
 	}
-	sql, placeholders, next, err := pg.Placeholders(sql, origins, start, explicit, nil)
+	sql, placeholders, next, err := c.compiler.Placeholders(sql, origins, start, explicit)
 	if err != nil {
 		return "", nil, 0, engine.Invalid("invalid-parameter", "%v", err)
 	}

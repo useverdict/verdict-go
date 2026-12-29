@@ -27,18 +27,19 @@ func Column(reference, qualifier string) (SQLColumn, error) {
 	return SQLColumn{reference: quoted, qualifier: qualifier}, err
 }
 
-// WithPhysicalType supplies the PostgreSQL type of this column.
+// WithPhysicalType supplies the database column type of this column.
 func (c SQLColumn) WithPhysicalType(physicalType string) SQLColumn {
 	c.physicalType = physicalType
 	return c
 }
 
 // WithTable asserts that this qualified outer resource column belongs directly to the
-// named physical PostgreSQL table (with unmodified column names) so IsAuthorized can
+// named physical table (with unmodified column names) so IsAuthorized can
 // read @primary_key-annotated root table columns directly from the outer row.
 // The qualifier must bind to the table itself, without a CTE, subquery, or column alias list.
-// Use a table or schema.table name. An unqualified name defaults to public unless
-// UseSearchPath is enabled. An empty table clears the assertion.
+// Use a table or schema.table name. PostgreSQL defaults to public unless
+// UseSearchPath is enabled. For SQLite, match the schema in the policy.
+// An empty table clears the assertion.
 func (c SQLColumn) WithTable(table string) SQLColumn {
 	c.table = table
 	return c
@@ -70,7 +71,7 @@ type SQLOptions struct {
 	// DirectOuterColumn keeps a qualified reference in the EXISTS scope when Correlated is set.
 	DirectOuterColumn bool
 	// Correlated forces IsAuthorized to use a correlated subquery. Use it when
-	// PostgreSQL chooses a slower plan for the default membership predicate.
+	// the database chooses a slower plan for the default membership predicate.
 	Correlated bool
 	// Traversal selects a direction for recursive resource checks. Use
 	// TraversalFromActor when scanning many rows for an actor with few grants.
@@ -78,11 +79,13 @@ type SQLOptions struct {
 	Traversal TraversalDirection
 }
 
-// SQLFragment contains PostgreSQL SQL and ordered bind values for composition.
+// SQLFragment contains SQL and ordered bind values for composition.
 type SQLFragment = types.SQLFragment
 
 // SQLCompilerConfig supplies a program and mappings for connection-free compilation.
 type SQLCompilerConfig struct {
+	// Database selects the SQL dialect. The default is postgres.
+	Database      string
 	Program       string
 	Sources       []Source
 	SourcesJSON   []byte
@@ -93,20 +96,24 @@ type SQLCompilerConfig struct {
 	RuntimeOptions     *RuntimeOptions
 }
 
-// SQLCompiler prepares parameterized PostgreSQL statements for one program.
+// SQLCompiler prepares parameterized SQL statements for one program.
 type SQLCompiler struct{ program *preparedProgram }
 
-// NewSQLCompiler prepares a program for PostgreSQL without opening a connection.
+// NewSQLCompiler prepares a program without opening a connection.
 func NewSQLCompiler(cfg SQLCompilerConfig) (*SQLCompiler, error) {
+	database := cfg.Database
+	if database == "" {
+		database = "postgres"
+	}
 	schema := "public"
-	if cfg.UseSearchPath {
+	if cfg.UseSearchPath || database == "sqlite" {
 		schema = ""
 	}
 	sources, err := ResolveSources(cfg.Sources, cfg.SourcesJSON)
 	if err != nil {
 		return nil, err
 	}
-	program, err := prepareProgram(cfg.Program, sources, schema, cfg.RuntimeOptions, "", cfg.Authorization, cfg.DefensiveCollation)
+	program, err := prepareProgram(cfg.Program, sources, database, schema, cfg.RuntimeOptions, "", cfg.Authorization, cfg.DefensiveCollation)
 	if err != nil {
 		return nil, err
 	}
@@ -124,7 +131,7 @@ func (c *SQLCompiler) Tables() []aot.Table {
 		}
 		tables = append(tables, aot.Table{
 			Schema: source.Schema, Table: source.Table, Columns: columns,
-			WhereColumns: pg.WhereColumns(source.Where), WhereSQL: pg.RenderWhere(source.Where, "", c.program.defensiveCollation),
+			WhereColumns: pg.WhereColumns(source.Where), WhereSQL: c.program.compiler.RenderWhere(source.Where, "", c.program.defensiveCollation),
 		})
 	}
 	return tables
@@ -185,7 +192,7 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 		ParameterOrigins: slices.Clone(statement.Origins),
 	}
 	if len(mapping) != 0 {
-		compiled.SQL, compiled.ParameterPlaceholders, _, err = applySQLParameters(
+		compiled.SQL, compiled.ParameterPlaceholders, _, err = c.program.applySQLParameters(
 			compiled.SQL, compiled.Parameters, compiled.ParameterOrigins, 1, mapping)
 		if err != nil {
 			return SQLStatement{}, err
@@ -203,7 +210,7 @@ func (c *SQLCompiler) SQL() SQLComposer { return SQLComposer{c.program} }
 // SQLComposer compiles fragments without acquiring a database connection.
 type SQLComposer struct{ program *preparedProgram }
 
-// SQL returns the PostgreSQL fragment compiler for this authorization policy.
+// SQL returns the SQL fragment compiler for this authorization policy.
 func (c *AuthorizationClient) SQL() SQLComposer { return SQLComposer{c.preparedProgram} }
 
 // AuthorizedIDs returns a distinct one-column SELECT for one typed placeholder.
@@ -325,7 +332,7 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 		start = 1
 	}
 	if start < 1 || start > 65535 {
-		return SQLFragment{}, engine.Invalid("parameter-limit-exceeded", "invalid first PostgreSQL bind index %d", start)
+		return SQLFragment{}, engine.Invalid("parameter-limit-exceeded", "invalid first bind index %d", start)
 	}
 	if opts.Column == "" {
 		opts.Column = "value"
@@ -336,7 +343,7 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 	}
 	result := SQLFragment{
 		Parameters: []any{}, ParameterOrigins: []string{}, StartParameter: start,
-		NextParameter: start, PhysicalType: physical, Dialect: "postgres",
+		NextParameter: start, PhysicalType: physical, Dialect: c.program.database,
 	}
 	exists := reference.reference != ""
 	if !exists {
@@ -377,10 +384,10 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 	} else if exists {
 		result.SQL = "EXISTS (" + statement.SQL + ")"
 	} else {
-		result.SQL = pg.Projection(statement, physical, column)
+		result.SQL = c.program.compiler.Projection(statement, physical, column)
 	}
 	if len(mapping) != 0 {
-		result.SQL, result.ParameterPlaceholders, result.NextParameter, err = applySQLParameters(
+		result.SQL, result.ParameterPlaceholders, result.NextParameter, err = c.program.applySQLParameters(
 			result.SQL, result.Parameters, result.ParameterOrigins, start, mapping)
 		if err != nil {
 			return SQLFragment{}, err
@@ -392,7 +399,11 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 func (c SQLComposer) empty(fragment SQLFragment, column string, exists bool) (SQLFragment, error) {
 	fragment.SQL = "FALSE"
 	if !exists {
-		fragment.SQL = "SELECT NULL::" + pg.SQLType(fragment.PhysicalType) + " AS " + column + " WHERE FALSE"
+		if fragment.Dialect == "sqlite" {
+			fragment.SQL = "SELECT NULL AS " + column + " WHERE FALSE"
+		} else {
+			fragment.SQL = "SELECT NULL::" + pg.SQLType(fragment.PhysicalType) + " AS " + column + " WHERE FALSE"
+		}
 	}
 	return c.verify(fragment)
 }
@@ -449,6 +460,9 @@ func fragmentQuery(args []EnumArg, bothColumns bool) ([]Term, string, int, error
 }
 
 func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (string, error) {
+	if c.program.database == "sqlite" && requested != "" && requested != "text" && requested != "integer" && requested != "boolean" {
+		return "", engine.Invalid("invalid-physical-type", "unsupported SQLite type %q", requested)
+	}
 	if requested == "" {
 		physicalTypes := pg.ReachablePhysicalTypes(c.program.plan, request)[tag]
 		if len(physicalTypes) == 1 {
@@ -470,7 +484,14 @@ func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (st
 			}
 		}
 	}
-	if len(available) == 0 && requested != "" {
+	if len(available) == 0 && c.program.database == "sqlite" {
+		switch tag {
+		case "integer", "boolean":
+			available = []string{tag}
+		default:
+			available = []string{"text"}
+		}
+	} else if len(available) == 0 && requested != "" {
 		switch tag {
 		case "integer":
 			available = []string{"integer", "bigint", "timestamptz:s", "timestamptz:ms"}

@@ -55,5 +55,5 @@ type TableMismatchIssue struct {
 type TableVerificationError struct{ Issues []TableMismatchIssue }
 
 func (e *TableVerificationError) Error() string {
-	return fmt.Sprintf("PostgreSQL tables and views have %d mapping mismatches", len(e.Issues))
+	return fmt.Sprintf("Tables and views have %d mapping mismatches", len(e.Issues))
 }

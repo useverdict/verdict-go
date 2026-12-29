@@ -1,4 +1,4 @@
-// Package language parses PostgreSQL Verdict programs.
+// Package language parses Verdict programs.
 package language
 
 import (
@@ -27,6 +27,7 @@ func ValidateArity(name string, arity int) error {
 
 // Program is a parsed program with source-order mappings and rules.
 type Program struct {
+	Database     string
 	Profile      string
 	RuntimeTypes map[string]string
 	Constants    map[string]values.GroundTerm
@@ -102,7 +103,7 @@ func Tag(name string) string {
 	}
 }
 
-// PhysicalType returns the canonical name for a supported PostgreSQL type.
+// PhysicalType returns the canonical name for a supported physical type.
 func PhysicalType(name string) string {
 	switch name {
 	case "varchar":

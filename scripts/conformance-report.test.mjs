@@ -250,6 +250,10 @@ test('artifact reader requires the complete smoke suite and target shape', async
       ['level1', 25, [['go-dynamic', 25], ['go-l1-aot-specialized', 3], ['go-l1-aot-shared', 3]]],
       ['level2-pg', 25, [['go-pgx', 25], ['go-stdsql', 25], ['go-sqlgen-inline', 25], ['go-l2-aot-specialized', 3], ['go-l2-aot-shared', 3]]],
       ['negative', 150, [['go-negative', 150]]],
+      ['sqlite-reproducers', 2, [['go-sqlite-reproducers', 2]]],
+      ['level1-sqlite', 25, [['go-sqlite', 25]]],
+      ['level2-sqlite', 25, [['go-sqlite', 25]]],
+      ['scenarios-sqlite', 19, [['go-sqlite', 19]]],
     ];
     const suites = shapes.map(([id, requested, names]) => ({
       id, label: id, requested, completed: requested,
@@ -266,21 +270,11 @@ test('artifact reader requires the complete smoke suite and target shape', async
       ...suites[2], id: 'scenarios-pg', requested: 19, completed: 19,
       targets: suites[2].targets.map(t => ({...t, suiteId: 'scenarios-pg', requested: 19, completed: 19, passed: 19})),
     };
-    const sqlite = [
-      ['reproducers-sqlite', 2, 'go-sqlite-reproducers'],
-      ['level1-sqlite', 25, 'go-sqlite'],
-      ['level2-sqlite', 25, 'go-sqlite'],
-      ['scenarios-sqlite', 19, 'go-sqlite'],
-    ].map(([suiteId, requested, target]) => makeReport({
-      suiteId, target, requested, completed: requested, passed: requested,
-    }).suites[0]);
     for (const [input, valid] of [
       [[...suites, scenarios], true],
-      [[...suites, scenarios, ...sqlite], true],
-      [[...suites, scenarios, {...sqlite[0], id: 'sqlite-reproducers'}, ...sqlite.slice(1)], true],
-      [[...suites, scenarios, ...sqlite.slice(1)], false],
+      [[...suites.filter(s => !s.id.includes("sqlite")), scenarios], false],
       [suites, false],
-      [[...suites.slice(0, 3), scenarios], false],
+      [[...suites.filter(s => s.id !== "scenarios-sqlite"), scenarios], false],
       [[...suites, {...scenarios, targets: scenarios.targets.slice(1)}], false],
     ]) {
       const raw = { schemaVersion: 1, mode: 'smoke', suites: input };

@@ -1,4 +1,4 @@
-package pg
+package sqlemit
 
 import (
 	"fmt"
@@ -7,7 +7,7 @@ import (
 
 const cCollation = ` COLLATE "C"`
 
-func collateC(sql string) string { return strings.TrimSuffix(sql, cCollation) + cCollation }
+func CollateC(sql string) string { return strings.TrimSuffix(sql, cCollation) + cCollation }
 
 func SQLType(physical string) string {
 	switch physical {
@@ -26,7 +26,7 @@ func epochBigintExpr(value, physical string) string {
 	return "FLOOR(" + epoch + ")::bigint"
 }
 
-func timestampBound(value, physical string, ordering bool) string {
+func TimestampBound(value, physical string, ordering bool) string {
 	number := "(" + value + ")::bigint"
 	seconds := "(" + number + ")::double precision"
 	minimum, maximum := "-210866760000", "9224318015999"
@@ -42,13 +42,13 @@ func timestampBound(value, physical string, ordering bool) string {
 	return fmt.Sprintf("CASE WHEN %s BETWEEN %s AND %s THEN %s END", number, minimum, maximum, instant)
 }
 
-func nativeBound(value, physical string) string {
+func NativeBound(value, physical string) string {
 	switch physical {
 	case "uuid":
 		value = strings.TrimSuffix(value, cCollation)
 		return "CASE WHEN (" + value + `) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN (` + value + ")::uuid END"
 	case "timestamptz:s", "timestamptz:ms":
-		return timestampBound(value, physical, false)
+		return TimestampBound(value, physical, false)
 	case "integer":
 		return "CASE WHEN " + value + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + value + "::integer END"
 	default:
@@ -56,14 +56,14 @@ func nativeBound(value, physical string) string {
 	}
 }
 
-func cast(value, physical string) string {
-	return value + "::" + physical
-}
-
-func stringLiteral(value string) string {
+func PostgresLiteral(value string) string {
 	quoted := strings.ReplaceAll(value, "'", "''")
 	if strings.Contains(quoted, `\`) {
 		return "E'" + strings.ReplaceAll(quoted, `\`, `\\`) + "'"
 	}
 	return "'" + quoted + "'"
+}
+
+func PostgresCast(value, physical string) string {
+	return value + "::" + physical
 }

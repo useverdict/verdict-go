@@ -16,12 +16,12 @@ type provenanceStep struct {
 }
 
 type sqlArm struct {
-	sql        string
+	sql        Expr
 	provenance []provenanceStep
-	scope      *SelectBlock
+	scope      *scope
 }
 
-func (arm sqlArm) render(label string) string {
+func (arm sqlArm) render(label string) Expr {
 	if len(arm.provenance) <= 1 || label != "" {
 		return annotateSteps(arm.sql, label, arm.provenance)
 	}
@@ -77,9 +77,9 @@ func breadcrumb(steps []provenanceStep) string {
 
 // renderArms moves repeated prefixes above each consecutive set of arms.
 // Consecutive grouping preserves the order of SQL tokens and alternatives.
-func renderArms(arms []sqlArm, separator string, render func(sqlArm) string) string {
+func renderArms(arms []sqlArm, kind Op, render func(sqlArm) Expr) Expr {
 	shared := sharedSteps(arms)
-	var branches []string
+	var branches []Expr
 	for i := 0; i < len(arms); {
 		arm := arms[i]
 		arm.provenance = arm.provenance[len(shared):]
@@ -94,7 +94,7 @@ func renderArms(arms []sqlArm, separator string, render func(sqlArm) string) str
 				for j := range group {
 					group[j].provenance = group[j].provenance[len(shared):]
 				}
-				branches = append(branches, renderArms(group, separator, render))
+				branches = append(branches, renderArms(group, kind, render))
 				i = end
 				continue
 			}
@@ -102,7 +102,11 @@ func renderArms(arms []sqlArm, separator string, render func(sqlArm) string) str
 		branches = append(branches, render(arm))
 		i++
 	}
-	return annotateSteps(strings.Join(branches, separator), "Shared: ", shared)
+	result := op(Or, branches...)
+	if kind == Compound {
+		result = compound(true, branches...)
+	}
+	return annotateSteps(result, "Shared: ", shared)
 }
 
 // sharedSteps finds the common outer derivation in a set of alternative arms.
@@ -121,9 +125,9 @@ func sharedSteps(arms []sqlArm) []provenanceStep {
 	return shared
 }
 
-type SelectBlock struct {
-	from       string
-	tests      []string
+type scope struct {
+	from       Expr
+	tests      []Expr
 	columns    []termSQL
 	provenance []provenanceStep
 }
@@ -173,7 +177,7 @@ func declarationSteps(provenance *language.DeclarationProvenance) []provenanceSt
 	}}
 }
 
-func annotateSteps(sql, label string, steps []provenanceStep) string {
+func annotateSteps(sql Expr, label string, steps []provenanceStep) Expr {
 	if len(steps) == 0 {
 		return sql
 	}
@@ -188,22 +192,21 @@ func annotateSteps(sql, label string, steps []provenanceStep) string {
 	return annotateSQL(sql, notes...)
 }
 
-func annotateSQL(sql string, notes ...string) string {
-	var out strings.Builder
+func annotateSQL(x Expr, notes ...string) Expr {
+	var clean []string
 	for _, note := range notes {
-		note = strings.Join(strings.FieldsFunc(note, func(r rune) bool {
-			return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r)
-		}), " ")
+		note = strings.Join(strings.FieldsFunc(note, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) || unicode.Is(unicode.Cf, r) }), " ")
 		if strings.HasPrefix(note, "name:") {
 			note = "Doc: " + note
 		}
 		if note != "" {
-			out.WriteString("-- " + note + "\n")
+			clean = append(clean, note)
 		}
 	}
-	if out.Len() == 0 {
-		return sql
+	if len(clean) == 0 {
+		return x
 	}
-	out.WriteString(sql)
-	return out.String()
+	e := op(Annotated, x)
+	e.Data.Notes = clean
+	return e
 }

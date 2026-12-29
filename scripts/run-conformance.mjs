@@ -99,6 +99,15 @@ function runPass(pass) {
   args[0] = 'scenarios';
   specs.push(['scenarios-pg', 'PostgreSQL scenarios', 19, [...args, ...gates],
     pg[4].map(([name, , isAot]) => [name, 19, isAot])]);
+  const sqlite = (name = 'go-sqlite') => dynamic(name, '--stdio --adapter sqlite');
+  specs.push(['sqlite-reproducers', 'SQLite reproducers', 2,
+    ['reproducers', '--suite', 'ts', ...sqlite('sqlite-split'), ...sqlite('sqlite-mapped')],
+    [['go-sqlite-reproducers', 2]]]);
+  for (const [mode, count] of [['level1', level], ['level2', level], ['scenarios', 19]]) {
+    const args = [mode, '--dialect', 'sqlite', ...sqlite(), ...gates];
+    specs.push([mode + '-sqlite', mode + ' SQLite', count,
+      mode === 'scenarios' ? args : campaign(args, count), [['go-sqlite', count]]]);
+  }
   const suites = specs.map(([id, label, requested, args, names]) => {
     const started = performance.now();
     console.log(`==> ${label} (${requested} requested)`);

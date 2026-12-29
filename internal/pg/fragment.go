@@ -3,6 +3,8 @@ package pg
 import (
 	"strings"
 	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/sqlemit"
+	"useverdict.dev/go/verdict/internal/sqlite"
 	"useverdict.dev/go/verdict/internal/sqlplan"
 )
 
@@ -32,17 +34,28 @@ func Projection(statement Statement, physical, alias string) string {
 	var where string
 	switch physical {
 	case "uuid":
-		conversion = "CASE WHEN " + collateC(input) + " ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN " + input + "::uuid END"
+		conversion = "CASE WHEN " + sqlemit.CollateC(input) + " ~ " + stringLiteral("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$") + " THEN " + input + "::uuid END"
 		where = " WHERE converted.value IS NOT NULL"
 	case "integer":
 		conversion = "CASE WHEN " + input + "::bigint BETWEEN -2147483648 AND 2147483647 THEN " + input + "::integer END"
 		where = " WHERE converted.value IS NOT NULL"
 	case "timestamptz:s", "timestamptz:ms":
-		conversion = timestampBound(input, physical, false)
+		conversion = sqlemit.TimestampBound(input, physical, false)
 		where = " WHERE converted.value IS NOT NULL"
 	case "bigint", "boolean":
-		conversion = input + "::" + physical
+		conversion = cast(input, physical)
 	}
 	return "SELECT DISTINCT converted.value AS " + alias + " FROM (SELECT " + conversion +
 		" AS value FROM (" + statement.SQL + ") AS allowed(t0_tag, t0_value)) AS converted" + where
 }
+
+// Projection converts a binding result to the caller's requested physical type.
+func (c *Compiler) Projection(statement Statement, physical, alias string) string {
+	if c.sqlite {
+		return sqlite.Projection(statement, physical, alias)
+	}
+	return Projection(statement, physical, alias)
+}
+
+func cast(value, physical string) string { return sqlemit.PostgresCast(value, physical) }
+func stringLiteral(value string) string  { return sqlemit.PostgresLiteral(value) }

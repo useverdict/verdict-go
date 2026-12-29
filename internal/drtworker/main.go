@@ -16,7 +16,7 @@ import (
 
 func main() {
 	stdio := flag.Bool("stdio", false, "run persistent NDJSON Level 1/Level 2 conformance worker over stdin/stdout")
-	adapter := flag.String("adapter", AdapterPGX, "PostgreSQL adapter for --stdio: pgx or stdsql")
+	adapter := flag.String("adapter", AdapterPGX, "adapter for --stdio: pgx, stdsql, or sqlite")
 	sqlgenInline := flag.Bool("sqlgen-inline", false, "execute sql.exists and sql.enumerate via sqlgen.InlineSQL host queries on --stdio")
 	aotBatch := flag.Bool("aot-batch", false, "compile and evaluate a batch of NDJSON WorkerRequests via verdict-gen AOT")
 	aotMode := flag.String("aot-mode", "both", "verdict-gen AOT sql_variants mode: specialized, shared, or both")
@@ -36,7 +36,7 @@ func main() {
 		modeCount++
 	}
 	if modeCount != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: drtworker (--stdio [--adapter pgx|stdsql] [--sqlgen-inline] | --aot-batch [--aot-mode specialized|shared|both] [--aot-driver pgx|stdsql] | --negative-stdio) [--dsn URL]")
+		fmt.Fprintln(os.Stderr, "Usage: drtworker (--stdio [--adapter pgx|stdsql|sqlite] [--sqlgen-inline] | --aot-batch [--aot-mode specialized|shared|both] [--aot-driver pgx|stdsql] | --negative-stdio) [--dsn URL]")
 		os.Exit(2)
 	}
 
