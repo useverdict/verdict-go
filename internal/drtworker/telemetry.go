@@ -37,14 +37,6 @@ func beginTrace(ctx context.Context, db any) (context.Context, *telemetry) {
 type queryTracer struct{}
 
 func (queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	t, ok := ctx.Value(traceKey{}).(*telemetry)
-	if !ok {
-		return ctx
-	}
-	fields := strings.Fields(data.SQL)
-	if len(fields) == 0 || !(strings.EqualFold(fields[0], "SELECT") || strings.EqualFold(fields[0], "WITH")) {
-		return ctx
-	}
 	args := data.Args
 	for len(args) > 0 {
 		switch args[0].(type) {
@@ -54,12 +46,24 @@ func (queryTracer) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.Tr
 		}
 		break
 	}
+	recordQuery(ctx, data.SQL, args)
+	return ctx
+}
+
+func recordQuery(ctx context.Context, query string, args []any) {
+	t, ok := ctx.Value(traceKey{}).(*telemetry)
+	if !ok {
+		return
+	}
+	fields := strings.Fields(query)
+	if len(fields) == 0 || !(strings.EqualFold(fields[0], "SELECT") || strings.EqualFold(fields[0], "WITH")) {
+		return
+	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.SQL = append(t.SQL, data.SQL)
+	t.SQL = append(t.SQL, query)
 	t.ParamCount += len(args)
 	t.args = append(t.args, slices.Clone(args))
-	return ctx
 }
 
 func (queryTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
@@ -74,6 +78,10 @@ func explainPending(ctx context.Context) (err error) {
 	var scan func(string, []any, *[]byte) error
 	const setup = "SET LOCAL enable_seqscan = off"
 	switch db := t.db.(type) {
+	case interface {
+		explain(context.Context, *telemetry) error
+	}:
+		return db.explain(ctx, t)
 	case *pgxpool.Pool:
 		tx, err := db.Begin(ctx)
 		if err != nil {

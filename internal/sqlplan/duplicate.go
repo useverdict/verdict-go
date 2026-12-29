@@ -1,6 +1,7 @@
 package sqlplan
 
 import (
+	"reflect"
 	"slices"
 	"strings"
 	"useverdict.dev/go/verdict/internal/engine"
@@ -20,7 +21,7 @@ type mappedCall struct {
 func (r *planner) redundantMappedCall(previous []mappedCall, call mappedCall) bool {
 	return slices.ContainsFunc(previous, func(prior mappedCall) bool {
 		if prior.source.Schema != call.source.Schema || prior.source.Table != call.source.Table ||
-			call.source.Where != nil && r.profile.filter(prior.source.Where, "", true, false) != r.profile.filter(call.source.Where, "", true, false) {
+			call.source.Where != nil && !reflect.DeepEqual(prior.source.Where, call.source.Where) {
 			return false
 		}
 		shared := false

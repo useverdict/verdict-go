@@ -76,9 +76,19 @@ func headColumns(definition *engine.Definition) []string {
 	for i, name := range names {
 		if name == "" || counts[name] > 1 || reserved[name] {
 			names[i] = fmt.Sprintf("c%d", i)
-		} else {
-			names[i] = Quote(name)
 		}
 	}
 	return names
+}
+
+func (r *planner) identifierKey(name string) string {
+	if !r.profile.CaseInsensitiveNames {
+		return name
+	}
+	return strings.Map(func(ch rune) rune {
+		if ch >= 'A' && ch <= 'Z' {
+			return ch + 'a' - 'A'
+		}
+		return ch
+	}, name)
 }

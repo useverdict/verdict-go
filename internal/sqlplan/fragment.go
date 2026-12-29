@@ -57,7 +57,7 @@ func (r *planner) extractGates(def *engine.Definition, cteFree map[engine.Relati
 	for _, clause := range def.Clauses {
 		if independentDeny(clause, r.gateInput) && inlineInputs(clause, cteFree) {
 			arm := r.ruleArm(def.Relation, clause, true, nil)
-			r.gates = append(r.gates, "NOT EXISTS ("+arm.render("Actor gate: ")+")")
+			r.gates = append(r.gates, op(Not, op(Exists, arm.render("Actor gate: "))))
 		} else {
 			rest.Clauses = append(rest.Clauses, clause)
 		}
@@ -90,12 +90,12 @@ func independentDeny(clause engine.Clause, input *TypedColumn) bool {
 	return true
 }
 
-func (r *planner) membershipPredicate(value termSQL, from string, tests []string) string {
+func (r *planner) membershipPredicate(value termSQL, from Expr, tests []Expr) Expr {
 	outer := r.request.Outer
-	left, right := outer.Reference, value.native
+	left, right := external(outer.Reference), value.native
 	if outer.Physical == "uuid" && value.physical != "uuid" {
 		right = r.profile.NativeBound(value.value, "uuid")
-		tests = append(tests, "("+right+") IS NOT NULL")
+		tests = append(tests, op(NotNull, group(right)))
 	} else if timestampStorage(outer.Physical) && outer.Physical != value.physical {
 		right = r.profile.TimestampBound(value.value, outer.Physical, false)
 	} else if outer.Physical != value.physical && timestampStorage(value.physical) {
@@ -104,8 +104,13 @@ func (r *planner) membershipPredicate(value termSQL, from string, tests []string
 		left = r.profile.collate(r.profile.Cast(left, "text"))
 		right = value.value
 	}
-	r.output.MembershipInput = left
-	return "SELECT DISTINCT " + right + " FROM " + from + where(tests)
+	if r.profile.PreserveTextCollation && value.physical == "text" {
+		right = r.profile.collate(right)
+	}
+	r.membershipInput = left
+	query := scan([]Expr{right}, from, tests...)
+	query.Data.Block.Distinct = true
+	return query
 }
 
 // Hoisted gates cannot reference names scoped to the membership subquery.

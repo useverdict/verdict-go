@@ -26,7 +26,7 @@ func hasTimestampSource(definitions []*engine.Definition) bool {
 
 // timestampOperands aligns numeric operands for comparisons involving native
 // timestamps. Different timestamp resolutions compare their integer projections.
-func (r *planner) timestampOperands(left, right termSQL, ordering bool) (string, string, bool) {
+func (r *planner) timestampOperands(left, right termSQL, ordering bool) (Expr, Expr, bool) {
 	leftTimestamp, rightTimestamp := timestampStorage(left.physical), timestampStorage(right.physical)
 	switch {
 	case leftTimestamp && rightTimestamp:
@@ -39,6 +39,6 @@ func (r *planner) timestampOperands(left, right termSQL, ordering bool) (string,
 	case rightTimestamp && integerStorage(left.physical):
 		return r.profile.TimestampBound(left.value, right.physical, ordering), right.native, true
 	default:
-		return "", "", false
+		return Expr{}, Expr{}, false
 	}
 }

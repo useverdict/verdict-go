@@ -602,19 +602,15 @@ export async function readArtifact(api, runId) {
     const report = parseConformanceReport(raw);
     const expected = {
       reproducers: [2, [["go-reproducers", 2]]],
+      "sqlite-reproducers": [2, [["go-sqlite-reproducers", 2]]],
+      "level1-sqlite": [25, [["go-sqlite", 25]]],
+      "level2-sqlite": [25, [["go-sqlite", 25]]],
+      "scenarios-sqlite": [19, [["go-sqlite", 19]]],
       level1: [25, [["go-dynamic", 25], ["go-l1-aot-specialized", 3], ["go-l1-aot-shared", 3]]],
       "level2-pg": [25, [["go-pgx", 25], ["go-stdsql", 25], ["go-sqlgen-inline", 25], ["go-l2-aot-specialized", 3], ["go-l2-aot-shared", 3]]],
       negative: [150, [["go-negative", 150]]],
     };
     expected["scenarios-pg"] = [19, expected["level2-pg"][1].map(([name]) => [name, 19])];
-    // The default-branch reporter also reads PR artifacts that add SQLite.
-    if (report.suites.some(s => s.id.endsWith("-sqlite") || s.id === "sqlite-reproducers")) {
-      const reproducers = report.suites.some(s => s.id === "sqlite-reproducers") ? "sqlite-reproducers" : "reproducers-sqlite";
-      expected[reproducers] = [2, [["go-sqlite-reproducers", 2]]];
-      expected["level1-sqlite"] = [25, [["go-sqlite", 25]]];
-      expected["level2-sqlite"] = [25, [["go-sqlite", 25]]];
-      expected["scenarios-sqlite"] = [19, [["go-sqlite", 19]]];
-    }
     const valid = Object.entries(expected).every(([id, [count, names]]) => {
       const suite = report.suites.find(s => s.id === id);
       const replay = ["level1", "level2-pg", "level1-sqlite", "level2-sqlite"].includes(id);

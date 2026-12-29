@@ -103,7 +103,7 @@
       "target": "go-sqlite",
       "dialect": "sqlite",
       "skipped": 0,
-      "requireTelemetry": false,
+      "requireTelemetry": true,
       "capabilities": {
         "inline-sql": "deferred",
         "aot-specialized": "deferred",

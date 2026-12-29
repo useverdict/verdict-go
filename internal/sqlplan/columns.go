@@ -2,8 +2,9 @@ package sqlplan
 
 import (
 	"fmt"
+	"reflect"
 	"slices"
-	"strings"
+
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
@@ -174,24 +175,32 @@ func (r *planner) relationTerm(relation engine.Relation, alias string, index int
 		return term
 	}
 	column := r.storage(relation, index)
-	tag := fmt.Sprintf("%s.t%d_tag", alias, index)
+	tag := col(alias, fmt.Sprintf("t%d_tag", index))
 	if column.tag != "" {
 		tag = r.literal(column.tag)
 	}
-	value := alias + "." + r.valueColumn(relation, index)
+	value := col(alias, r.valueColumn(relation, index))
+	if names := r.columnNames[relation]; names != nil && value.Name != fmt.Sprintf("c%d", index) {
+		value.Op = MappedColumn
+	}
 	return r.physicalTerm(tag, value, column.physical)
 }
 
-func (r *planner) physicalTerm(tag, sql, physical string) termSQL {
+func (r *planner) physicalTerm(tag, sql Expr, physical string) termSQL {
 	switch physical {
 	case "":
 		return termSQL{tag: tag, value: sql}
 	case "timestamptz:s", "timestamptz:ms":
-		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast("("+r.profile.Epoch(sql, physical)+")", "text")), native: sql, physical: physical}
+		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast(group(r.profile.Epoch(sql, physical)), "text")), native: sql, physical: physical}
 	case "text":
 		return termSQL{tag: tag, value: sql, native: sql, physical: physical}
+	case "boolean":
+		if r.profile.BooleanTextOutput {
+			return termSQL{tag: tag, value: op(BooleanText, sql), native: sql, physical: physical}
+		}
+		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast(group(sql), "text")), native: sql, physical: physical}
 	default:
-		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast("("+sql+")", "text")), native: sql, physical: physical}
+		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast(group(sql), "text")), native: sql, physical: physical}
 	}
 }
 
@@ -224,11 +233,11 @@ func (r *planner) relationColumns(relation engine.Relation) []string {
 
 // project serializes only mixed positions; native positions keep their storage
 // across rules, UNION arms, and every consumer of the definition.
-func (r *planner) project(relation engine.Relation, terms []termSQL) string {
+func (r *planner) project(relation engine.Relation, terms []termSQL) []Expr {
 	if len(terms) == 0 {
-		return r.profile.Cast("'1'", "text")
+		return []Expr{r.profile.Cast(literal("1"), "text")}
 	}
-	var list []string
+	var list []Expr
 	for i, term := range terms {
 		if r.omitted(relation, i) {
 			continue
@@ -241,16 +250,19 @@ func (r *planner) project(relation engine.Relation, terms []termSQL) string {
 		list = append(list, expression)
 	}
 	if len(list) == 0 {
-		return "1"
+		return []Expr{one}
 	}
-	return strings.Join(list, ", ")
+	return list
 }
 
-func (r *planner) projectValue(term termSQL, physical string) string {
+func (r *planner) projectValue(term termSQL, physical string) Expr {
 	expression := term.value
 	switch physical {
 	case "":
 	case "text":
+		if r.profile.PreserveTextCollation {
+			return r.profile.collate(expression)
+		}
 		if term.rawText || term.physical == "" {
 			if term.rawText {
 				// Mappings accept both text and varchar. Recursive CTEs
@@ -267,7 +279,7 @@ func (r *planner) projectValue(term termSQL, physical string) string {
 			} else if timestampStorage(physical) {
 				expression = r.profile.TimestampBound(term.value, physical, false)
 			} else {
-				expression = r.profile.Cast("("+expression+")", physical)
+				expression = r.profile.Cast(group(expression), physical)
 			}
 		}
 	}
@@ -276,38 +288,38 @@ func (r *planner) projectValue(term termSQL, physical string) string {
 
 // scalarEquality preserves canonical UUID identity when comparing UUID storage
 // to text.
-func (r *planner) scalarEquality(a, b termSQL) string {
-	if a.uuidInput && b.uuidInput && a.parameter != "" && b.parameter != "" && a.tag == b.tag {
-		return r.profile.Cast(a.parameter, "uuid") + " = " + r.profile.Cast(b.parameter, "uuid")
+func (r *planner) scalarEquality(a, b termSQL) Expr {
+	if a.uuidInput && b.uuidInput && a.parameter != (Expr{}) && b.parameter != (Expr{}) && reflect.DeepEqual(a.tag, b.tag) {
+		return eq(r.profile.Cast(a.parameter, "uuid"), r.profile.Cast(b.parameter, "uuid"))
 	}
 	if left, right, ok := r.timestampOperands(a, b, false); ok {
-		return left + " = " + right
+		return eq(left, right)
 	}
 	if a.physical == b.physical && a.physical != "" && a.physical != "text" ||
 		integerStorage(a.physical) && integerStorage(b.physical) {
-		return a.native + " = " + b.native
+		return eq(a.native, b.native)
 	}
-	if a.physical == "uuid" && (b.physical == "text" || b.parameter != "") {
-		return a.native + " = " + b.nativeBound(r.profile, "uuid")
+	if a.physical == "uuid" && (b.physical == "text" || b.parameter != (Expr{})) {
+		return eq(a.native, b.nativeBound(r.profile, "uuid"))
 	}
-	if b.physical == "uuid" && (a.physical == "text" || a.parameter != "") {
-		return b.native + " = " + a.nativeBound(r.profile, "uuid")
+	if b.physical == "uuid" && (a.physical == "text" || a.parameter != (Expr{})) {
+		return eq(b.native, a.nativeBound(r.profile, "uuid"))
 	}
 	left, right := r.comparableText(a, b)
 	if r.request.DefensiveCollation || a.collated || b.collated ||
 		(a.rawText || b.rawText) && !a.bindOrConstant() && !b.bindOrConstant() {
 		left = r.profile.collate(left)
 	}
-	return left + " = " + right
+	return eq(left, right)
 }
 
-func (r *planner) comparableText(a, b termSQL) (string, string) {
-	left, right := strings.TrimSuffix(a.value, r.profile.Collation), strings.TrimSuffix(b.value, r.profile.Collation)
+func (r *planner) comparableText(a, b termSQL) (Expr, Expr) {
+	left, right := unwrap(a.value, Collate), unwrap(b.value, Collate)
 	if a.anchorsText() && b.constant {
-		right = strings.TrimSuffix(right, r.profile.TextSuffix)
+		right = stripText(right)
 	}
 	if b.anchorsText() && a.constant {
-		left = strings.TrimSuffix(left, r.profile.TextSuffix)
+		left = stripText(left)
 	}
 	return left, right
 }
@@ -316,74 +328,70 @@ func (term termSQL) anchorsText() bool {
 	return term.rawText || term.physical == "text" && term.input != ""
 }
 
-func (r *planner) literalTerm(term values.GroundTerm, sql string) termSQL {
+func (r *planner) literalTerm(term values.GroundTerm, sql Expr) termSQL {
 	column := literalStorage(term)
 	result := r.physicalTerm(r.literal(column.tag), sql, "text")
 	if column.physical != "text" {
-		result.native = r.profile.Cast("("+sql+")", column.physical)
+		result.native = r.profile.Cast(group(sql), column.physical)
 		result.physical = column.physical
 	}
 	return result
 }
 
-func (r *planner) comparisonEquality(left, right termSQL, negated bool) string {
+func (r *planner) comparisonEquality(left, right termSQL, negated bool) Expr {
 	if negated {
-		left.parameter, right.parameter = "", ""
+		left.parameter, right.parameter = Expr{}, Expr{}
 		// A failed canonical UUID conversion compares unequal to a valid UUID.
-		return "(" + r.equal(left, right) + ") IS NOT TRUE"
+		return op(NotTrue, r.equal(left, right))
 	}
 	return r.equal(left, right)
 }
 
 func (term termSQL) bindOrConstant() bool {
-	return term.constant || strings.HasPrefix(term.value, "$")
+	return term.constant || term.value.bind()
 }
 
-func (r *planner) sourceEquality(column, bound termSQL) string {
+func (r *planner) sourceEquality(column, bound termSQL) Expr {
 	if column.physical != "" && column.physical != "text" {
-		return column.native + " = " + bound.nativeBound(r.profile, column.physical)
+		return eq(column.native, bound.nativeBound(r.profile, column.physical))
 	}
 	return r.scalarEquality(column, bound)
 }
 
-func (r *planner) literalFilter(term termSQL, literals []values.GroundTerm) string {
+func (r *planner) literalFilter(term termSQL, literals []values.GroundTerm) Expr {
 	ground := func(value values.GroundTerm) termSQL {
 		v := r.ground(value, "program")
 		// Mapped joins know the column's storage before the layout pass.
-		if term.physical != "" && v.native == "" {
+		if term.physical != "" && v.native == (Expr{}) {
 			v = r.literalTerm(value, v.value)
 			v.constant = true
 		}
 		return v
 	}
 	literalTag := r.literal(literals[0].Tag())
-	if len(literals) > 1 && term.tag == literalTag && term.physical != "uuid" &&
+	if len(literals) > 1 && reflect.DeepEqual(term.tag, literalTag) && term.physical != "uuid" &&
 		allSameTag(literals) && (term.physical == "text" || integerStorage(term.physical) || term.physical == "boolean") {
 		left := term.native
 		if r.request.DefensiveCollation && term.physical == "text" {
 			left = r.profile.collate(left)
 		}
-		items := make([]string, len(literals))
+		items := make([]Expr, len(literals))
 		for i, v := range literals {
 			items[i] = ground(v).native
 			if term.physical == "text" {
-				items[i] = strings.TrimSuffix(items[i], r.profile.TextSuffix)
+				items[i] = stripText(items[i])
 			}
 		}
-		return left + " IN (" + strings.Join(items, ", ") + ")"
+		return op(In, append([]Expr{left}, items...)...)
 	}
-	tests := make([]string, len(literals))
+	tests := make([]Expr, len(literals))
 	for i, value := range literals {
 		tests[i] = r.equal(term, ground(value))
 	}
 	if len(tests) == 1 {
-		test := tests[0]
-		if strings.HasPrefix(test, "(") {
-			return test[1 : len(test)-1]
-		}
-		return test
+		return unwrap(tests[0], Group)
 	}
-	return "(" + strings.Join(tests, " OR ") + ")"
+	return group(op(Or, tests...))
 }
 
 func allSameTag(literals []values.GroundTerm) bool {

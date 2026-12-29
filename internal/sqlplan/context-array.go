@@ -44,11 +44,7 @@ func (r *planner) filterContextUUID(relation engine.Relation, i int, tag string)
 	return r.request.FilterContextUUIDTags[tag] && len(required) != 0 && required[i]
 }
 
-func (r *planner) contextScan(definition *engine.Definition, alias string) (string, []termSQL, []string) {
-	if !r.profile.ArrayUnnest {
-		r.err = engine.Invalid("unsupported-batch", "context arrays require unnest")
-		return "", nil, nil
-	}
+func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr, []termSQL, []Expr) {
 	layout := r.contextStorage(definition)
 	var positions []string
 	for i, column := range layout {
@@ -58,7 +54,8 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (stri
 	}
 	filter := strings.Join(positions, ",")
 	rows := (ContextInput{Relation: definition.Relation, Filter: filter}).Rows(r.request.Context)
-	var params, columns, tests []string
+	var params, tests []Expr
+	var columns []string
 	add := func(position int, column, physical, encoding string) {
 		origin := fmt.Sprintf("context-array:%s:%d:%d:%s", definition.Name, definition.Arity, position, encoding)
 		if filter != "" {
@@ -77,16 +74,16 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (stri
 		columns = append(columns, column)
 	}
 	terms := make([]termSQL, len(layout))
-	for i, col := range layout {
-		tag, column := r.literal(col.tag), fmt.Sprintf("v%d", i)
-		physical := col.physical
-		if col.tag == "" {
+	for i, storage := range layout {
+		tag, column := r.literal(storage.tag), fmt.Sprintf("v%d", i)
+		physical := storage.physical
+		if storage.tag == "" {
 			name := fmt.Sprintf("t%d", i)
 			add(i, name, "text", "tag")
-			tag, physical = alias+"."+name, "text"
+			tag, physical = col(alias, name), "text"
 		}
 		add(i, column, physical, physical)
-		term := r.physicalTerm(tag, alias+"."+column, physical)
+		term := r.physicalTerm(tag, col(alias, column), physical)
 		term.rawText = physical == "text"
 		terms[i] = term
 		if demands := r.demands[definition.Relation]; len(demands) != 0 {
@@ -96,11 +93,13 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (stri
 	if len(layout) == 0 {
 		add(0, "unit", "boolean", "unit")
 	}
-	return r.profile.ArrayScan(alias, columns, params), terms, tests
+	scan := typed(ArrayScan, alias, params...)
+	scan.Data.Columns = columns
+	return scan, terms, tests
 }
 
-func (r *planner) contextDemandTests(term termSQL, demand engine.Demand) []string {
-	var tests []string
+func (r *planner) contextDemandTests(term termSQL, demand engine.Demand) []Expr {
+	var tests []Expr
 	if demand.Query != 0 {
 		position := demand.Query - 1
 		switch input := r.request.Query.Terms[position].(type) {
@@ -110,7 +109,7 @@ func (r *planner) contextDemandTests(term termSQL, demand engine.Demand) []strin
 			if outer := r.request.Outer; outer != nil && position == outer.Position && (!r.output.Predicate || r.boundArms != nil) {
 				ref := r.outerTerm()
 				if !outer.Direct && r.boundArms == nil {
-					ref = r.physicalTerm(r.literal(outer.Tag), "(SELECT value FROM "+r.outerName+")", outer.Physical)
+					ref = r.physicalTerm(r.literal(outer.Tag), outerValue(r.outerName), outer.Physical)
 				}
 				tests = append(tests, r.equal(term, ref))
 			} else if input.Name == "candidate" && len(r.request.Candidates) != 0 {

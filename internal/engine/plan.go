@@ -117,6 +117,11 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		return definition
 	}
 	for _, source := range program.Sources {
+		if program.Database == "sqlite" {
+			if err := validateSQLiteSource(source); err != nil {
+				return nil, err
+			}
+		}
 		if err := ValidateSource(source); err != nil {
 			return nil, err
 		}
@@ -301,6 +306,21 @@ func (p *Plan) ValidateContext(facts []values.Fact, authorization bool) error {
 func ValidateArity(name string, arity int) error {
 	if err := language.ValidateArity(name, arity); err != nil {
 		return Invalid("invalid-arity", "%v", err)
+	}
+	return nil
+}
+
+// SQLite stores signed 64-bit integers and booleans in integer cells.
+func validateSQLiteSource(source language.Source) error {
+	if source.Schema != "" && source.Schema != "main" {
+		return Invalid("invalid-source", "SQLite table %s has unsupported schema %q", source.Table, source.Schema)
+	}
+	for _, column := range source.Columns {
+		switch column.Physical {
+		case "text", "integer", "boolean":
+		default:
+			return Invalid("invalid-source", "SQLite column %s has unsupported type %q", column.Name, column.Physical)
+		}
 	}
 	return nil
 }

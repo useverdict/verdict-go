@@ -1,65 +1,69 @@
 package sqlplan
 
 import (
-	"strings"
 	"useverdict.dev/go/verdict/internal/language"
 )
 
-// RenderWhere lowers a validated row filter using the mapped table's alias.
-func (s ScalarSyntax) RenderWhere(expr *language.WhereExpr, alias string, defensive bool) string {
-	return s.filter(expr, alias, defensive, false)
+func Where(expr *language.WhereExpr, alias string, defensive bool) Expr {
+	return DialectProfile{}.filter(expr, func(name string) Expr { return mapped(alias, name) }, defensive, false)
 }
 
-func (s ScalarSyntax) filter(expr *language.WhereExpr, alias string, defensive, inAnd bool) string {
+func (s DialectProfile) filter(expr *language.WhereExpr, column func(string) Expr, defensive, inAnd bool) Expr {
 	if expr == nil {
-		return ""
+		return Expr{}
 	}
 	if expr.Kind == "or" {
-		var values []string
-		if first, ok := equalityList(expr, &values, s.QuoteString); ok {
-			left := whereColumn(alias, first.Column)
+		var values []Expr
+		if first, ok := equalityList(expr, &values); ok {
+			left := column(first.Column)
 			if defensive && first.Literal.Kind() == "string" {
 				left = s.collate(left)
 			}
-			return left + " IN (" + strings.Join(values, ", ") + ")"
+			return op(In, append([]Expr{left}, values...)...)
 		}
 	}
 	if expr.Kind != "cmp" {
 		and := expr.Kind == "and"
-		sql := s.filter(expr.Left, alias, defensive, and) + " " + strings.ToUpper(expr.Kind) + " " + s.filter(expr.Right, alias, defensive, and)
-		if inAnd && !and {
-			return "(" + sql + ")"
+		kind := Or
+		if and {
+			kind = And
 		}
-		return sql
+		result := op(kind, s.filter(expr.Left, column, defensive, and), s.filter(expr.Right, column, defensive, and))
+		if inAnd && !and {
+			return group(result)
+		}
+		return result
 	}
-	column := whereColumn(alias, expr.Column)
+	left := column(expr.Column)
 	if expr.Null {
 		if expr.Op == "==" {
-			return column + " IS NULL"
+			return op(IsNull, left)
 		}
-		return column + " IS NOT NULL"
+		return op(NotNull, left)
 	}
-	left, right := column, expr.Literal.Text()
-	switch expr.Literal.Kind() {
-	case "string":
-		if defensive {
-			left = s.collate(left)
-		}
-		right = s.QuoteString(right)
-	case "boolean":
-		right = strings.ToUpper(right)
+	if defensive && expr.Literal.Kind() == "string" {
+		left = s.collate(left)
 	}
+	right := whereLiteral(expr)
 	if expr.Op == "==" {
-		return left + " = " + right
+		return eq(left, right)
 	}
-	return left + " != " + right
+	return typed(Compare, "!=", left, right)
 }
 
-func whereColumn(alias, name string) string {
-	if alias == "" {
-		return Quote(name)
+func whereLiteral(expr *language.WhereExpr) Expr {
+	value := expr.Literal.Text()
+	switch expr.Literal.Kind() {
+	case "string":
+		return literal(value)
+	case "boolean":
+		if value == "true" {
+			return yes
+		}
+		return no
+	default:
+		return Expr{Op: Number, Name: value}
 	}
-	return alias + "." + Quote(name)
 }
 
 // rejectsNull holds when no row with a NULL in column can satisfy expr.
@@ -77,22 +81,15 @@ func rejectsNull(expr *language.WhereExpr, column string) bool {
 	}
 }
 
-func equalityList(expr *language.WhereExpr, list *[]string, quote func(string) string) (*language.WhereExpr, bool) {
+func equalityList(expr *language.WhereExpr, list *[]Expr) (*language.WhereExpr, bool) {
 	if expr.Kind == "or" {
-		left, leftOK := equalityList(expr.Left, list, quote)
-		right, rightOK := equalityList(expr.Right, list, quote)
+		left, leftOK := equalityList(expr.Left, list)
+		right, rightOK := equalityList(expr.Right, list)
 		return left, leftOK && rightOK && left.Column == right.Column && left.Literal.Kind() == right.Literal.Kind()
 	}
 	if expr.Kind != "cmp" || expr.Null || expr.Op != "==" {
 		return nil, false
 	}
-	value := expr.Literal.Text()
-	switch expr.Literal.Kind() {
-	case "string":
-		value = quote(value)
-	case "boolean":
-		value = strings.ToUpper(value)
-	}
-	*list = append(*list, value)
+	*list = append(*list, whereLiteral(expr))
 	return expr, true
 }

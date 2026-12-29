@@ -1,45 +1,27 @@
 package sqlplan
 
-import "strings"
-
-// DialectProfile describes the syntax hooks and capabilities a SQL dialect
-// provides to sqlplan.Build.
+// DialectProfile records physical capabilities used when selecting a plan.
 type DialectProfile struct {
-	ValidateComparisons func(string, []string, []string) string
-	PathQuery           func(PathQuery) string
-	ArrayScan           func(string, []string, []string) string
-	CandidateRows       func(CandidateRows) string
-	RecursiveStep       func(string, string, string, []string) string
-	EdgeProbe           func(string, string, string) string
-	ProofStorage        string
-	ProofContains       func(string, string) string
-	ProofAppend         func(string, string) string
-	ProofEntry          func([]ProofTerm) string
-	ProofStep           func(ProofStep) string
-	ScalarSyntax
-	Placeholder            func(int) string
-	Emit                   func(SqlPlan) (Statement, error)
-	NativeTypes            map[string]bool
-	StorageEncoding        string
-	MutualRecursion        bool
-	LateralInRecursiveStep bool
-	ArrayUnnest            bool
-	MaterializationHints   bool
-	MaxCompoundTerms       int
+	NativeTypes                                                                 map[string]bool
+	StorageEncoding                                                             string
+	CaseInsensitiveNames, CheckStorage, PreserveTextCollation, NativeRangeScans bool
+	UseNativeLayouts, PruneEmpty, CandidateMembership, BooleanTextOutput        bool
+	MutualRecursion, LateralInRecursiveStep, ArrayUnnest, MaterializationHints  bool
+	MaxCompoundTerms                                                            int
 }
 
-// ScalarSyntax formats dialect-specific scalar casts, collations, and typed
-// value bounds used during SQL planning.
-type ScalarSyntax struct {
-	QuoteString    func(string) string
-	TextSuffix     string
-	Cast           func(string, string) string
-	Collation      string
-	NativeBound    func(string, string) string
-	Epoch          func(string, string) string
-	TimestampBound func(string, string, bool) string
+func (DialectProfile) Cast(x Expr, typ string) Expr        { return typed(Cast, typ, x) }
+func (DialectProfile) NativeBound(x Expr, typ string) Expr { return typed(NativeBound, typ, x) }
+func (DialectProfile) Epoch(x Expr, typ string) Expr       { return typed(Epoch, typ, x) }
+func (DialectProfile) TimestampBound(x Expr, typ string, ordering bool) Expr {
+	if ordering {
+		return typed(OrderedTimestamp, typ, x)
+	}
+	return typed(NativeBound, typ, x)
 }
-
-func (s ScalarSyntax) collate(value string) string {
-	return strings.TrimSuffix(value, s.Collation) + s.Collation
+func (DialectProfile) collate(x Expr) Expr {
+	if x.Op == Collate {
+		return x
+	}
+	return op(Collate, x)
 }

@@ -54,6 +54,9 @@ func New(cfg Config) (*Generator, error) {
 	if err != nil {
 		return nil, err
 	}
+	if policy.Database != "postgres" {
+		return nil, fmt.Errorf("SQL generation requires @database(\"postgres\")")
+	}
 	compiler, err := pg.NewStaticCompiler(policy, cfg.UseSearchPath, cfg.DefensiveCollation)
 	if err != nil {
 		return nil, err

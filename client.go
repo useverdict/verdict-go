@@ -14,6 +14,7 @@ import (
 
 	"useverdict.dev/go/verdict/aot"
 	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/internal/dbstdsql"
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
@@ -53,6 +54,7 @@ type GeneralClient struct {
 
 type preparedProgram struct {
 	defaultSchema      string
+	database           string
 	plan               *engine.Plan
 	compiler           *pg.Compiler
 	sources            []Source
@@ -87,20 +89,24 @@ func NewAuthorizationClient(cfg Config) (*AuthorizationClient, error) {
 
 func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
 	if cfg.Backend == nil {
-		return nil, engine.Invalid("missing-backend", "a PostgreSQL backend is required")
+		return nil, engine.Invalid("missing-backend", "a database backend is required")
+	}
+	database := "postgres"
+	if configured, ok := cfg.Backend.(interface{ Database() string }); ok {
+		database = configured.Database()
 	}
 	defaultSchema := "public"
 	if configured, ok := cfg.Backend.(interface{ DefaultSchema() string }); ok {
 		defaultSchema = configured.DefaultSchema()
 	}
-	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), defaultSchema, cfg.RuntimeOptions, cfg.Key, authorization, cfg.DefensiveCollation)
+	program, err := prepareProgram(cfg.Program, cfg.Backend.Sources(), database, defaultSchema, cfg.RuntimeOptions, cfg.Key, authorization, cfg.DefensiveCollation)
 	if err != nil {
 		return nil, err
 	}
 	return &GeneralClient{preparedProgram: program, backend: cfg.Backend}, nil
 }
 
-func prepareProgram(text string, input []Source, defaultSchema string, runtime *RuntimeOptions, key string, authorization, defensiveCollation bool) (*preparedProgram, error) {
+func prepareProgram(text string, input []Source, database, defaultSchema string, runtime *RuntimeOptions, key string, authorization, defensiveCollation bool) (*preparedProgram, error) {
 	program, err := language.Parse(text)
 	if err != nil {
 		var arity *language.ArityError
@@ -116,6 +122,9 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 			return nil, engine.Invalid("unsupported-where-runtime", "%v", err)
 		}
 		return nil, engine.Invalid("invalid-program", "%v", err)
+	}
+	if program.Database != database {
+		return nil, engine.Invalid("database-mismatch", "File declares @database(%q), which conflicts with the %q backend", program.Database, database)
 	}
 	requestedProfile := "general"
 	if authorization {
@@ -189,11 +198,16 @@ func prepareProgram(text string, input []Source, defaultSchema string, runtime *
 		digest := sha256.Sum256([]byte(text))
 		key = hex.EncodeToString(digest[:])
 	}
+	newCompiler := pg.NewCompiler
+	if database == "sqlite" {
+		newCompiler = pg.NewSQLiteCompiler
+	}
 	return &preparedProgram{
 		defaultSchema:      defaultSchema,
+		database:           database,
 		plan:               plan,
 		defensiveCollation: defensiveCollation,
-		compiler:           pg.NewCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),
+		compiler:           newCompiler(plan, cache.SQLEntries, cache.SQLBytes, cache.MaxParameters, cache.MaxSQLBytes),
 		sources:            sources,
 		constants:          program.Constants,
 		runtimeTypes:       program.RuntimeTypes,
@@ -391,6 +405,9 @@ func (c *GeneralClient) bind(o options) (db.Session, error) {
 		return c.backend.Adapter(), nil
 	case 1:
 		if !db.IsNil(o.adapters[0]) {
+			if c.database == "sqlite" {
+				return dbstdsql.ForSQLite(o.adapters[0]), nil
+			}
 			return o.adapters[0], nil
 		}
 		return nil, &PostgresBackendError{Code: "invalid-connection", Err: errors.New("nil per-call adapter")}
@@ -565,7 +582,7 @@ func decodeProof(witness string) ([]ProofStep, error) {
 	steps := make([]ProofStep, 0, len(encoded))
 	for _, raw := range encoded {
 		if len(raw) != 5 {
-			return nil, fmt.Errorf("invalid PostgreSQL proof step")
+			return nil, fmt.Errorf("invalid proof step")
 		}
 		var step ProofStep
 		var terms [][2]string

@@ -17,7 +17,7 @@ func (r *planner) staticInput(origin string, value values.GroundTerm) (termSQL, 
 	if !ok {
 		return termSQL{}, false
 	}
-	term := r.physicalTerm(r.literal(value.Tag()), input.SQL, input.Physical)
+	term := r.physicalTerm(r.literal(value.Tag()), external(input.SQL), input.Physical)
 	term.staticOrigin = origin
 	return term, true
 }
