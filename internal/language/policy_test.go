@@ -52,12 +52,12 @@ func TestParseClauseSyntax(t *testing.T) {
 	}
 }
 
-func TestInvariantBlockSkipping(t *testing.T) {
+func TestVerifyBlockSkipping(t *testing.T) {
 	program, err := Parse(`@database("postgres")
 		@context declare doc(id: string);
 		@context declare member(user: string);
 		allow(u: User, "read", d: Document) if doc(d) and member(u);
-		invariant "readers are members" {
+		verify "readers are members" {
 			assume member(u: User);
 			assert not authorize(u: User, "read", d: Document) if doc(d) and member(u);
 		}
@@ -104,11 +104,12 @@ func TestAssumeStatementSkipping(t *testing.T) {
 	}
 }
 
-func TestAssumeAndInvariantClauses(t *testing.T) {
+func TestAssumeAndVerifyClauses(t *testing.T) {
 	program, err := Parse(`@database("postgres")
 		@context declare doc(id: string);
-		invariant(User:alice);
-		invariant: allow(u, "read", d) if doc(d);
+		verify(User:alice);
+		verify(u) if doc(u);
+		verify: allow(u, "read", d) if doc(d);
 		assume(User:alice);
 		assume(u) if doc(u);
 		assume: allow(u, "write", d) if doc(d);
@@ -116,13 +117,13 @@ func TestAssumeAndInvariantClauses(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(program.Facts) != 2 || program.Facts[0].Name != "invariant" || program.Facts[1].Name != "assume" {
-		t.Fatalf("expected invariant and assume facts, got %+v", program.Facts)
+	if len(program.Facts) != 2 || program.Facts[0].Name != "verify" || program.Facts[1].Name != "assume" {
+		t.Fatalf("expected verify and assume facts, got %+v", program.Facts)
 	}
-	if len(program.Rules) != 3 {
-		t.Fatalf("expected three rules, got %+v", program.Rules)
+	if len(program.Rules) != 4 {
+		t.Fatalf("expected four rules, got %+v", program.Rules)
 	}
-	for i, want := range []string{"allow", "assume", "allow"} {
+	for i, want := range []string{"verify", "allow", "assume", "allow"} {
 		if program.Rules[i].Head.Name != want {
 			t.Fatalf("rule %d head = %q, want %q", i, program.Rules[i].Head.Name, want)
 		}
@@ -162,10 +163,10 @@ func TestAssumeClauseWithoutSemicolon(t *testing.T) {
 	})
 }
 
-func TestInvariantAndAssumeErrors(t *testing.T) {
+func TestVerifyAndAssumeErrors(t *testing.T) {
 	for _, tc := range []struct{ name, source, message string }{
-		{"unterminated invariant", `@database("postgres") invariant "audit" { assume x = y;`, "unterminated invariant block"},
-		{"database in invariant", `@database("postgres") invariant "audit" { @database("postgres") }`, "@database is only allowed at root scope"},
+		{"unterminated verify", `@database("postgres") verify "audit" { assume x = y;`, "unterminated verify block"},
+		{"database in verify", `@database("postgres") verify "audit" { @database("postgres") }`, "@database is only allowed at root scope"},
 		{"unterminated assume", `@database("postgres") assume org = other`, "unterminated assume statement"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

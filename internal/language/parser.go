@@ -79,8 +79,8 @@ func parse(text string, captureDocs bool) (Program, error) {
 			p.declaration(&program)
 		case p.peek() == "test":
 			p.skipBlock("test")
-		case p.peek() == "invariant" && p.isInvariantBlock():
-			p.skipBlock("invariant")
+		case p.peek() == "verify" && p.isVerifyBlock():
+			p.skipBlock("verify")
 		case p.peek() == "assume" && p.isAssumption():
 			p.skipAssume()
 		default:
@@ -415,7 +415,7 @@ func (p *parser) term(allowWildcard bool) values.Term {
 	return values.GroundTerm{}
 }
 
-// skipBlock skips a test or invariant block without interpreting its body.
+// skipBlock skips a test or verify block without interpreting its body.
 func (p *parser) skipBlock(kind string) {
 	p.require(kind)
 	p.quoted()
@@ -434,9 +434,9 @@ func (p *parser) skipBlock(kind string) {
 	}
 }
 
-// isInvariantBlock reports whether the invariant token at the cursor opens an
-// invariant block rather than naming a predicate or labeled rule.
-func (p *parser) isInvariantBlock() bool {
+// isVerifyBlock reports whether the verify token at the cursor opens a
+// verify block rather than naming a predicate or labeled rule.
+func (p *parser) isVerifyBlock() bool {
 	return p.index+1 < len(p.tokens) && strings.HasPrefix(p.tokens[p.index+1].text, `"`)
 }
 
