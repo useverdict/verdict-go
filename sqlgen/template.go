@@ -10,6 +10,7 @@ import (
 )
 
 type templateCall struct {
+	rootTable       *pg.RootTable
 	operation       string
 	actor, resource templateEntity
 	action          string
@@ -30,7 +31,22 @@ type templateNamed struct {
 // InlineSQL expands Verdict calls in a PostgreSQL template. Errors identify the
 // filename, line, and column of the call. SQL outside the calls keeps its original text.
 func (g *Generator) InlineSQL(filename, sqlText string) (string, error) {
-	expanded, err := rewriteTemplate(filename, sqlText, g.inlineCall, g.lintRecursive)
+	callIndex := 0
+	boundCalls := g.bindRootTables(sqlText)
+	expanded, err := rewriteTemplate(filename, sqlText, func(call templateCall) (string, error) {
+		if callIndex < len(boundCalls) {
+			call.rootTable = boundCalls[callIndex].rootTable
+			call.resource = boundCalls[callIndex].resource
+			call.actor = boundCalls[callIndex].actor
+		}
+		callIndex++
+		return g.inlineCall(call)
+	}, func(filename, source, expanded string, replacements []sqlReplacement) error {
+		if err := g.lintSelfTable(filename, source, expanded, replacements); err != nil {
+			return err
+		}
+		return g.lintRecursive(filename, source, expanded, replacements)
+	})
 	if err != nil {
 		return "", err
 	}
@@ -298,7 +314,7 @@ func parseTemplateExpression(tokens []templateToken) (templateEntity, error) {
 		return entity, nil
 	}
 	switch len(tokens) {
-	case 3, 5:
+	case 1, 3, 5:
 		var parts []string
 		for i, token := range tokens {
 			if i%2 == 1 {
@@ -313,7 +329,9 @@ func parseTemplateExpression(tokens []templateToken) (templateEntity, error) {
 			}
 			parts = append(parts, part)
 		}
-		entity.qualifier = parts[len(parts)-2]
+		if len(parts) > 1 {
+			entity.qualifier = parts[len(parts)-2]
+		}
 		for i, part := range parts {
 			parts[i] = pg.Quote(part)
 		}

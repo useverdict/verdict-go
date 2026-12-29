@@ -17,6 +17,7 @@ type Program struct {
 
 // Source maps one typed predicate alternative onto a table or view.
 type Source struct {
+	PrimaryKey string
 	Where      *WhereExpr
 	Predicate  string
 	Schema     string

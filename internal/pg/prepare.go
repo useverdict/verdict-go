@@ -167,6 +167,9 @@ func shape(request Request) string {
 	if request.Outer != nil {
 		fmt.Fprintf(&key, "/outer:%q:%t:%t:%q:%d:%q:%q", request.Traversal, request.Correlated, request.Outer.Direct, request.Outer.Reference, request.Outer.Position, request.Outer.Tag, request.Outer.Physical)
 	}
+	if request.Outer != nil && request.Outer.RootTable != nil {
+		fmt.Fprintf(&key, "/root-table:%q", *request.Outer.RootTable)
+	}
 	if actor := request.OuterActor; actor != nil {
 		fmt.Fprintf(&key, "/outer-actor:%q:%q:%q", actor.Reference, actor.Tag, actor.Physical)
 	}

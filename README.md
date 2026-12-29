@@ -324,6 +324,27 @@ Bind declared policy `$globals` with `name => expression` at each call that reac
 
 When combining `ORDER BY <ts> DESC, id ASC LIMIT N` with `verdict.is_authorized(..., correlated => true)`, PostgreSQL cannot always push a correlated `EXISTS` subquery (for example, a self-join from a child row to a root row) into an outer composite ordered index. Keep a matching outer narrowing predicate (such as tenant or parent scope) so the ordered index drives the scan while Verdict enforces the authoritative policy, or join against `verdict.authorized_ids(...)` when the authorized set is small. If you enable `defensive_collation: true`, ensure the driving B-tree index uses `COLLATE "C"` so PostgreSQL can probe it with the generated predicates.
 
+#### Root self-table elision and locking queries
+
+To elide a redundant self-join when `verdict.is_authorized(...)` filters rows from the same table a policy reads at its root, annotate the `@table` declaration with `@primary_key("<col>")`:
+
+```verdict
+@table("tasks", id: "text", assignee_id: "text")
+@primary_key("id")
+@where(deleted_at == null)
+declare assignee(Task, User);
+```
+
+`@primary_key("<col>")` is optional and valid only on `@table` declarations. Place it before `declare` (in either order with `@where`), use it at most once per declaration, and pass a single string literal naming an existing declared physical column. It is an explicit assertion of the actual PostgreSQL primary key: Verdict never infers a primary key from a column named `id`, and policies without `@primary_key` retain their table scans.
+
+When `verdict-gen` or `sqlgen.InlineSQL` expands a column-bound `verdict.is_authorized(...)` call (with or without `correlated => true`), Verdict binds the outer row's primary-key reference directly to the root table's column reads, `@where` filter, and outgoing foreign-key reads instead of scanning the root table again. With `UseSearchPath` disabled (the default), table mappings default to `public`, so the host query must schema-qualify the table (for example, `FROM public.tasks AS t`) to prove table identity; an unqualified `FROM tasks` can resolve differently at runtime through `search_path` and will not elide. Enable `sql.use_search_path: true` (or `sqlgen.Config.UseSearchPath: true`) to let matching unqualified names (such as `@table("tasks", ...)` and `FROM tasks`) elide unless shadowed by a CTE. Elision does not apply to:
+
+- Programmatic `IsAuthorized`, which lacks the surrounding SQL statement to prove table identity and is unchanged.
+- CTE-shadowed or derived tables, schema mismatches, non-primary-key columns, or ambiguous column references.
+- Non-root hops that scan the same table again.
+
+Under PostgreSQL `READ COMMITTED`, `EvalPlanQual` re-evaluates the outer row after a row lock (`UPDATE`, `DELETE`, or `SELECT ... FOR UPDATE`, `FOR NO KEY UPDATE`, `FOR SHARE`, or `FOR KEY SHARE`). Eliding the root self-table scan keeps root row reads fresh against the locked row, whereas a residual same-table scan can still read pre-lock values and triggers a `self-table-in-locking-query` warning. When it warns, add `@primary_key("<col>")` if applicable, or acquire the lock in a first statement and authorize in a subsequent `READ COMMITTED` statement, or use `REPEATABLE READ` (retrying on serialization failures). Multi-table policies still need lock-then-authorize or `REPEATABLE READ` for post-lock freshness on other tables.
+
 #### Programmatic build-time generation
 
 For custom Go code-generation pipelines, create a generator with `sqlgen.New(sqlgen.Config{Policy: policySource})` and call `InlineSQL(filename, sqlText)` on your query templates. `sqlgen.Generator` also exposes `IsAuthorized`, `AuthorizedIDs`, and `FilterIDs` for composing SQL programmatically. Policy constants are inlined as SQL literals so only your caller parameters remain.
@@ -341,6 +362,7 @@ When expanding `verdict.is_authorized(...)` and `verdict.authorized_ids(...)`, `
 | `outer-join-missing-correlated` | `warn` | Outer-join `ON` clause checking a nullable joined alias without `correlated => true` |
 | `negated-authorization-filter` | `warn` | `NOT verdict.is_authorized(...)` (or `= FALSE`) used in a row filter |
 | `unguarded-projection-only` | `warn` | `SELECT` projecting `verdict.is_authorized(...)` with no authorization row filter in the query or its `WITH` CTEs |
+| `self-table-in-locking-query` | `warn` | Authorization still scans a table locked or modified by the host statement, which can read pre-lock values under `READ COMMITTED` (add `@primary_key("<col>")` when applicable, lock then authorize in separate `READ COMMITTED` statements, or use `REPEATABLE READ`) |
 
 For intentional exceptions (such as an administrative audit query or a single-row projection already enforced in Go via `Enforce`), place an inline suppression comment before the statement:
 
