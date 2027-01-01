@@ -89,15 +89,16 @@ function runPass(pass) {
     ['negative', 'Negative strict', negative, campaign(['negative', '--strict', ...dynamic('go-negative', '--negative-stdio')], negative), [['go-negative', negative]]],
   ];
   const root = process.env.VERDICT_GO_MODULE_DIR ?? process.cwd();
+  const sqlOracle = ['--sql-oracle', 'blood'];
   const gates = ['--quality-gates', '--max-union-branches', '10', '--max-repeated-table-refs', '4', '--max-sql-bytes', '12000','--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
     '--baseline', resolve(root, 'conformance-baseline.json')];
   if (pass === 'full') gates.push('--replay-baseline');
   specs[1][3].push(...gates, '--include-prove');
-  specs[2][3].push(...gates, '--include-prove');
+  specs[2][3].push(...gates, ...sqlOracle, '--include-prove');
   const pg = specs[2];
   const args = pg[3].slice(0, pg[3].indexOf('--aot-seeds'));
   args[0] = 'scenarios';
-  specs.push(['scenarios-pg', 'PostgreSQL scenarios', 19, [...args, ...gates],
+  specs.push(['scenarios-pg', 'PostgreSQL scenarios', 19, [...args, ...gates, ...sqlOracle],
     pg[4].map(([name, , isAot]) => [name, 19, isAot])]);
   const sqlite = (name = 'go-sqlite') => dynamic(name, '--stdio --adapter sqlite');
   specs.push(['sqlite-reproducers', 'SQLite reproducers', 2,
@@ -105,6 +106,7 @@ function runPass(pass) {
     [['go-sqlite-reproducers', 2]]]);
   for (const [mode, count] of [['level1', level], ['level2', level], ['scenarios', 19]]) {
     const args = [mode, '--dialect', 'sqlite', ...sqlite(), ...gates];
+    if (mode !== 'level1') args.push(...sqlOracle);
     if (mode !== 'scenarios') args.push('--include-prove');
     specs.push([mode + '-sqlite', mode + ' SQLite', count,
       mode === 'scenarios' ? args : campaign(args, count), [['go-sqlite', count]]]);
