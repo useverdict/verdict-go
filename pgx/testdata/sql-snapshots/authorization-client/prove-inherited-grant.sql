@@ -1,72 +1,64 @@
 -- Parameters: ["alice","leaf","read"]
 
-WITH RECURSIVE verdict_proof_nodes(node) AS (
-  SELECT $2::text COLLATE "C"
-  WHERE $3::text COLLATE "C" = 'read'::text
+WITH RECURSIVE "readable"("user", "document") AS (
+  SELECT $1::text COLLATE "C", direct_grant_row."document_id"::text COLLATE "C"
+  FROM "direct_grants" AS direct_grant_row
+  WHERE direct_grant_row."document_id" IS NOT NULL
+  AND direct_grant_row."user_id" = $1::text
   UNION
-  SELECT s."parent"::text COLLATE "C"
-  FROM verdict_proof_nodes AS w
-  JOIN "parents" AS s ON s."child" COLLATE "C" = w.node
-  WHERE s."parent" COLLATE "C" IS NOT NULL
-), verdict_proof_grants(node, route) AS (
-  SELECT s."document_id"::text COLLATE "C", 'direct_grant'::text
-  FROM "direct_grants" AS s
-  WHERE s."user_id" COLLATE "C" = $1::text
-  AND s."document_id" COLLATE "C" IN (
-    SELECT node
-    FROM verdict_proof_nodes
-  )
-  UNION ALL
-  SELECT s."document_id"::text COLLATE "C", 'shared_grant'::text
-  FROM "shared_grants" AS s
-  WHERE s."user_id" COLLATE "C" = $1::text
-  AND s."document_id" COLLATE "C" IN (
-    SELECT node
-    FROM verdict_proof_nodes
-  )
-), verdict_proof_admitted AS (
-  SELECT 1
-  FROM verdict_proof_grants
+  SELECT $1::text COLLATE "C", shared_grant_row."document_id"::text COLLATE "C"
+  FROM "shared_grants" AS shared_grant_row
+  WHERE shared_grant_row."document_id" IS NOT NULL
+  AND shared_grant_row."user_id" = $1::text
+  UNION
+  SELECT $1::text COLLATE "C", parent_row."child"::text COLLATE "C"
+  FROM readable AS recursive_row
+  JOIN "parents" AS parent_row ON parent_row."parent" COLLATE "C" = recursive_row."document"
+  WHERE recursive_row."user" = $1::text
+  AND parent_row."child" IS NOT NULL
+),
+proof_goals AS MATERIALIZED (
+  SELECT (jsonb_build_array(jsonb_build_array('readable'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, readable_row."user"), jsonb_build_array('identity:Document'::text, readable_row."document")), -2, 0, jsonb_build_object())) || jsonb_build_array(jsonb_build_array('allow'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text), jsonb_build_array('string'::text, 'read'::text), jsonb_build_array('identity:Document'::text, $2::text)), 2, 1, jsonb_build_object('document'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, $2::text)), 'user'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text))))))::text AS proof_steps
+  FROM readable AS readable_row
+  WHERE 'read'::text = $3::text
+  AND readable_row."user" = $1::text
+  AND readable_row."document" = $2::text
   LIMIT 1
-), verdict_proof_distances(node, depth) AS (
-  SELECT node, 0
-  FROM verdict_proof_grants
-  UNION
-  SELECT s."child"::text COLLATE "C", d.depth + 1
-  FROM verdict_proof_distances AS d
-  JOIN "parents" AS s ON s."parent" COLLATE "C" = d.node
-  WHERE d.depth < (
-    SELECT count(*) - 1
-    FROM verdict_proof_nodes
-  )
-  AND s."child" COLLATE "C" IN (
-    SELECT node
-    FROM verdict_proof_nodes
-  )
-), verdict_proof_ranks(node, depth) AS (
-  SELECT node, min(depth)
-  FROM verdict_proof_distances GROUP BY node
-), verdict_proof_path(node, path, depth) AS (
-  SELECT r.node, ARRAY[r.node], r.depth
-  FROM verdict_proof_ranks AS r
-  WHERE r.node = $2::text
-  UNION ALL
-  SELECT next.node, p.path || next.node, next.depth
-  FROM verdict_proof_path AS p
-  CROSS JOIN LATERAL (
-    SELECT r.node, r.depth
-    FROM "parents" AS s
-    JOIN verdict_proof_ranks AS r ON s."parent" COLLATE "C" = r.node
-    WHERE s."child" COLLATE "C" = p.node
-    AND r.depth = p.depth - 1 ORDER BY r.node
-    LIMIT 1
-  ) AS next
 )
-SELECT COALESCE((
-    SELECT jsonb_build_array(g.route, p.path)::text
-    FROM verdict_proof_path AS p
-    JOIN verdict_proof_grants AS g ON p.node = g.node
-    WHERE p.depth = 0 ORDER BY g.route COLLATE "C"
-    LIMIT 1
-  ), '') AS proof_steps
-FROM verdict_proof_admitted
+SELECT jsonb_build_array(jsonb_build_array((
+      SELECT jsonb_agg(proof_steps)
+      FROM proof_goals
+    ), (
+      SELECT jsonb_agg(evidence.witness)
+      FROM (
+        SELECT (jsonb_build_array(jsonb_build_array('direct_grant'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, direct_grant_row."user_id"), jsonb_build_array('identity:Document'::text, direct_grant_row."document_id")), -1, 0, jsonb_build_object())) || jsonb_build_array(jsonb_build_array('readable'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text), jsonb_build_array('identity:Document'::text, direct_grant_row."document_id")), 0, 1, jsonb_build_object('document'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, direct_grant_row."document_id")), 'user'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text)))))) AS witness
+        FROM "direct_grants" AS direct_grant_row
+        WHERE direct_grant_row."document_id" IS NOT NULL
+        AND direct_grant_row."user_id" = $1::text
+        AND EXISTS (
+          SELECT 1
+          FROM proof_goals
+        )
+        UNION ALL
+        SELECT (jsonb_build_array(jsonb_build_array('shared_grant'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, shared_grant_row."user_id"), jsonb_build_array('identity:Document'::text, shared_grant_row."document_id")), -1, 0, jsonb_build_object())) || jsonb_build_array(jsonb_build_array('readable'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text), jsonb_build_array('identity:Document'::text, shared_grant_row."document_id")), 0, 1, jsonb_build_object('document'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, shared_grant_row."document_id")), 'user'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text)))))) AS witness
+        FROM "shared_grants" AS shared_grant_row
+        WHERE shared_grant_row."document_id" IS NOT NULL
+        AND shared_grant_row."user_id" = $1::text
+        AND EXISTS (
+          SELECT 1
+          FROM proof_goals
+        )
+        UNION ALL
+        SELECT (jsonb_build_array(jsonb_build_array('parent'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, parent_row."child"), jsonb_build_array('identity:Document'::text, parent_row."parent")), -1, 0, jsonb_build_object())) || jsonb_build_array(jsonb_build_array('readable'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, recursive_row."user"), jsonb_build_array('identity:Document'::text, recursive_row."document")), -2, 0, jsonb_build_object())) || jsonb_build_array(jsonb_build_array('readable'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text), jsonb_build_array('identity:Document'::text, parent_row."child")), 1, 2, jsonb_build_object('ancestor'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, recursive_row."document")), 'document'::text, jsonb_build_array(jsonb_build_array('identity:Document'::text, parent_row."child")), 'user'::text, jsonb_build_array(jsonb_build_array('identity:User'::text, $1::text)))))) AS witness
+        FROM readable AS recursive_row
+        JOIN "parents" AS parent_row ON parent_row."parent" COLLATE "C" = recursive_row."document"
+        WHERE recursive_row."user" = $1::text
+        AND parent_row."child" IS NOT NULL
+        AND EXISTS (
+          SELECT 1
+          FROM proof_goals
+        )
+      ) AS evidence
+    )))::text AS proof_steps
+FROM proof_goals
+LIMIT 1

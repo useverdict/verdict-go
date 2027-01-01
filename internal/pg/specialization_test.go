@@ -182,7 +182,7 @@ func TestRecursiveDemands(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(stmt.SQL, "(candidate, node)") || !strings.Contains(stmt.SQL, `"actor" = $1::uuid`) || !strings.Contains(stmt.SQL, `"deleted_at" IS NULL`) {
+			if !strings.Contains(stmt.SQL, "(candidate, node)") || !strings.Contains(stmt.SQL, `"actor" = $2::uuid`) || !strings.Contains(stmt.SQL, `"deleted_at" IS NULL`) {
 				t.Fatal(stmt.SQL)
 			}
 		})
@@ -282,7 +282,7 @@ func TestRoleWalk(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"(candidate, node)", `"actor" = $1::uuid`, `"role"`, "viewer"} {
+	for _, want := range []string{"(candidate, node)", `"actor" = $2::uuid`, `"role"`, "viewer"} {
 		if !strings.Contains(stmt.SQL, want) {
 			t.Errorf("missing %s in %s", want, stmt.SQL)
 		}

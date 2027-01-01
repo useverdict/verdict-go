@@ -2,11 +2,7 @@
 -- Parameters: $1 = subject (ServiceAccount)
 
 SELECT DISTINCT 'identity:Document'::text AS t0_tag, workspace_document_row."document" AS t0_value
-FROM (
-  SELECT poly_service_grants_row."container"::text COLLATE "C"
-  FROM "public"."poly_service_grants" AS poly_service_grants_row
-  WHERE poly_service_grants_row."subject" = $1::text
-  AND poly_service_grants_row."container" IS NOT NULL
-) AS container_row("group")
-JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = container_row."group"
-WHERE workspace_document_row."document" IS NOT NULL
+FROM "public"."poly_service_grants" AS service_grant_row_2
+JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = service_grant_row_2."container"
+WHERE service_grant_row_2."subject" = $1::text
+AND workspace_document_row."document" IS NOT NULL

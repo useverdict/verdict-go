@@ -3,17 +3,14 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 "verdict_aot_outer"."verdict_aot_input"::text COLLATE "C" IN (
-  SELECT DISTINCT allow_row."document"
-  FROM (
-    SELECT aot_grants_row."document"::text COLLATE "C"
-    FROM "public"."aot_grants" AS aot_grants_row
-    WHERE aot_grants_row."actor" = $1::text
-    AND aot_grants_row."document" IS NOT NULL
-    AND aot_grants_row."org" = $2::text
-    AND aot_grants_row."archived_at" IS NULL
-    UNION ALL
-    SELECT incoming.v1::text COLLATE "C"
-    FROM unnest($3::text[], $4::text[]) AS incoming(v0, v1)
-    WHERE incoming.v0 = $1::text
-  ) AS allow_row("document")
+  SELECT DISTINCT aot_grants_row."document"
+  FROM "public"."aot_grants" AS aot_grants_row
+  WHERE aot_grants_row."document" IS NOT NULL
+  AND aot_grants_row."archived_at" IS NULL
+  AND aot_grants_row."actor" = $1::text
+  AND aot_grants_row."org" = $2::text
+  UNION ALL
+  SELECT DISTINCT emergency_row.v1
+  FROM unnest($3::text[], $4::text[]) AS emergency_row(v0, v1)
+  WHERE emergency_row.v0 = $1::text
 )

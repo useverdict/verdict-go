@@ -64,7 +64,7 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 	for _, tag := range slices.Sorted(maps.Keys(request.ContextUUIDTags)) {
 		key += fmt.Sprintf("/context-uuid:%q", tag)
 	}
-	if request.Mode != Proof {
+	{
 		action, hasAction := c.plan.BoundAction(request.Query)
 		hasAction = hasAction && !slices.Contains(request.Parameterized, 1)
 		for i, term := range request.Query.Terms {
@@ -190,7 +190,7 @@ func shape(request Request) string {
 	if actor := request.OuterActor; actor != nil {
 		fmt.Fprintf(&key, "/outer-actor:%q:%q:%q", actor.Reference, actor.Tag, actor.Physical)
 	}
-	fmt.Fprintf(&key, "/poly:%v/%d/%t/%d/%t", request.PolymorphicInputs, request.MaxStorageVariants, request.NativeArrayBinds, request.ContextIDs, request.NativeBindings)
+	fmt.Fprintf(&key, "/poly:%v/%t/%d/%t", request.PolymorphicInputs, request.NativeArrayBinds, request.ContextIDs, request.NativeBindings)
 	if projection := request.Projection; projection != nil {
 		fmt.Fprintf(&key, "/projection:%d:%q:%q", projection.Position, projection.Tag, projection.Physical)
 	}

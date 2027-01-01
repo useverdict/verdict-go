@@ -184,13 +184,8 @@ func literalGroup(branches [][]Goal, siblings []Goal) (Goal, bool) {
 		if len(branch) != 1 || branch[0].Negated || branch[0].Comparison != "=" {
 			return Goal{}, false
 		}
-		g := branch[0]
-		if _, ok := g.Left.(values.GroundTerm); ok {
-			g.Left, g.Right = g.Right, g.Left
-		}
-		v, variable := g.Left.(values.Variable)
-		lit, ground := g.Right.(values.GroundTerm)
-		if !variable || !ground || filter.Left != nil && (filter.Left != v || filter.Literals[0].Tag() != lit.Tag()) {
+		v, lit, ok := branch[0].LiteralEquality()
+		if !ok || filter.Left != nil && (filter.Left != v || filter.Literals[0].Tag() != lit.Tag()) {
 			return Goal{}, false
 		}
 		filter.Left = v
@@ -253,4 +248,14 @@ func variableOrder(goal Goal) []string {
 	}
 	visit(goal)
 	return order
+}
+
+// LiteralEquality extracts a variable and a ground value in either operand order.
+func (g Goal) LiteralEquality() (values.Variable, values.GroundTerm, bool) {
+	if _, ok := g.Left.(values.GroundTerm); ok {
+		g.Left, g.Right = g.Right, g.Left
+	}
+	v, variable := g.Left.(values.Variable)
+	l, ground := g.Right.(values.GroundTerm)
+	return v, l, variable && ground
 }

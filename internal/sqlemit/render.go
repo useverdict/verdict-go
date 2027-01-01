@@ -10,6 +10,7 @@ import (
 
 // Renderer keeps the SQL syntax separate from the planner's storage choices.
 type Renderer struct {
+	bindings         *bindings
 	SQLite           bool
 	MaxCompoundTerms int
 	hop              *sqlplan.Expr
@@ -87,7 +88,11 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		if r.SQLite {
 			prefix = "?"
 		}
-		return prefix + strconv.Itoa(x.Index)
+		index := x.Index
+		if r.bindings != nil {
+			index = r.bindings.number(index)
+		}
+		return prefix + strconv.Itoa(index)
 	case sqlplan.Table:
 		name := x.Name
 		if x.Data != nil {
@@ -108,7 +113,7 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 	case sqlplan.Recursive:
 		return r.recursive(x)
 	case sqlplan.With:
-		return r.with(x.Data.CTEs, true, " ") + r.Expr(x.Data.Args[0])
+		return r.with(x.Data.CTEs, x.Index == 1, " ") + r.Expr(x.Data.Args[0])
 	case sqlplan.Derived:
 		return r.derived(x)
 	case sqlplan.ArrayScan:
@@ -117,8 +122,6 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		return r.validate(x)
 	case sqlplan.ProofStepOp:
 		return r.proofStep(x.Data.Step)
-	case sqlplan.Path:
-		return r.pathQuery(x.Data.Path)
 	}
 	args := x.Data.Args
 	switch x.Op {
@@ -140,8 +143,14 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		return "COALESCE(" + r.list(args, ", ") + ")"
 	case sqlplan.ProofAppend:
 		return r.appendProof(args)
-	case sqlplan.ProofEntry:
-		return r.proofEntry(args)
+	case sqlplan.ProofGraph:
+		aggregate := "jsonb_agg(evidence.witness)"
+		goals := "jsonb_agg(proof_steps)"
+		if r.SQLite {
+			aggregate = "json_group_array(json(evidence.witness))"
+			goals = "json_group_array(proof_steps)"
+		}
+		return r.jsonFunction("array") + "(" + r.jsonFunction("array") + "((SELECT " + goals + " FROM " + r.Expr(args[0]) + "), (SELECT " + aggregate + " FROM (" + r.Expr(args[1]) + ") AS evidence)))"
 	}
 	left := r.Expr(args[0])
 	switch x.Op {
@@ -174,8 +183,6 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		return "EXISTS (" + left + ")"
 	case sqlplan.Identity:
 		return left + " LIKE 'identity:%'"
-	case sqlplan.ProofContains:
-		return r.containsProof(left, r.Expr(args[1]))
 	default:
 		panic("unexpected SQL expression " + strconv.Itoa(int(x.Op)))
 	}

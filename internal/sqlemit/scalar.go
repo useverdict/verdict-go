@@ -79,5 +79,5 @@ func storageGuard(value, physical string) string {
 	case "boolean":
 		valid += " AND " + value + " IN (0, 1)"
 	}
-	return "CASE WHEN " + value + " IS NULL OR (" + valid + ") THEN TRUE ELSE json_type('invalid ' || typeof(" + value + "), '$') END"
+	return "CASE WHEN " + valid + " OR " + value + " IS NULL THEN 1 ELSE json_type('!') END"
 }

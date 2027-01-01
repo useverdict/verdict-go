@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -212,5 +213,116 @@ func TestNamedSlotComposition(t *testing.T) {
 	second, err := compiler.SQL().IsAuthorized(verdict.Identity("User", "bob"), "read", resource, verdict.SQLOptions{StartParameter: first.NextParameter})
 	if err != nil || second.NextParameter != 3 {
 		t.Fatalf("second fragment: %+v %v", second, err)
+	}
+}
+
+func TestFilteredProofReplay(t *testing.T) {
+	db, cfg := fixture(t)
+	cfg.Program = `@database("sqlite")
+@table("edges", child: "text", parent: "text") declare parent(Document, Document);
+reach(x, y) if parent(x, y);
+reach(x, y) if reach(x, z) and parent(z, y) and x != y;`
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE edges(child TEXT, parent TEXT); INSERT INTO edges VALUES('a','b'),('b','c'),('c','a')"); err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := sqlite.NewSQLCompiler(sqlite.SQLCompilerConfig{Program: cfg.Program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"c", "a"} {
+		q := verdict.Query{Name: "reach", Terms: []verdict.Term{verdict.Identity("Document", "a"), verdict.Identity("Document", target)}}
+		result, err := client.Prove(t.Context(), q)
+		if err != nil || result.Result != (target == "c") {
+			t.Fatalf("%s: %+v %v", target, result, err)
+		}
+		stmt, err := compiler.Compile(q, verdict.CompileProof)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(stmt.SQL, "ancestry") || !strings.Contains(stmt.SQL, "proof_goals") {
+			t.Fatalf("expected goal-gated replay: %s", stmt.SQL)
+		}
+	}
+}
+
+func TestMutualProof(t *testing.T) {
+	db, cfg := fixture(t)
+	cfg.Program = `@database("sqlite")
+@table("edges", child: "text", parent: "text") declare edge(Document, Document);
+@table("roots", id: "text") declare root(Document);
+even(x) if root(x);
+odd(y) if even(x) and edge(x, y);
+even(y) if odd(x) and edge(x, y);`
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE roots(id TEXT); INSERT INTO roots VALUES('a'); CREATE TABLE edges(child TEXT, parent TEXT); INSERT INTO edges VALUES('a','b'),('b','c'),('c','b')"); err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	query := verdict.Query{Name: "even", Terms: []verdict.Term{verdict.Identity("Document", "c")}}
+	result, err := client.Prove(t.Context(), query)
+	if err != nil || !result.Result || result.Evidence == nil {
+		t.Fatalf("even(c): %+v %v", result, err)
+	}
+	var names []string
+	for _, step := range result.Evidence.Steps {
+		names = append(names, step.Fact.Name)
+	}
+	if !slices.Equal(names, []string{"root", "even", "edge", "odd", "edge", "even"}) {
+		t.Fatalf("unexpected proof: %v", names)
+	}
+	query.Name = "odd"
+	if result, err := client.Prove(t.Context(), query); err != nil || result.Result {
+		t.Fatalf("odd(c): %+v %v", result, err)
+	}
+}
+
+func TestContractedWalk(t *testing.T) {
+	db, cfg := fixture(t)
+	cfg.Program = `@database("sqlite")
+ @table("edges", child:"text", parent:"text") declare edge(Node,Node);
+ link(a,b) if edge(a,b);
+ link(a,c) if edge(a,b) and link(b,c);
+ reach(x,y) if edge(x,y);
+ reach(x,y) if link(x,z) and reach(z,y);`
+	if _, err := db.ExecContext(t.Context(), "CREATE TABLE edges(child TEXT, parent TEXT); INSERT INTO edges VALUES('a','b'),('b','c'),('c','b'),('d','e')"); err != nil {
+		t.Fatal(err)
+	}
+	compiler, err := sqlite.NewSQLCompiler(sqlite.SQLCompilerConfig{Program: cfg.Program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := verdict.Query{Name: "reach", Terms: []verdict.Term{verdict.Var("x"), verdict.Var("y")}}
+	stmt, err := compiler.Compile(q, verdict.CompileBindings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(stmt.SQL, `"link"(`) || strings.Count(stmt.SQL, "UNION") != 1 {
+		t.Errorf("nested closure: %s", stmt.SQL)
+	}
+	rows, err := db.QueryContext(t.Context(), stmt.SQL, stmt.Parameters...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var pairs []string
+	for rows.Next() {
+		var tagA, a, tagB, b string
+		if err := rows.Scan(&tagA, &a, &tagB, &b); err != nil {
+			t.Fatal(err)
+		}
+		pairs = append(pairs, a+b)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	slices.Sort(pairs)
+	if !slices.Equal(pairs, []string{"ab", "ac", "bb", "bc", "cb", "cc", "de"}) {
+		t.Fatal(pairs)
 	}
 }

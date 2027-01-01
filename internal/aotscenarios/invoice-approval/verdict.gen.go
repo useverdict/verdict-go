@@ -223,7 +223,7 @@ var templateSQL0 string
 //go:embed sql/query_returns_bigint.gen.sql
 var templateSQL1 string
 var templates = []aot.Template{
-	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "query:1", "query:2"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:1", "query:2", "query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query:0", "query:1"}, ComparisonValidation: false},
 }
 var tables = []aot.Table{
@@ -261,7 +261,7 @@ func (c client) MatchesBigint(ctx context.Context, inputUser uuid.UUID, inputInv
 		return false, err
 	}
 	_ = valueAmount
-	return aot.Check(ctx, c.db, templates[0], []any{aot.UUIDParameter(valueUser), valueInvoice, valueAmount})
+	return aot.Check(ctx, c.db, templates[0], []any{valueInvoice, valueAmount, aot.UUIDParameter(valueUser)})
 }
 func decodeReturnsBigintRow(rows aot.Rows) (int64, error) {
 	var zero int64

@@ -289,7 +289,7 @@ var templateSQL6 string
 var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:2", "query-tag:0", "query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query:2", "query-tag:0", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query-tag:0", "query:0", "query:2"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"query-tag:0", "query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL5), ParameterOrigins: []string{"query-tag:0", "query:0", "query-tag:1", "query:1"}, ComparisonValidation: false},
@@ -418,7 +418,7 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentView):
 		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(resourceID), "identity:" + kind, actorID})
 	case (kind == "ServiceAccount" || kind == "User") && (action == DocumentEdit):
-		return aot.Check(ctx, r.c.db, templates[2], []any{aot.UUIDParameter(resourceID), "identity:" + kind, actorID})
+		return aot.Check(ctx, r.c.db, templates[2], []any{"identity:" + kind, actorID, aot.UUIDParameter(resourceID)})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }

@@ -5,25 +5,23 @@ WITH filter_candidates(value) AS (
   SELECT value
   FROM unnest($1::text[]) AS candidate(value)
 )
-SELECT DISTINCT 'identity:Document'::text AS t0_tag, allow_row."document" AS t0_value
-FROM (
-  SELECT aot_grants_row."document"::text COLLATE "C"
-  FROM "public"."aot_grants" AS aot_grants_row
-  WHERE aot_grants_row."actor" = $2::text
-  AND EXISTS (
-    SELECT 1
-    FROM filter_candidates
-    WHERE aot_grants_row."document" COLLATE "C" = filter_candidates.value
-  )
-  AND aot_grants_row."org" = $3::text
-  AND aot_grants_row."archived_at" IS NULL
-  UNION ALL
-  SELECT incoming.v1::text COLLATE "C"
-  FROM unnest($4::text[], $5::text[]) AS incoming(v0, v1)
-  WHERE incoming.v0 = $2::text
-  AND EXISTS (
-    SELECT 1
-    FROM filter_candidates
-    WHERE incoming.v1 COLLATE "C" = filter_candidates.value
-  )
-) AS allow_row("document")
+SELECT 'identity:Document'::text AS t0_tag, grant_row."document" AS t0_value
+FROM "public"."aot_grants" AS grant_row
+WHERE grant_row."document" IS NOT NULL
+AND grant_row."archived_at" IS NULL
+AND grant_row."actor" = $2::text
+AND grant_row."org" = $3::text
+AND EXISTS (
+  SELECT 1
+  FROM filter_candidates
+  WHERE grant_row."document" COLLATE "C" = filter_candidates.value
+)
+UNION
+SELECT 'identity:Document'::text AS t0_tag, emergency_row.v1 AS t0_value
+FROM unnest($4::text[], $5::text[]) AS emergency_row(v0, v1)
+WHERE emergency_row.v0 = $2::text
+AND EXISTS (
+  SELECT 1
+  FROM filter_candidates
+  WHERE emergency_row.v1 COLLATE "C" = filter_candidates.value
+)

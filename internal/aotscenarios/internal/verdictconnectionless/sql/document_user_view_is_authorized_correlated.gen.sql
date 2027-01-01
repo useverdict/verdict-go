@@ -3,34 +3,27 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 (
-  SELECT verdict_outer.value IS NOT NULL
-  AND (
-    -- Shared: allow(subject, "view", document) if visible(subject, document)
-    EXISTS (
-      -- visible <- (container <- team_grant and team_document)
+  SELECT (verdict_outer.value IS NOT NULL
+    AND EXISTS (
+      -- Shared: allow(subject, "view", document) if visible(subject, document)
       SELECT 1
-      FROM (
-        SELECT poly_team_grants_row."container"
-        FROM "public"."poly_team_grants" AS poly_team_grants_row
-        WHERE poly_team_grants_row."subject" = $1::uuid
-        AND poly_team_grants_row."container" IS NOT NULL
-      ) AS container_row("group")
-      JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = container_row."group"
-      WHERE team_document_row."document" = verdict_outer.value
-    )
-    OR EXISTS (
-      -- visible <- (container <- workspace_grant and workspace_document)
-      SELECT 1
-      FROM (
-        SELECT poly_workspace_grants_row."container"::text COLLATE "C"
-        FROM "public"."poly_workspace_grants" AS poly_workspace_grants_row
-        WHERE poly_workspace_grants_row."subject" = $1::uuid
-        AND poly_workspace_grants_row."container" IS NOT NULL
-      ) AS container_row_2("group")
-      JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = container_row_2."group"
-      WHERE workspace_document_row."document" = verdict_outer.value
-    )
-  )
+      WHERE ((EXISTS (
+            -- visible <- (team_document and container <- team_grant)
+            SELECT 1
+            FROM "public"."poly_team_documents" AS poly_team_documents_row
+            JOIN "public"."poly_team_grants" AS poly_team_grants_row ON poly_team_grants_row."container" = poly_team_documents_row."container"
+            WHERE poly_team_documents_row."document" = verdict_outer.value
+            AND poly_team_grants_row."subject" = $1::uuid
+          )
+          OR EXISTS (
+            -- visible <- (workspace_document and container <- workspace_grant)
+            SELECT 1
+            FROM "public"."poly_workspace_documents" AS poly_workspace_documents_row
+            JOIN "public"."poly_workspace_grants" AS poly_workspace_grants_row_2 ON poly_workspace_grants_row_2."container" COLLATE "C" = poly_workspace_documents_row."container"
+            WHERE poly_workspace_documents_row."document" = verdict_outer.value
+            AND poly_workspace_grants_row_2."subject" = $1::uuid
+          )))
+    ))
   FROM (
     SELECT "verdict_aot_outer"."verdict_aot_input" AS value
   ) AS verdict_outer

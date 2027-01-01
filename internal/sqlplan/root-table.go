@@ -107,14 +107,13 @@ func (root *RootTable) keyPosition(source language.Source, tag, physical string)
 	return 0, false
 }
 
-func (r *planner) elideRootSource(relation engine.Relation, source language.Source) bool {
+func (r *planner) elideRootSource(source language.Source, inputs []termSQL) bool {
 	outer := r.request.Outer
 	if outer == nil || outer.RootTable == nil || source.PrimaryKey == "" {
 		return false
 	}
 	i, ok := outer.RootTable.keyPosition(source, outer.Tag, outer.Physical)
-	demand := r.demands[relation]
-	return ok && len(demand) > i && demand[i].Query == outer.Position+1
+	return ok && inputs[i].native == r.outerTerm().native
 }
 
 var fragmentIdentifier = regexp.MustCompile(`^[\p{L}_][\p{L}\p{M}\p{N}_$]*$`)

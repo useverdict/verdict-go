@@ -12,11 +12,11 @@ type SqlPlan struct {
 }
 
 type CTE struct {
-	Name                        string
-	Columns                     []string
-	Body                        Expr
-	InlineHint, Quoted, Compact bool
-	Label                       string
+	Name                                      string
+	Columns                                   []string
+	Body                                      Expr
+	InlineHint, Quoted, Compact, Materialized bool
+	Label                                     string
 }
 
 type Op uint8
@@ -66,11 +66,9 @@ const (
 	ArrayScan
 	Candidate
 	Validate
-	ProofEntry
+	ProofGraph
 	ProofStepOp
 	ProofAppend
-	ProofContains
-	Path
 )
 
 type Expr struct {
@@ -87,7 +85,6 @@ type Operands struct {
 	Columns, Notes []string
 	CTEs           []CTE
 	Step           *ProofStep
-	Path           *PathQuery
 }
 
 type SelectBlock struct {
@@ -96,6 +93,7 @@ type SelectBlock struct {
 	Tests             []Expr
 	Distinct, Barrier bool
 	Limit             int
+	Order             Expr
 }
 
 type Join struct {
@@ -159,7 +157,6 @@ func scan(projection []Expr, source Expr, tests ...Expr) Expr {
 	return selectBlock(projection, from, tests)
 }
 func probe(source Expr, tests ...Expr) Expr { return scan([]Expr{one}, source, tests...) }
-func outerValue(name string) Expr           { return group(scan([]Expr{col("", "value")}, table(name, ""))) }
 func compound(all bool, arms ...Expr) Expr {
 	if len(arms) == 1 {
 		return arms[0]
@@ -181,9 +178,4 @@ type ProofStep struct {
 	Terms          []ProofTerm
 	Rule, Children int
 	Bindings       []ProofBinding
-}
-type PathQuery struct {
-	Nodes, Grants, Admitted, Distances, Ranks, Recovery     string
-	Node, Guard, Edge, Child, Parent, ChildText, ParentText Expr
-	GrantRows                                               []Expr
 }

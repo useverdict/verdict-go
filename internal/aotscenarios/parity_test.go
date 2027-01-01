@@ -496,7 +496,7 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					t.Fatalf("unexpected IsAuthorizedSQL binds: %v %v", fragment.ParameterOrigins, fragment.Parameters)
 				}
 				if fragment.PhysicalType != "uuid" ||
-					!strings.Contains(baseline.SQL, " AND NOT EXISTS (") ||
+					!strings.Contains(baseline.SQL, "NOT EXISTS (SELECT 1 FROM \"public\".\"suspended_users\"") ||
 					!strings.Contains(baseline.SQL, `"active_users"`) ||
 					strings.Contains(baseline.SQL, "WITH ") {
 					t.Fatalf("expected actor gates and native UUID probes: %s", baseline.SQL)
@@ -505,8 +505,8 @@ func TestGeneratedRoleLineageParity(t *testing.T) {
 					if strings.Contains(baseline.SQL, "SELECT DISTINCT") ||
 						strings.Contains(baseline.SQL, "root.t2_value = verdict_outer.value") ||
 						strings.Contains(baseline.SQL, "verdict_outer.value = verdict_outer.value") ||
-						strings.Count(baseline.SQL, `"descendant_id" = verdict_outer.value`) < 2 {
-						t.Fatalf("expected one resource lookup per lineage branch: %s", baseline.SQL)
+						strings.Count(baseline.SQL, `"descendant_id" = verdict_outer.value`) != 1 {
+						t.Fatalf("expected one shared lineage lookup: %s", baseline.SQL)
 					}
 				} else {
 					if strings.Count(baseline.SQL, "SELECT DISTINCT") != 1 ||
@@ -792,7 +792,9 @@ func TestGeneratedSQLFiles(t *testing.T) {
 		t.Fatalf("expected both typed container branches in the User query:\n%s", mono)
 	}
 	compact := read(t, "internal/verdictcompact/sql/query_documents.gen.sql")
-	if !strings.Contains(compact, "t1_tag") || !strings.Contains(compact, "subject (ServiceAccount or User) type") {
+	if !strings.Contains(compact, "t0_tag") || !strings.Contains(compact, "subject (ServiceAccount or User) type") ||
+		!strings.Contains(compact, "'identity:ServiceAccount'::text = $1::text") ||
+		!strings.Contains(compact, "'identity:User'::text = $1::text") {
 		t.Fatalf("expected a tagged shared template:\n%s", compact)
 	}
 }
@@ -839,9 +841,9 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 	}
 	const roles = "internal/verdictroles/sql/item_view_"
 	check(roles+"is_authorized.gen.sql",
-		`(?m)^ {4}-- Actor gate: is_active\n {4}SELECT`,
-		`(?m)^ {4}-- Actor gate: deny[^\n]+\n {4}-- Suspended users[^\n]+\n {4}-- Actor gate: @table\("suspended_users"\) declare is_suspended\(User\)\n {4}SELECT`,
-		`UNION ALL\n +-- has_role[^\n]+\[member_role: "lead" \| "member"\]\n +-- Team shares[^\n]+\n +SELECT`,
+		`-- allow <- \(is_active and belongs_to\)\n +-- Active users[^\n]+\n +SELECT DISTINCT[^\n]+\n +FROM "public"\."active_users"`,
+		`NOT EXISTS \(\n +-- deny <- is_suspended\n +-- Suspended users[^\n]+\n +SELECT 1\n +FROM "public"\."suspended_users"`,
+		`OR EXISTS \(\n +-- has_role[^\n]+\[member_role: "lead" \| "member"\]\n +-- Team shares[^\n]+\n +SELECT`,
 	)
 	for _, file := range []string{roles + "authorize.gen.sql", roles + "is_authorized_correlated.gen.sql"} {
 		check(file,
@@ -854,19 +856,19 @@ func TestGeneratedProvenanceLandmarks(t *testing.T) {
 		}
 	}
 	check(roles+"enumerate.gen.sql",
-		`(?m)^-- Shared predicate: has_team_role/3\n"?\w+"?\([^\n]+\n +-- @table\("team_roles"\) declare has_team_role\(User, string, Team\)\n +SELECT`,
+		`-- has_role <- \(shared_with_team and has_team_role\)[^\n]+\n +-- Team shares[^\n]+\n +SELECT 1\n +FROM [^\n]+\n +JOIN "public"\."team_roles"`,
 	)
 	check("internal/verdictrecursive/sql/folder_descend_filter.gen.sql",
-		`(?m)^-- Recursive predicate: folder_access/2\n"?\w+"?\(`,
-		`-- Recursive seed: folder_access[^\n]+\n +-- Recursive seed: @table\("aot_folders"\) declare folder_grant[^\n]+\n +SELECT`,
-		`-- Recursive step: folder_access[^\n]+\n +SELECT`,
+		`(?m)^verdict_walk\(candidate, node\) AS \(\n +SELECT filter_candidates.native`,
+		`-- allow\("descend"\) <- folder_access <- folder_grant\nSELECT DISTINCT[^\n]+\nFROM verdict_walk[^\n]+\nJOIN "public"\."aot_folders"`,
+		`-- Recursive step: @table\("aot_folder_edges"\) declare folder_parent[^\n]+\n +SELECT`,
 	)
 	check("internal/verdictcontext/sql/organization_access_authorize.gen.sql",
 		`-- @context declare has_session_role\(User, string, Organization\)\n +SELECT`,
 	)
 	check("sqlc/queries/list.gen.sql",
-		`(?m)^WHERE \(\n {2}-- allow\("read"\) <- document_grant\s*\n`,
-		`-- A document grant applies within its organization\.\n {2}"d"\."id" IN \(\n {4}SELECT`,
+		`(?m)^WHERE \(\n {2}"d"\."id" IN \(\n {4}-- allow\("read"\) <- document_grant\s*\n`,
+		`-- A document grant applies within its organization\.\n {4}SELECT DISTINCT`,
 	)
 }
 

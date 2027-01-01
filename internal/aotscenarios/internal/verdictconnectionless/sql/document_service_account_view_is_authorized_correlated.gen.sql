@@ -3,18 +3,14 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 (
-  SELECT verdict_outer.value IS NOT NULL
-  AND (EXISTS (
-      -- allow("view") <- (visible <- (container <- service_grant and workspace_document))
+  SELECT (verdict_outer.value IS NOT NULL
+    AND EXISTS (
+      -- visible <- (container <- service_grant and workspace_document)
       SELECT 1
-      FROM (
-        SELECT poly_service_grants_row."container"::text COLLATE "C"
-        FROM "public"."poly_service_grants" AS poly_service_grants_row
-        WHERE poly_service_grants_row."subject" = $1::text
-        AND poly_service_grants_row."container" IS NOT NULL
-      ) AS container_row("group")
-      JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = container_row."group"
-      WHERE workspace_document_row."document" = verdict_outer.value
+      FROM "public"."poly_service_grants" AS poly_service_grants_row_2
+      JOIN "public"."poly_workspace_documents" AS poly_workspace_documents_row ON poly_workspace_documents_row."container" COLLATE "C" = poly_service_grants_row_2."container"
+      WHERE poly_service_grants_row_2."subject" = $1::text
+      AND poly_workspace_documents_row."document" = verdict_outer.value
     ))
   FROM (
     SELECT "verdict_aot_outer"."verdict_aot_input" AS value

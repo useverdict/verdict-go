@@ -24,7 +24,6 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/jackc/pgx/v5/stdlib"
 	"useverdict.dev/go/verdict"
-	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	verdictpgx "useverdict.dev/go/verdict/pgx"
 	"useverdict.dev/go/verdict/sqlgen"
@@ -302,12 +301,13 @@ type SemanticBundle struct {
 }
 
 type OperationResult struct {
-	Steps  []GroundFact    `json:"steps,omitempty"`
-	Kind   string          `json:"kind"`
-	Reason string          `json:"reason,omitempty"`
-	Value  *bool           `json:"value,omitempty"`
-	Values []GroundValue   `json:"values,omitempty"`
-	Tuples [][]GroundValue `json:"tuples,omitempty"`
+	Witness string          `json:"witness,omitempty"`
+	Steps   []GroundFact    `json:"steps,omitempty"`
+	Kind    string          `json:"kind"`
+	Reason  string          `json:"reason,omitempty"`
+	Value   *bool           `json:"value,omitempty"`
+	Values  []GroundValue   `json:"values,omitempty"`
+	Tuples  [][]GroundValue `json:"tuples,omitempty"`
 }
 
 // MarshalJSON ensures empty slices encode as [] rather than omitted or null.
@@ -901,22 +901,9 @@ func (w *Worker) EvaluateBundle(ctx context.Context, bundle SemanticBundle) ([]R
 		inlineGen = gen
 	}
 
-	var proofPlan *engine.Plan
-	if inlineGen == nil {
-		for _, req := range bundle.Requests {
-			if !slices.ContainsFunc(req.Operations, func(op BundleOperation) bool { return op.Kind == "prove" }) {
-				continue
-			}
-			proofPlan, err = engine.Build(program, authorization, 0)
-			if err != nil {
-				return nil, &WorkerError{Code: "COMPILE_ERROR", Message: err.Error()}
-			}
-			break
-		}
-	}
 	results := make([]RequestResult, 0, len(bundle.Requests))
 	for _, req := range bundle.Requests {
-		reqResult, execErr := w.executeRequest(ctx, client, queries, inlineGen, bundle, req, proofPlan)
+		reqResult, execErr := w.executeRequest(ctx, client, queries, inlineGen, bundle, req)
 		if execErr != nil {
 			return nil, &WorkerError{
 				Code:    "EXECUTION_ERROR",
@@ -1035,6 +1022,11 @@ type queryClient interface {
 	Prove(context.Context, verdict.Query, ...verdict.CallOption) (verdict.ProofResult, error)
 }
 
+// Authorization supplies its own derived predicate, including the deny override.
+func syntheticAuthorization(bundle SemanticBundle, pred PredicateDecl) bool {
+	return pred.Name == "authorize" && len(pred.ArgTypes) == 3 && len(bundle.Rules.Allows)+len(bundle.Rules.Denies) > 0
+}
+
 func usesAuthorization(bundle SemanticBundle, program language.Program) bool {
 	if program.Profile != "" {
 		return program.Profile == "authorization"
@@ -1064,7 +1056,7 @@ func (w *Worker) executeRequest(
 	inlineGen *sqlgen.Generator,
 	bundle SemanticBundle,
 	req BundleRequest,
-	proofPlan *engine.Plan,
+
 ) (RequestResult, error) {
 	runtimeBindings, err := toVerdictRuntimeBindings(req.RuntimeBindings)
 	if err != nil {
@@ -1096,11 +1088,7 @@ func (w *Worker) executeRequest(
 		var res OperationResult
 		var err error
 		if op.Kind == "prove" {
-			if inlineGen != nil {
-				res = OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}
-			} else {
-				res, err = executeProof(ctx, queries, proofPlan, bundle, op, callOpts)
-			}
+			res, err = executeProof(ctx, queries, bundle, op, callOpts)
 		} else if op.Kind == "query" {
 			res, err = w.executeQuery(ctx, queries, op, callOpts)
 		} else if client == nil {
@@ -1131,22 +1119,31 @@ func (w *Worker) executeRequest(
 	return RequestResult{ID: req.ID, Operations: outputs}, nil
 }
 
-func executeProof(ctx context.Context, client queryClient, plan *engine.Plan, bundle SemanticBundle, op BundleOperation, opts []verdict.CallOption) (OperationResult, error) {
+func proofQuery(op BundleOperation) (verdict.Query, error) {
 	q := verdict.Query{Name: op.Predicate}
 	for _, v := range op.Terms {
 		term, err := toVerdictGroundTerm(v)
 		if err != nil {
-			return OperationResult{}, err
+			return verdict.Query{}, err
 		}
 		q.Terms = append(q.Terms, term)
 	}
-	if !plan.PositiveProof(engine.Of(q)) {
-		return OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}, nil
+	return q, nil
+}
+
+func executeProof(ctx context.Context, client queryClient, bundle SemanticBundle, op BundleOperation, opts []verdict.CallOption) (OperationResult, error) {
+	q, err := proofQuery(op)
+	if err != nil {
+		return OperationResult{}, err
 	}
 	proof, err := client.Prove(ctx, q, opts...)
 	if err != nil {
 		return OperationResult{}, err
 	}
+	return proofResult(bundle, proof)
+}
+
+func proofResult(bundle SemanticBundle, proof verdict.ProofResult) (OperationResult, error) {
 	result := OperationResult{Kind: "proof", Value: &proof.Result, Steps: []GroundFact{}}
 	if proof.Evidence != nil {
 		for _, step := range proof.Evidence.Steps {
@@ -1725,7 +1722,7 @@ func PrepareLevel2(bundle SemanticBundle) (PreparedLevel2, *WorkerError) {
 	policyVd := strings.TrimRight(bundle.RenderedPolicyVd, "\n") + "\n"
 	var extraLines []string
 	for _, pred := range bundle.Declarations.Predicates {
-		if pred.Kind != "derived" || definedDerived[pred.Name] {
+		if pred.Kind != "derived" || definedDerived[pred.Name] || syntheticAuthorization(bundle, pred) {
 			continue
 		}
 		if hasPredicateDeclaration(policyVd, pred.Name) {
@@ -2001,7 +1998,7 @@ func synthesizeLevel1(bundle SemanticBundle, isSQLite bool) (SynthesizedLevel1, 
 
 	hasDecls := false
 	for _, pred := range bundle.Declarations.Predicates {
-		isEmptyDerived := pred.Kind == "derived" && !definedDerived[pred.Name]
+		isEmptyDerived := pred.Kind == "derived" && !definedDerived[pred.Name] && !syntheticAuthorization(bundle, pred)
 		if pred.Kind != "fact" && !isEmptyDerived {
 			continue
 		}

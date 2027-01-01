@@ -23,6 +23,7 @@ import (
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/codegen"
 	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/proof"
 )
 
 // AOTBatchResult holds the evaluated WorkerResponses for one verdict-gen sql_variants mode.
@@ -210,7 +211,8 @@ func evaluateEmptyAOTBundle(req WorkerRequest) (WorkerResponse, *WorkerError) {
 			var value OperationResult
 			switch op.Kind {
 			case "prove":
-				value = OperationResult{Kind: "unsupported", Reason: "prove-unsupported"}
+				denied := false
+				value = OperationResult{Kind: "proof", Value: &denied, Steps: []GroundFact{}}
 			case "authorize":
 				value = boolResult(false)
 			case "enumerate", "filter", "sql.exists", "sql.enumerate":
@@ -467,6 +469,11 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 		return nil, err
 	}
 	runnerSrc := generateAOTRunnerMain(validItems, modes, driver, parsedByKey)
+	proofSource, err := compileAOTProofs(validItems)
+	if err != nil {
+		return nil, err
+	}
+	runnerSrc += proofSource
 	if err := os.WriteFile(filepath.Join(tmpDir, "main.go"), []byte(runnerSrc), 0o644); err != nil {
 		return nil, err
 	}
@@ -520,6 +527,9 @@ func EvaluateAOTBatchWithDriver(ctx context.Context, dsn string, requests []Work
 			resp, ok := modeMap[item.ReqIndex]
 			if !ok {
 				return nil, fmt.Errorf("missing AOT runner output for mode=%s reqIndex=%d", mode, item.ReqIndex)
+			}
+			if err := decodeAOTProofs(item.Request.Bundle, resp); err != nil {
+				return nil, err
 			}
 			results[mIdx].Responses[item.ReqIndex] = resp
 		}
@@ -1211,7 +1221,7 @@ func emitBundleModeRunner(b *bytes.Buffer, pkgName string, item aotBundleItem, p
 	emitAOTFilterSwitch(b, p, item)
 
 	// sql.exists
-	b.WriteString("case \"prove\": res=OperationResult{Kind:\"unsupported\",Reason:\"prove-unsupported\"}\n")
+	b.WriteString("case \"prove\": res,err=runProof(ctx,db,proofs[item.ReqIndex][req.ID][op.ID])\n")
 	b.WriteString("case \"sql.exists\": if op.Mode!=\"\" {res=OperationResult{Kind:\"unsupported\",Reason:\"paired-exists-unsupported\"};break}\n")
 	emitAOTSQLExistsSwitch(b, p, item)
 
@@ -1540,6 +1550,9 @@ func execSQL(ctx context.Context, db driverDB, sqlText string, args ...any) erro
 	return err
 }
 
+func queryProof(ctx context.Context,db driverDB,sqlText string,args ...any)(pgx.Rows,error){
+ return db.Query(ctx,sqlText,args...)
+}
 func queryTypedColumnValues(ctx context.Context, db driverDB, logicalType, sqlText string, args ...any) ([]GroundValue, error) {
 	rows, err := db.Query(ctx, sqlText, args...)
 	if err != nil { return nil, err }
@@ -1581,6 +1594,10 @@ func execSQL(ctx context.Context, db driverDB, sqlText string, args ...any) erro
 	return err
 }
 
+func queryProof(ctx context.Context,db driverDB,sqlText string,args ...any)(*sql.Rows,error){
+ recordQuery(ctx,sqlText,args)
+ return db.QueryContext(ctx,sqlText,args...)
+}
 func queryTypedColumnValues(ctx context.Context, db driverDB, logicalType, sqlText string, args ...any) ([]GroundValue, error) {
 	rows, err := db.QueryContext(ctx, sqlText, args...)
 	if err != nil { return nil, err }
@@ -1733,6 +1750,7 @@ type aotRunnerInput struct {
 	Items []aotRunnerBundleInput ` + "`json:\"items\"`" + `
 }
 type OperationResult struct {
+ Witness string ` + "`json:\"witness,omitempty\"`" + `
  Reason string ` + "`json:\"reason,omitempty\"`" + `
 	Kind   string          ` + "`json:\"kind\"`" + `
 	Value  *bool           ` + "`json:\"value,omitempty\"`" + `
@@ -1743,6 +1761,8 @@ func (r OperationResult) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
  case "unsupported":
  return json.Marshal(map[string]string{"kind":r.Kind,"reason":r.Reason})
+ case "proof":
+  return json.Marshal(map[string]any{"kind":"proof","value":r.Value,"witness":r.Witness})
  case "boolean":
 		v := false
 		if r.Value != nil { v = *r.Value }
@@ -2086,3 +2106,100 @@ func main() {
 	if err := os.WriteFile(os.Args[2], outBytes, 0o644); err != nil { fmt.Fprintln(os.Stderr, err); os.Exit(1) }
 }
 `
+
+// Compile each bound proof before building the generated client. The runner
+// executes the prepared statement and returns its witness for SDK decoding.
+func compileAOTProofs(items []aotBundleItem) (string, error) {
+	var b strings.Builder
+	b.WriteString(`
+type proofStatement struct { sql string; args []any }
+var proofs = map[int]map[string]map[string]proofStatement{
+`)
+	for _, item := range items {
+		var compiler *verdict.SQLCompiler
+		fmt.Fprintf(&b, "%d:{\n", item.ReqIndex)
+		for _, req := range item.Request.Bundle.Requests {
+			fmt.Fprintf(&b, "%q:{\n", req.ID)
+			for _, op := range req.Operations {
+				if op.Kind != "prove" {
+					continue
+				}
+				if compiler == nil {
+					var err error
+					compiler, err = verdict.NewSQLCompiler(verdict.SQLCompilerConfig{Program: item.PolicyVd, UseSearchPath: true, Authorization: len(item.Request.Bundle.Rules.Allows)+len(item.Request.Bundle.Rules.Denies) > 0})
+					if err != nil {
+						return "", err
+					}
+				}
+				query, err := proofQuery(op)
+				if err != nil {
+					return "", err
+				}
+				bindings, err := toVerdictRuntimeBindings(req.RuntimeBindings)
+				if err != nil {
+					return "", err
+				}
+				facts, err := toVerdictContextFacts(req.ContextFacts)
+				if err != nil {
+					return "", err
+				}
+				stmt, err := compiler.Compile(query, verdict.CompileProof, verdict.WithRuntimeBindings(bindings), verdict.WithContextFacts(facts))
+				if err != nil {
+					return "", err
+				}
+				fmt.Fprintf(&b, "%q:{sql:%q,args:%#v},\n", op.ID, stmt.SQL, stmt.Parameters)
+			}
+			b.WriteString("},\n")
+		}
+		b.WriteString("},\n")
+	}
+	b.WriteString(`}
+func runProof(ctx context.Context,db driverDB,stmt proofStatement)(OperationResult,error){
+ rows,err:=queryProof(ctx,db,stmt.sql,stmt.args...)
+ if err!=nil{return OperationResult{},err}
+ defer rows.Close()
+ value:=rows.Next()
+ result:=OperationResult{Kind:"proof",Value:&value}
+ if value {
+  var raw any
+  if err:=rows.Scan(&raw);err!=nil{return result,err}
+  switch v:=raw.(type) {
+  case bool:value=v
+  case string:result.Witness=v
+  case []byte:result.Witness=string(v)
+  default:return result,fmt.Errorf("unexpected proof result %T",raw)
+  }
+ }
+ return result,rows.Err()
+}
+`)
+	return b.String(), nil
+}
+
+func decodeAOTProofs(bundle SemanticBundle, response WorkerResponse) error {
+	for _, req := range response.Requests {
+		for i, op := range req.Operations {
+			if op.Result.Kind != "proof" {
+				continue
+			}
+			result := verdict.ProofResult{Result: *op.Result.Value}
+			if op.Result.Witness != "" {
+				steps, err := proof.Decode(op.Result.Witness)
+				var evidence verdict.ProofEvidence
+				for _, step := range steps {
+					evidence.Steps = append(evidence.Steps, verdict.ProofStep(step))
+				}
+				if err != nil {
+					return err
+				}
+				result.Evidence = &evidence
+			}
+			converted, err := proofResult(bundle, result)
+			if err != nil {
+				return err
+			}
+			req.Operations[i].Result = converted
+		}
+	}
+	return nil
+}

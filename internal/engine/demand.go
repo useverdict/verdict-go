@@ -124,7 +124,14 @@ func (p *Plan) SelectAction(definitions []*Definition, root Relation, action val
 			selected := *definition
 			selected.Clauses = slices.DeleteFunc(slices.Clone(definition.Clauses), func(clause Clause) bool {
 				head, literal := clause.Head.Terms[1].(values.GroundTerm)
-				return literal && head != action
+				if literal {
+					return head != action
+				}
+				variable, ok := clause.Head.Terms[1].(values.Variable)
+				return ok && slices.ContainsFunc(clause.Equalities, func(a Assignment) bool {
+					value, constant := a.Term.(values.GroundTerm)
+					return a.Name == variable.Name && constant && value != action
+				})
 			})
 			selected.Facts = slices.DeleteFunc(slices.Clone(definition.Facts), func(fact values.Fact) bool {
 				return fact.Terms[1] != action
@@ -139,47 +146,15 @@ func (p *Plan) SelectAction(definitions []*Definition, root Relation, action val
 	if !changed {
 		return definitions
 	}
-	reached := make(map[Relation]bool)
-	var visit func(Relation)
-	visit = func(id Relation) {
-		if reached[id] {
-			return
-		}
-		reached[id] = true
-		for _, clause := range byRelation[id].Clauses {
-			for _, join := range clause.Joins {
-				visit(join.Relation)
-			}
-			for _, test := range clause.Tests {
-				if test.Goal.Comparison == "" {
-					visit(test.Relation)
-				}
-			}
-		}
-	}
-	visit(root)
-	selected := make([]*Definition, 0, len(reached))
-	for _, definition := range definitions {
-		if reached[definition.Relation] {
-			selected = append(selected, byRelation[definition.Relation])
-		}
-	}
-	return selected
+	return dependencies(definitions, byRelation, root)
 }
 
 // RelationUses counts positive and negative consumers, including recursive steps.
 func RelationUses(definitions []*Definition) map[Relation]int {
 	uses := make(map[Relation]int)
 	for _, definition := range definitions {
-		for _, clause := range definition.Clauses {
-			for _, join := range clause.Joins {
-				uses[join.Relation]++
-			}
-			for _, test := range clause.Tests {
-				if test.Goal.Comparison == "" {
-					uses[test.Relation]++
-				}
-			}
+		for input := range definition.inputs() {
+			uses[*input]++
 		}
 	}
 	return uses
@@ -212,14 +187,40 @@ type demandGroup struct {
 // SpecializeDemands selects producers for each distinct call demand. Recursive
 // definitions and predicates with too many demand signatures use a merged scan.
 func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand, map[Relation]Walk) {
+	return p.specialize(definitions, root, input, false)
+}
+
+// ProofDemands retains fact joins so witnesses identify every premise.
+func (p *Plan) ProofDemands(definitions []*Definition, root Relation, input []Demand) ([]*Definition, map[Relation][]Demand) {
+	defs, demands, _ := p.specialize(definitions, root, input, true)
+	return defs, demands
+}
+
+func (p *Plan) specialize(definitions []*Definition, root Relation, input []Demand, proof bool) ([]*Definition, map[Relation][]Demand, map[Relation]Walk) {
 	walks := make(map[Relation]Walk)
 	demands := make(map[Relation][]Demand)
 	calls := map[Relation][]demandCall{root: {{input: input}}}
 	selected := make([]*Definition, 0, len(definitions))
-	for _, definition := range slices.Backward(definitions) {
+	for index, definition := range slices.Backward(definitions) {
 		id := definition.Relation
-		for i, group := range groupDemands(calls[id], definition.Recursive) {
-			view := p.selectDemand(definition, group.input)
+		if members := definition.Component; len(members) != 0 {
+			// A demand on one member cannot restrict another member's seeds.
+			// Retain the whole group and specialize only its external inputs.
+			if id == members[len(members)-1] && slices.ContainsFunc(members, func(member Relation) bool { return len(calls[member]) > 0 }) {
+				for _, original := range slices.Backward(definitions[index+1-len(members) : index+1]) {
+					view := *original
+					view.Clauses = slices.Clone(original.Clauses)
+					p.collectCallDemands(&view, nil, calls)
+					selected = append(selected, &view)
+				}
+			}
+			continue
+		}
+		for i, group := range groupDemands(calls[id], definition.Recursive || len(definition.Clauses)+len(definition.Facts) == 0 && len(definition.Sources)+len(definition.Context) > 1) {
+			if definition.Recursive {
+				definition = p.recursiveVariant(definition, group.input)
+			}
+			view := p.selectDemand(definition, group.input, proof)
 			if i != 0 {
 				view.Relation.variant = i
 				for _, target := range group.targets {
@@ -229,9 +230,11 @@ func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input
 			demand := group.input
 			if view.Recursive {
 				if step, ok := view.LinearStep(); ok {
-					walks[id] = Walk{LinearStep: step, Start: demand[step.Moving]}
+					walks[id] = Walk{Moving: step.Moving, Query: demand[step.Moving].Query}
 					demand = slices.Clone(demand)
 					demand[step.Moving] = Demand{}
+				} else if proof {
+					demand = invariantDemands(view, demand)
 				} else {
 					demand = nil
 				}
@@ -241,15 +244,29 @@ func (p *Plan) SpecializeDemands(definitions []*Definition, root Relation, input
 			selected = append(selected, view)
 		}
 	}
-	// Resolve walk edges after their call sites have been assigned variants.
-	for _, view := range selected {
-		if walk, ok := walks[view.Relation]; ok {
-			walk.LinearStep, _ = view.LinearStep()
-			walks[view.Relation] = walk
-		}
-	}
 	slices.Reverse(selected)
 	return selected, demands, walks
+}
+
+// Only positions passed through by every recursive rule may restrict seeds.
+func invariantDemands(def *Definition, input []Demand) []Demand {
+	result := slices.Clone(input)
+	for _, clause := range def.Clauses {
+		if !clause.Recursive {
+			continue
+		}
+		for _, join := range clause.Joins {
+			if !join.Self {
+				continue
+			}
+			for i, term := range join.Terms {
+				if term != clause.Head.Terms[i] {
+					result[i] = Demand{}
+				}
+			}
+		}
+	}
+	return result
 }
 
 func groupDemands(calls []demandCall, recursive bool) []demandGroup {
@@ -305,27 +322,25 @@ func sameDemand(a, b Demand) bool {
 func (p *Plan) collectCallDemands(view *Definition, demand []Demand, calls map[Relation][]demandCall) {
 	for i := range view.Clauses {
 		clause := &view.Clauses[i]
-		clause.Joins = slices.Clone(clause.Joins)
-		clause.Tests = slices.Clone(clause.Tests)
+		clause.cloneCalls()
 		bound := clauseDemands(*clause, demand)
-		for j := range clause.Joins {
-			join := &clause.Joins[j]
+		// Assign variants to positive calls before antijoins.
+		for i := range clause.Joins {
+			join := &clause.Joins[i]
 			if !join.Self {
-				id := join.Relation
-				calls[id] = append(calls[id], demandCall{&join.Relation, p.callDemand(join.Terms, bound)})
+				calls[join.Relation] = append(calls[join.Relation], demandCall{&join.Relation, p.callDemand(join.Terms, bound)})
 			}
 		}
-		for j := range clause.Tests {
-			test := &clause.Tests[j]
+		for i := range clause.Tests {
+			test := &clause.Tests[i]
 			if test.Goal.Comparison == "" {
-				id := test.Relation
-				calls[id] = append(calls[id], demandCall{&test.Relation, p.callDemand(test.Goal.Atom.Terms, bound)})
+				calls[test.Relation] = append(calls[test.Relation], demandCall{&test.Relation, p.callDemand(test.Goal.Atom.Terms, bound)})
 			}
 		}
 	}
 }
 
-func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition {
+func (p *Plan) selectDemand(definition *Definition, demand []Demand, proof bool) *Definition {
 	view := *definition
 	view.Clauses = nil
 	for _, clause := range definition.Clauses {
@@ -350,7 +365,11 @@ func (p *Plan) selectDemand(definition *Definition, demand []Demand) *Definition
 				view.Clauses = slices.Clone(definition.Clauses)
 				return &view
 			}
-			view.Clauses = append(view.Clauses, p.foldFacts(clause, demand)...)
+			if proof {
+				view.Clauses = append(view.Clauses, clause)
+			} else {
+				view.Clauses = append(view.Clauses, p.foldFacts(clause, demand)...)
+			}
 		}
 	}
 	view.Recursive = false
@@ -446,4 +465,53 @@ func mergeLiterals(a, b []values.GroundTerm) []values.GroundTerm {
 		}
 	}
 	return result
+}
+
+// A recursive call may change a value while preserving its logical type.
+// Restrict producers only when every matching step preserves the demanded
+// signature, including any fixed action. A different signature can supply a
+// seed in a cross-type walk, so keep the whole relation in that case.
+func (p *Plan) recursiveVariant(def *Definition, demand []Demand) *Definition {
+	if len(demand) == 0 || len(def.Clauses) < 2 || len(def.Sources)+len(def.Facts)+len(def.Context) > 0 {
+		return def
+	}
+	signature := make([]termConstraint, len(demand))
+	for i, arg := range demand {
+		signature[i].tag = concreteTag(arg.Tag)
+		if len(arg.Literals) == 1 && arg.Literals[0].Tag() == "string" {
+			signature[i].action = arg.Literals[0]
+		}
+	}
+	signatures := p.signatures
+	view := *def
+	view.Clauses = nil
+	for _, c := range def.Clauses {
+		vars := p.signatureBindings(c, signatures)
+		if !signaturesOverlap(signature, p.termSignature(c.Head.Terms, vars)) {
+			continue
+		}
+		for i, t := range c.Head.Terms {
+			if v, ok := t.(values.Variable); ok {
+				vars[v.Name] = vars[v.Name].with(signature[i])
+			}
+		}
+		for _, j := range c.Joins {
+			if !j.Self {
+				continue
+			}
+			prior := p.termSignature(j.Terms, vars)
+			for i, t := range prior {
+				if signature[i].tag != "" && t.tag != signature[i].tag || signature[i].action != (values.GroundTerm{}) && t.action != signature[i].action {
+					return def
+				}
+			}
+		}
+		view.Clauses = append(view.Clauses, c)
+	}
+	// Preserve the original seed signature if the requested action has
+	// no matching base rule. Its original seed remains the type source.
+	if len(view.Clauses) == len(def.Clauses) || !slices.ContainsFunc(view.Clauses, func(c Clause) bool { return !c.Recursive }) {
+		return def
+	}
+	return &view
 }

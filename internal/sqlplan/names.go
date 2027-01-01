@@ -47,6 +47,9 @@ func sqlIdentifier(name, fallback string) string {
 }
 
 func (r *planner) scanAlias(name string) string {
+	if r.profile.CaseInsensitiveNames {
+		return allocateName(r.scanAliases, "s"+strconv.Itoa(len(r.scanAliases)))
+	}
 	base := sqlIdentifier(name, "input")
 	return allocateName(r.scanAliases, r.alias(base[:min(len(base), 59)]+"_row"))
 }

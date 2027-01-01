@@ -305,24 +305,24 @@ var templateSQL16 string
 //go:embed sql/item_view_authorized_ids.gen.sql
 var templateSQL17 string
 var templates = []aot.Template{
-	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:2", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"candidate-array:value", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL5), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL6), ParameterOrigins: []string{"query:2", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL7), ParameterOrigins: []string{"candidate-array:value", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL8), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL9), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL10), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL11), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL12), ParameterOrigins: []string{"query:2", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL13), ParameterOrigins: []string{"candidate-array:value", "runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL14), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL15), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL16), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL17), ParameterOrigins: []string{"runtime:org_id", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "query:2", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"candidate-array:value", "query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL5), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL6), ParameterOrigins: []string{"query:0", "query:2", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL7), ParameterOrigins: []string{"candidate-array:value", "query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL8), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL9), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL10), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL11), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL12), ParameterOrigins: []string{"query:0", "query:2", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL13), ParameterOrigins: []string{"candidate-array:value", "query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL14), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL15), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL16), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL17), ParameterOrigins: []string{"query:0", "runtime:org_id"}, ComparisonValidation: false},
 }
 var tables = []aot.Table{
 	{Schema: "public", Table: "items", WhereSQL: "", Columns: []aot.Column{
@@ -447,19 +447,19 @@ func (r sqlClientItem) IsAuthorizedSQL(actor string, action ItemAction, col stri
 	switch {
 	case kind == "User" && action == ItemEdit:
 		if call.correlated {
-			return aot.Fragment(templates[4], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+			return aot.Fragment(templates[4], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 		}
-		return aot.Fragment(templates[3], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		return aot.Fragment(templates[3], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 	case kind == "User" && action == ItemShare:
 		if call.correlated {
-			return aot.Fragment(templates[10], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+			return aot.Fragment(templates[10], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 		}
-		return aot.Fragment(templates[9], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		return aot.Fragment(templates[9], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 	case kind == "User" && action == ItemView:
 		if call.correlated {
-			return aot.Fragment(templates[16], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+			return aot.Fragment(templates[16], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 		}
-		return aot.Fragment(templates[15], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		return aot.Fragment(templates[15], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
@@ -481,19 +481,19 @@ func (r sqlClientItem) AuthorizedIDsSQL(actor string, action ItemAction, startPa
 	_ = valueOrgID
 	switch {
 	case kind == "User" && action == ItemEdit:
-		fragment, err := aot.Fragment(templates[5], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		fragment, err := aot.Fragment(templates[5], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "", "")
 		if err == nil {
 			fragment.Column = "value"
 		}
 		return fragment, err
 	case kind == "User" && action == ItemShare:
-		fragment, err := aot.Fragment(templates[11], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		fragment, err := aot.Fragment(templates[11], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "", "")
 		if err == nil {
 			fragment.Column = "value"
 		}
 		return fragment, err
 	case kind == "User" && action == ItemView:
-		fragment, err := aot.Fragment(templates[17], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, startParam, "uuid", "", "")
+		fragment, err := aot.Fragment(templates[17], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "", "")
 		if err == nil {
 			fragment.Column = "value"
 		}
@@ -588,11 +588,11 @@ func (r clientItem) check(ctx context.Context, actor string, action ItemAction, 
 	_ = resourceID
 	switch {
 	case kind == "User" && action == ItemEdit:
-		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)})
+		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID)})
 	case kind == "User" && action == ItemShare:
-		return aot.Check(ctx, r.c.db, templates[6], []any{aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)})
+		return aot.Check(ctx, r.c.db, templates[6], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID)})
 	case kind == "User" && action == ItemView:
-		return aot.Check(ctx, r.c.db, templates[12], []any{aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)})
+		return aot.Check(ctx, r.c.db, templates[12], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID)})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
@@ -686,7 +686,7 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 				}
 				candidates[i] = value
 			}
-			result, _, err := aot.Read(ctx, db, templates[1], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, 0, decodeItemNativeResource)
+			result, _, err := aot.Read(ctx, db, templates[1], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, 0, decodeItemNativeResource)
 			return result, err
 		})
 	case kind == "User" && action == ItemShare:
@@ -699,7 +699,7 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 				}
 				candidates[i] = value
 			}
-			result, _, err := aot.Read(ctx, db, templates[7], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, 0, decodeItemNativeResource)
+			result, _, err := aot.Read(ctx, db, templates[7], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, 0, decodeItemNativeResource)
 			return result, err
 		})
 	case kind == "User" && action == ItemView:
@@ -712,7 +712,7 @@ func (r clientItem) FilterIDs(ctx context.Context, actor string, action ItemActi
 				}
 				candidates[i] = value
 			}
-			result, _, err := aot.Read(ctx, db, templates[13], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, 0, decodeItemNativeResource)
+			result, _, err := aot.Read(ctx, db, templates[13], []any{aot.EncodeUUIDArray(candidates), aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, 0, decodeItemNativeResource)
 			return result, err
 		})
 	}
@@ -775,19 +775,19 @@ func (r clientItem) Enumerate(ctx context.Context, actor string, action ItemActi
 	_ = valueOrgID
 	switch {
 	case kind == "User" && action == ItemEdit:
-		result, limited, err = aot.Read(ctx, r.c.db, templates[2], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
+		result, limited, err = aot.Read(ctx, r.c.db, templates[2], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
 			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
 		return result, limited && call.truncate, err
 	case kind == "User" && action == ItemShare:
-		result, limited, err = aot.Read(ctx, r.c.db, templates[8], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
+		result, limited, err = aot.Read(ctx, r.c.db, templates[8], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
 			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}
 		return result, limited && call.truncate, err
 	case kind == "User" && action == ItemView:
-		result, limited, err = aot.Read(ctx, r.c.db, templates[14], []any{aot.UUIDParameter(valueOrgID), aot.UUIDParameter(actorID)}, call.limit, decodeItemResource)
+		result, limited, err = aot.Read(ctx, r.c.db, templates[14], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, call.limit, decodeItemResource)
 		if err == nil && limited && call.throw {
 			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
 		}

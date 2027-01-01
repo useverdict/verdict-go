@@ -17,8 +17,6 @@ type (
 	RootTable     = sqlplan.RootTable
 	StaticInput   = sqlplan.StaticInput
 	StaticInputs  = sqlplan.StaticInputs
-	ProofPath     = sqlplan.ProofPath
-	ProofPathStep = sqlplan.ProofPathStep
 )
 
 const (
@@ -42,21 +40,20 @@ func render(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int) 
 func renderDialect(plan *engine.Plan, request Request, maxParameters, maxSQLBytes int, useSQLite bool) (Statement, error) {
 	profile := sqlplan.DialectProfile{
 		NativeTypes:            map[string]bool{"uuid": true, "text": true, "integer": true, "bigint": true, "boolean": true, "timestamptz:s": true, "timestamptz:ms": true},
-		LateralInRecursiveStep: true, ArrayUnnest: true, MaterializationHints: true,
+		LateralInRecursiveStep: true, MaterializationHints: true, IndexedInequality: true,
 	}
 	if useSQLite {
 		profile = sqlplan.DialectProfile{
-			NativeTypes:           map[string]bool{"text": true, "integer": true, "bigint": true, "boolean": true},
-			StorageEncoding:       "native",
+			NativeTypes: map[string]bool{"text": true, "integer": true, "bigint": true, "boolean": true},
+
 			MaxCompoundTerms:      500,
 			CaseInsensitiveNames:  true,
 			CheckStorage:          true,
 			PreserveTextCollation: true,
 			NativeRangeScans:      true,
-			UseNativeLayouts:      true,
-			PruneEmpty:            true,
-			CandidateMembership:   true,
-			BooleanTextOutput:     true,
+
+			CandidateMembership: true,
+			BooleanTextOutput:   true,
 		}
 		request.DefensiveCollation = true
 	}
@@ -67,14 +64,6 @@ func renderDialect(plan *engine.Plan, request Request, maxParameters, maxSQLByte
 		return (emitter{maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}).emit(q)
 	}
 	query, err := sqlplan.Build(plan, request, profile)
-	if err != nil {
-		return Statement{}, err
-	}
-	statement, err := emit(query)
-	if err == nil {
-		return statement, nil
-	}
-	query, err = sqlplan.Fallback(plan, request, profile)
 	if err != nil {
 		return Statement{}, err
 	}

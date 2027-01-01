@@ -3,21 +3,13 @@ package engine
 import (
 	"slices"
 
-	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-// GrantWalk describes the mapped paths that can prove an actor's grant.
-type GrantWalk struct {
-	Path   Relation
-	Grants []language.Source
-	Edges  language.Source
-}
-
-// Walk keeps the requested endpoint separate from demands on the base rows.
+// Walk identifies the moving slot and its one-based query input, if bound.
 type Walk struct {
-	LinearStep
-	Start Demand
+	Moving int
+	Query  int
 }
 
 // SeedJoin supplies possible values for a walk's fixed argument.
@@ -36,22 +28,15 @@ type SeedKey struct {
 // dependencies on unbound walks to avoid introducing cycles between CTEs.
 func WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands map[Relation][]Demand, uses map[Relation]int) map[Relation][]SeedJoin {
 	unbound := func(id Relation) bool {
-		w, ok := walks[id]
-		return ok && w.Start.Query == 0 && !slices.ContainsFunc(demands[id], func(d Demand) bool { return d.Query != 0 })
+		walk, ok := walks[id]
+		return ok && walk.Query == 0 && !slices.ContainsFunc(demands[id], func(d Demand) bool { return d.Query != 0 })
 	}
 	blocked := make(map[Relation]bool)
 	for _, def := range defs {
 		id := def.Relation
 		blocked[id] = unbound(id)
-		for _, clause := range def.Clauses {
-			for _, join := range clause.Joins {
-				blocked[id] = blocked[id] || blocked[join.Relation]
-			}
-			for _, test := range clause.Tests {
-				if test.Goal.Comparison == "" {
-					blocked[id] = blocked[id] || blocked[test.Relation]
-				}
-			}
+		for input := range def.inputs() {
+			blocked[id] = blocked[id] || blocked[*input]
 		}
 	}
 	seeds := make(map[Relation][]SeedJoin)
@@ -92,11 +77,6 @@ func WalkSeeds(defs []*Definition, walks map[Relation]Walk, demands map[Relation
 			delete(seeds, id)
 			continue
 		}
-		for _, seed := range joins {
-			for _, j := range seed.Joins {
-				uses[j.Relation]++
-			}
-		}
 	}
 	return seeds
 }
@@ -113,7 +93,7 @@ type LinearStep struct {
 // LinearStep recognizes a single recursive edge in either argument order.
 func (d *Definition) LinearStep() (LinearStep, bool) {
 	var step LinearStep
-	if !d.Recursive || (d.Arity != 2 && d.Arity != 3) {
+	if len(d.Component) > 0 || !d.Recursive || (d.Arity != 2 && d.Arity != 3) {
 		return step, false
 	}
 	for _, c := range d.Clauses {
@@ -202,132 +182,6 @@ func (d *Definition) StrictClosure(step LinearStep) bool {
 	return false
 }
 
-// MappedTextReachability is the narrower shape used by the proof renderer.
-// It reconstructs a witness from individual mapped text rows.
-func (p *Plan) MappedTextReachability(id Relation, actor, node values.GroundTerm) (GrantWalk, bool) {
-	walk := GrantWalk{Path: id}
-	path := p.definitions[id]
-	if path == nil || !rulesOnly(path, len(path.Clauses)) {
-		return walk, false
-	}
-	step, ok := path.LinearStep()
-	if !ok || path.Arity != 2 || step.Moving != 1 || step.From != 0 || !plainVariables(step.Rule.Head.Terms) {
-		return walk, false
-	}
-	for _, j := range step.Rule.Joins {
-		if !plainVariables(j.Terms) {
-			return walk, false
-		}
-	}
-	mapped := func(rel Relation, first string) (language.Source, bool) {
-		src, ok := p.singleMapped(rel)
-		return src, ok && src.Columns[0].Tag == first && src.Columns[1].Tag == node.Tag() &&
-			language.PhysicalType(src.Columns[0].Physical) == "text" && language.PhysicalType(src.Columns[1].Physical) == "text"
-	}
-	walk.Edges, ok = mapped(step.Edge, node.Tag())
-	if !ok {
-		return walk, false
-	}
-	for _, c := range path.Clauses {
-		if c.Recursive {
-			continue
-		}
-		if len(c.Tests) != 0 || len(c.Joins) != 1 || !plainVariables(c.Head.Terms) || !slices.Equal(c.Joins[0].Terms, c.Head.Terms) {
-			return walk, false
-		}
-		src, ok := mapped(c.Joins[0].Relation, actor.Tag())
-		if !ok {
-			return walk, false
-		}
-		walk.Grants = append(walk.Grants, src)
-	}
-	return walk, len(walk.Grants) != 0
-}
-
-// CorrelatedSourcePositions follows a bound output through positive acyclic
-// joins. A relation referenced elsewhere keeps its unrestricted definition
-// because another join or anti-join can need a different value.
-func CorrelatedSourcePositions(root Relation, position int, definitions []*Definition) map[Relation]int {
-	uses := RelationUses(definitions)
-	byRelation := make(map[Relation]*Definition, len(definitions))
-	for _, definition := range definitions {
-		byRelation[definition.Relation] = definition
-	}
-	sources := make(map[Relation]int)
-	var visit func(Relation, int)
-	visit = func(relation Relation, position int) {
-		definition := byRelation[relation]
-		if definition == nil || definition.Recursive {
-			return
-		}
-		if len(definition.Sources) != 0 {
-			sources[relation] = position
-		}
-		for _, clause := range definition.Clauses {
-			output, ok := clause.Head.Terms[position].(values.Variable)
-			if !ok {
-				continue
-			}
-			for _, join := range clause.Joins {
-				if uses[join.Relation] != 1 {
-					continue
-				}
-				if position := variablePosition(join.Terms, output.Name); position >= 0 {
-					visit(join.Relation, position)
-				}
-			}
-		}
-	}
-	visit(root, position)
-	return sources
-}
-
-// NativeProjectionPositions identifies an acyclic output whose producers
-// all preserve the requested native type. The renderer uses the positions
-// to carry the native value alongside the logical tuple used in joins.
-func (p *Plan) NativeProjectionPositions(root Relation, position int, tag, physical string) map[Relation]int {
-	positions := make(map[Relation]int)
-	var visit func(Relation, int) bool
-	visit = func(relation Relation, position int) bool {
-		if previous, exists := positions[relation]; exists {
-			return position == previous
-		}
-		definition := p.definitions[relation]
-		if definition == nil || definition.Recursive || len(definition.Facts)+len(definition.Context) != 0 ||
-			len(definition.Clauses)+len(definition.Sources) == 0 {
-			return false
-		}
-		positions[relation] = position
-		for _, source := range definition.Sources {
-			column := source.Columns[position]
-			if column.Tag != tag || language.PhysicalType(column.Physical) != physical {
-				return false
-			}
-		}
-		for _, clause := range definition.Clauses {
-			output, ok := clause.Head.Terms[position].(values.Variable)
-			if !ok {
-				return false
-			}
-			producer := false
-			for _, join := range clause.Joins {
-				if index := variablePosition(join.Terms, output.Name); index >= 0 {
-					producer = visit(join.Relation, index)
-					break
-				}
-			}
-			if !producer {
-				return false
-			}
-		}
-		return true
-	}
-	if !visit(root, position) {
-		return nil
-	}
-	return positions
-}
-
 func variablePosition(terms []values.Term, name string) int {
 	for i, term := range terms {
 		if variable, ok := term.(values.Variable); ok && variable.Name == name {
@@ -361,24 +215,6 @@ func (p *Plan) AllowsAction(action string) bool {
 	return false
 }
 
-func (p *Plan) singleMapped(id Relation) (language.Source, bool) {
-	definition := p.definitions[id]
-	if definition == nil || id.Arity != 2 || len(definition.Sources) != 1 ||
-		len(definition.Clauses) != 0 || len(definition.Facts) != 0 || len(definition.Context) != 0 {
-		return language.Source{}, false
-	}
-	source := definition.Sources[0]
-	if source.Where != nil {
-		return language.Source{}, false
-	}
-	for _, column := range source.Columns {
-		if column.Literal != nil {
-			return language.Source{}, false
-		}
-	}
-	return source, true
-}
-
 func rulesOnly(definition *Definition, count int) bool {
 	return len(definition.Clauses) == count &&
 		len(definition.Sources)+len(definition.Context)+len(definition.Facts) == 0
@@ -394,4 +230,63 @@ func plainVariables(terms []values.Term) bool {
 		seen[variable.Name] = true
 	}
 	return true
+}
+
+// ContractStep follows base edges when the outer fixed point already computes
+// the closure. Only the moving argument may depend on the transitive edge.
+func (step Clause) ContractStep(defs map[Relation]*Definition) Clause {
+	if len(step.Joins) != 2 || len(step.Equalities) != 0 || !plainVariables(step.Head.Terms) {
+		return step
+	}
+	self, edge := step.Joins[0], step.Joins[1]
+	if edge.Self {
+		self, edge = edge, self
+	}
+	if !self.Self || edge.Self || !plainVariables(self.Terms) || !plainVariables(edge.Terms) || len(edge.Terms) != 2 {
+		return step
+	}
+	from, to := edge.Terms[0], edge.Terms[1]
+	pos := slices.Index(step.Head.Terms, from)
+	if pos < 0 || self.Terms[pos] != to || slices.Contains(step.Head.Terms, to) || slices.Contains(self.Terms, from) {
+		return step
+	}
+	for i, term := range step.Head.Terms {
+		if i != pos && term != self.Terms[i] {
+			return step
+		}
+	}
+	for _, test := range step.Tests {
+		g := test.Goal
+		if g.Comparison == "" || g.Left == from || g.Right == from || g.Left == to || g.Right == to {
+			return step
+		}
+	}
+	if slices.ContainsFunc(step.LiteralFilters, func(f LiteralFilter) bool { return f.Term == from || f.Term == to }) {
+		return step
+	}
+	inner := defs[edge.Relation]
+	if inner == nil {
+		return step
+	}
+	walk, ok := inner.LinearStep()
+	if !ok || walk.Moving != 0 || walk.From != 0 || !inner.StrictClosure(walk) || !plainVariables(walk.Rule.Head.Terms) {
+		return step
+	}
+	base := inner.Clauses[0]
+	if base.Recursive {
+		base = inner.Clauses[1]
+	}
+	if len(base.Equalities)+len(base.LiteralFilters) != 0 || !slices.Equal(base.Joins[0].Terms, base.Head.Terms) {
+		return step
+	}
+	if slices.ContainsFunc(walk.Rule.Joins, func(j Join) bool { return !plainVariables(j.Terms) }) {
+		return step
+	}
+	step.Joins = slices.Clone(step.Joins)
+	for i, join := range step.Joins {
+		if !join.Self {
+			step.Joins[i].Relation = walk.Edge
+		}
+	}
+	return step
 }

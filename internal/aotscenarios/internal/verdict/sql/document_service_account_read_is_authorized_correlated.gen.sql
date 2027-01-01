@@ -3,8 +3,8 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 (
-  SELECT verdict_outer.value IS NOT NULL
-  AND (EXISTS (
+  SELECT (verdict_outer.value IS NOT NULL
+    AND EXISTS (
       SELECT 1
       FROM "public"."aot_service_grants" AS aot_service_grants_row
       WHERE aot_service_grants_row."actor" = $1::text

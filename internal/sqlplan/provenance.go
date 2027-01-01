@@ -18,7 +18,6 @@ type provenanceStep struct {
 type sqlArm struct {
 	sql        Expr
 	provenance []provenanceStep
-	scope      *scope
 }
 
 func (arm sqlArm) render(label string) Expr {
@@ -123,19 +122,6 @@ func sharedSteps(arms []sqlArm) []provenanceStep {
 		shared = shared[:n]
 	}
 	return shared
-}
-
-type scope struct {
-	from       Expr
-	tests      []Expr
-	columns    []termSQL
-	provenance []provenanceStep
-}
-
-func (r *planner) ruleArm(relation engine.Relation, clause engine.Clause, gate bool, arms map[int]sqlArm) sqlArm {
-	arm := r.rule(relation, clause, gate, arms)
-	arm.provenance = append(clauseSteps(clause), arm.provenance...)
-	return arm
 }
 
 func appendInputSteps(steps, input []provenanceStep) []provenanceStep {

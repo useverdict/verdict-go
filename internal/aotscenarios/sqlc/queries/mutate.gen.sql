@@ -6,12 +6,12 @@ UPDATE sqlc_documents AS d
 SET title = sqlc.arg(title)
 WHERE d.id = sqlc.arg(id)
     AND (
-      -- allow("edit") <- document_edit
       "d"."id" IN (
+        -- allow("edit") <- document_edit
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
-        WHERE sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
-        AND sqlc_document_edits_row."document_id" IS NOT NULL
+        WHERE sqlc_document_edits_row."document_id" IS NOT NULL
+        AND sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
         AND sqlc_document_edits_row."organization_id" = sqlc.arg(organization_id)::uuid
       )
     )
@@ -21,12 +21,12 @@ RETURNING d.id;
 DELETE FROM sqlc_documents AS d
 WHERE d.id = sqlc.arg(id)
     AND (
-      -- allow("edit") <- document_edit
       "d"."id" IN (
+        -- allow("edit") <- document_edit
         SELECT DISTINCT sqlc_document_edits_row."document_id"
         FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
-        WHERE sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
-        AND sqlc_document_edits_row."document_id" IS NOT NULL
+        WHERE sqlc_document_edits_row."document_id" IS NOT NULL
+        AND sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
         AND sqlc_document_edits_row."organization_id" = sqlc.arg(organization_id)::uuid
       )
     )
@@ -37,12 +37,12 @@ INSERT INTO sqlc_documents AS d (id, title)
 VALUES (sqlc.arg(id), sqlc.arg(title))
 ON CONFLICT (id) DO UPDATE SET title = excluded.title
 WHERE (
-  -- allow("edit") <- document_edit
   "d"."id" IN (
+    -- allow("edit") <- document_edit
     SELECT DISTINCT sqlc_document_edits_row."document_id"
     FROM "public"."sqlc_document_edits" AS sqlc_document_edits_row
-    WHERE sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
-    AND sqlc_document_edits_row."document_id" IS NOT NULL
+    WHERE sqlc_document_edits_row."document_id" IS NOT NULL
+    AND sqlc_document_edits_row."actor_id" = sqlc.arg(actor_id)::uuid
     AND sqlc_document_edits_row."organization_id" = sqlc.arg(organization_id)::uuid
   )
 )

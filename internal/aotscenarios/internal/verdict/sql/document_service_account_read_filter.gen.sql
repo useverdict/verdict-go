@@ -5,12 +5,13 @@ WITH filter_candidates(value) AS (
   SELECT value
   FROM unnest($1::text[]) AS candidate(value)
 )
-SELECT DISTINCT 'identity:Document'::text AS t0_tag, aot_service_grants_row."document"::text COLLATE "C" AS t0_value
-FROM "public"."aot_service_grants" AS aot_service_grants_row
-WHERE aot_service_grants_row."actor" = $2::text
+SELECT DISTINCT 'identity:Document'::text AS t0_tag, service_grant_row."document" AS t0_value
+FROM "public"."aot_service_grants" AS service_grant_row
+WHERE service_grant_row."document" IS NOT NULL
+AND service_grant_row."actor" = $2::text
+AND service_grant_row."org" = $3::text
 AND EXISTS (
   SELECT 1
   FROM filter_candidates
-  WHERE aot_service_grants_row."document" COLLATE "C" = filter_candidates.value
+  WHERE service_grant_row."document" COLLATE "C" = filter_candidates.value
 )
-AND aot_service_grants_row."org" = $3::text

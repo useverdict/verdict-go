@@ -1,38 +1,47 @@
 -- Parameters: ["one"]
 
-WITH "document"(c0, c1) AS (
-  SELECT DISTINCT documents_row."id"::text COLLATE "C", documents_row."org"::text COLLATE "C"
-  FROM "documents" AS documents_row
-  WHERE documents_row."id" IS NOT NULL
-  AND documents_row."org" IS NOT NULL
-),
-"has_role"("role", "org") AS (
-  SELECT member_row.c2, team_row.c1
-  FROM (
-    SELECT DISTINCT memberships_row."team"::text COLLATE "C", memberships_row."role"::text COLLATE "C"
-    FROM "memberships" AS memberships_row
-    WHERE memberships_row."actor" = $1::text
-    AND memberships_row."team" IS NOT NULL
-    AND memberships_row."role" IS NOT NULL
-  ) AS member_row(c1, c2)
-  JOIN (
-    SELECT DISTINCT teams_row."team"::text COLLATE "C", teams_row."org"::text COLLATE "C"
-    FROM "teams" AS teams_row
-    WHERE teams_row."team" IS NOT NULL
-    AND teams_row."org" IS NOT NULL
-  ) AS team_row(c0, c1) ON team_row.c0 = member_row.c1
-)
-SELECT 'identity:Document'::text AS t0_tag, allow_row."doc" AS t0_value
+SELECT 'identity:Document'::text AS t0_tag, document_row.c0 AS t0_value
 FROM (
-  SELECT document_row.c0
-  FROM "has_role" AS has_role_row
-  JOIN "document" AS document_row ON document_row.c1 = has_role_row."org"
-  WHERE has_role_row."role" = 'editor'
-  AND has_role_row."org" = 'first'
-  UNION ALL
-  SELECT document_row_2.c0
-  FROM "has_role" AS has_role_row_2
-  JOIN "document" AS document_row_2 ON document_row_2.c1 = has_role_row_2."org"
-  WHERE has_role_row_2."role" = 'admin'
-  AND has_role_row_2."org" = 'third'
-) AS allow_row("doc")
+  SELECT DISTINCT member_row."actor" COLLATE "C", member_row."team" COLLATE "C", member_row."role" COLLATE "C"
+  FROM "memberships" AS member_row
+  WHERE member_row."team" IS NOT NULL
+  AND member_row."role" IS NOT NULL
+  AND member_row."actor" = $1::text
+) AS member_row(c0, c1, c2)
+JOIN (
+  SELECT DISTINCT team_row."team" COLLATE "C", team_row."org" COLLATE "C"
+  FROM "teams" AS team_row
+  WHERE team_row."team" IS NOT NULL
+  AND team_row."org" IS NOT NULL
+) AS team_row(c0, c1) ON team_row.c0 COLLATE "C" = member_row.c1
+JOIN (
+  SELECT DISTINCT document_row."id" COLLATE "C", document_row."org" COLLATE "C"
+  FROM "documents" AS document_row
+  WHERE document_row."id" IS NOT NULL
+  AND document_row."org" IS NOT NULL
+) AS document_row(c0, c1) ON document_row.c1 COLLATE "C" = team_row.c1
+WHERE member_row.c2 COLLATE "C" = 'editor'
+AND team_row.c1 COLLATE "C" = 'first'
+UNION ALL
+SELECT 'identity:Document'::text AS t0_tag, document_row_2.c0 AS t0_value
+FROM (
+  SELECT DISTINCT member_row_2."actor" COLLATE "C", member_row_2."team" COLLATE "C", member_row_2."role" COLLATE "C"
+  FROM "memberships" AS member_row_2
+  WHERE member_row_2."team" IS NOT NULL
+  AND member_row_2."role" IS NOT NULL
+  AND member_row_2."actor" = $1::text
+) AS member_row_2(c0, c1, c2)
+JOIN (
+  SELECT DISTINCT team_row_2."team" COLLATE "C", team_row_2."org" COLLATE "C"
+  FROM "teams" AS team_row_2
+  WHERE team_row_2."team" IS NOT NULL
+  AND team_row_2."org" IS NOT NULL
+) AS team_row_2(c0, c1) ON team_row_2.c0 COLLATE "C" = member_row_2.c1
+JOIN (
+  SELECT DISTINCT document_row_2."id" COLLATE "C", document_row_2."org" COLLATE "C"
+  FROM "documents" AS document_row_2
+  WHERE document_row_2."id" IS NOT NULL
+  AND document_row_2."org" IS NOT NULL
+) AS document_row_2(c0, c1) ON document_row_2.c1 COLLATE "C" = team_row_2.c1
+WHERE member_row_2.c2 COLLATE "C" = 'admin'
+AND team_row_2.c1 COLLATE "C" = 'third'

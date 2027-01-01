@@ -3,15 +3,15 @@
 
 SELECT (NOT EXISTS (
     SELECT 1
-    FROM "public"."users" AS users_row
-    WHERE users_row."id" = CASE WHEN ($1::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($1::text)::uuid END
-    AND users_row."suspended" = TRUE
+    FROM "public"."users" AS is_suspended_row
+    WHERE is_suspended_row."suspended" = TRUE
+    AND is_suspended_row."id" = CASE WHEN ($1::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($1::text)::uuid END
   )
   AND EXISTS (
     SELECT 1
-    FROM unnest($2::text[], $3::text[], $4::text[]) AS incoming(v0, v1, v2)
-    WHERE incoming.v0 = $1::text
-    AND incoming.v1 IN ('org:admin', 'org:member')
-    AND incoming.v2 = $5::text
-    AND $5::text = $6::text
+    FROM unnest($2::text[], $3::text[], $4::text[]) AS has_session_role_row(v0, v1, v2)
+    WHERE has_session_role_row.v0 = $1::text
+    AND has_session_role_row.v2 = $5::text
+    AND $6::text = $5::text
+    AND has_session_role_row.v1 IN ('org:admin', 'org:member')
   )) AS result

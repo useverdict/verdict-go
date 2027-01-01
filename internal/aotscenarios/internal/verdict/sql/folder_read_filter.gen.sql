@@ -5,28 +5,32 @@ WITH filter_candidates(native) AS (
   SELECT id
   FROM unnest($1::uuid[]) AS candidate(id)
 )
-SELECT DISTINCT allow_row."folder" AS value
-FROM (
-  SELECT aot_folders_row."folder"
-  FROM "public"."aot_folders" AS aot_folders_row
-  WHERE aot_folders_row."actor" = $2::text
-  AND EXISTS (
-    SELECT 1
-    FROM filter_candidates
-    WHERE aot_folders_row."folder" = filter_candidates.native
-  )
-  UNION ALL
-  SELECT aot_uuid_folders_row."folder"
-  FROM "public"."aot_uuid_folders" AS aot_uuid_folders_row
-  WHERE aot_uuid_folders_row."actor" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END
-  AND EXISTS (
-    SELECT 1
-    FROM filter_candidates
-    WHERE aot_uuid_folders_row."folder" = filter_candidates.native
-  )
-) AS allow_row("folder")
-WHERE NOT EXISTS (
+SELECT folder_grant_row."folder" AS value
+FROM "public"."aot_folders" AS folder_grant_row
+WHERE folder_grant_row."folder" IS NOT NULL
+AND folder_grant_row."actor" = $2::text
+AND NOT EXISTS (
   SELECT 1
-  FROM "public"."aot_suspended_folder_users" AS aot_suspended_folder_users_row
-  WHERE aot_suspended_folder_users_row."actor" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END
+  FROM "public"."aot_suspended_folder_users" AS suspended_folder_user_row
+  WHERE suspended_folder_user_row."actor" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END
+)
+AND EXISTS (
+  SELECT 1
+  FROM filter_candidates
+  WHERE folder_grant_row."folder" = filter_candidates.native
+)
+UNION
+SELECT uuid_folder_grant_row."folder" AS value
+FROM "public"."aot_uuid_folders" AS uuid_folder_grant_row
+WHERE uuid_folder_grant_row."folder" IS NOT NULL
+AND uuid_folder_grant_row."actor" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END
+AND NOT EXISTS (
+  SELECT 1
+  FROM "public"."aot_suspended_folder_users" AS suspended_folder_user_row_2
+  WHERE suspended_folder_user_row_2."actor" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END
+)
+AND EXISTS (
+  SELECT 1
+  FROM filter_candidates
+  WHERE uuid_folder_grant_row."folder" = filter_candidates.native
 )

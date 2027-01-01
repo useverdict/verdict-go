@@ -4,9 +4,9 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
+
 	"errors"
-	"fmt"
+
 	"maps"
 	"math"
 	"reflect"
@@ -18,6 +18,7 @@ import (
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/pg"
+	"useverdict.dev/go/verdict/internal/proof"
 	"useverdict.dev/go/verdict/internal/values"
 )
 
@@ -313,7 +314,7 @@ type ProofResult struct {
 func (c *GeneralClient) Prove(ctx context.Context, q Query, opts ...CallOption) (ProofResult, error) {
 	o := collect(opts)
 	request := evaluationRequest(q, o, pg.Proof)
-	if !c.plan.PositiveProof(engine.Of(q)) {
+	if !c.plan.HasPositiveProducer(engine.Of(q)) {
 		decision := request
 		decision.Mode = pg.Check
 		allowed, err := c.check(ctx, decision, o)
@@ -343,25 +344,20 @@ func (c *GeneralClient) Prove(ctx context.Context, q Query, opts ...CallOption) 
 		if err := rows.Scan(&witness); err != nil {
 			return err
 		}
-		if statement.ProofPath != nil {
-			result.Result = true
-			witnessSteps, err := statement.ProofPath.Decode(witness, request)
-			if err != nil {
-				result.Reason = "proof evidence is incomplete"
-				return nil
-			}
-			steps := make([]ProofStep, len(witnessSteps))
-			for i, step := range witnessSteps {
-				steps[i] = ProofStep(step)
-			}
-			result.Evidence, result.Reason = &ProofEvidence{steps}, ""
-			return nil
-		}
-		steps, err := decodeProof(witness)
+		steps, err := proof.Decode(witness)
 		if err != nil {
 			return err
 		}
-		result.Result, result.Evidence, result.Reason = true, &ProofEvidence{steps}, ""
+		var evidence ProofEvidence
+		for _, step := range steps {
+			evidence.Steps = append(evidence.Steps, ProofStep(step))
+		}
+		result.Result = true
+		if len(evidence.Steps) == 0 {
+			result.Reason = "proof evidence is unavailable for negation or comparison"
+			return nil
+		}
+		result.Evidence, result.Reason = &evidence, ""
 		return nil
 	})
 	return result, err
@@ -572,52 +568,4 @@ func requestLimit(o options) (int, error) {
 		return o.limit, nil
 	}
 	return o.limit + 1, nil
-}
-
-func decodeProof(witness string) ([]ProofStep, error) {
-	var encoded [][]json.RawMessage
-	if err := json.Unmarshal([]byte(witness), &encoded); err != nil {
-		return nil, err
-	}
-	steps := make([]ProofStep, 0, len(encoded))
-	for _, raw := range encoded {
-		if len(raw) != 5 {
-			return nil, fmt.Errorf("invalid proof step")
-		}
-		var step ProofStep
-		var terms [][2]string
-		if err := json.Unmarshal(raw[0], &step.Fact.Name); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw[1], &terms); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw[2], &step.RuleIndex); err != nil {
-			return nil, err
-		}
-		if err := json.Unmarshal(raw[3], &step.Supports); err != nil {
-			return nil, err
-		}
-		var bindings map[string][1][2]string
-		if err := json.Unmarshal(raw[4], &bindings); err != nil {
-			return nil, err
-		}
-		step.Bindings = make(map[string]GroundTerm, len(bindings))
-		for name, pair := range bindings {
-			term, err := values.Decode(pair[0][0], pair[0][1])
-			if err != nil {
-				return nil, err
-			}
-			step.Bindings[name] = term
-		}
-		for _, pair := range terms {
-			term, err := values.Decode(pair[0], pair[1])
-			if err != nil {
-				return nil, err
-			}
-			step.Fact.Terms = append(step.Fact.Terms, term)
-		}
-		steps = append(steps, step)
-	}
-	return steps, nil
 }

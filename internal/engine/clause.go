@@ -1,8 +1,7 @@
 package engine
 
 import (
-	"iter"
-
+	"slices"
 	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
 )
@@ -111,26 +110,37 @@ func (c Clause) DemandPositions(root Relation) []int {
 	return nil
 }
 
-// inputs yields dependency references in source order, including negated calls.
-func (c *Clause) inputs() iter.Seq2[*Relation, bool] {
-	return func(yield func(*Relation, bool) bool) {
-		j := 0
-		for i := range c.Tests {
-			test := &c.Tests[i]
-			for j < len(c.Joins) && c.Joins[j].Index < test.Index {
-				if !yield(&c.Joins[j].Relation, false) {
-					return
-				}
-				j++
-			}
-			if test.Goal.Comparison == "" && !yield(&test.Relation, true) {
+type call struct {
+	terms   []values.Term
+	negated bool
+}
+
+// calls visits positive and negative dependencies in source order.
+func (c *Clause) calls(yield func(*Relation, call) bool) {
+	j := 0
+	for i := range c.Tests {
+		test := &c.Tests[i]
+		for j < len(c.Joins) && c.Joins[j].Index < test.Index {
+			join := &c.Joins[j]
+			if !yield(&join.Relation, call{terms: join.Terms}) {
 				return
 			}
+			j++
 		}
-		for ; j < len(c.Joins); j++ {
-			if !yield(&c.Joins[j].Relation, false) {
-				return
-			}
+		if test.Goal.Comparison == "" && !yield(&test.Relation, call{terms: test.Goal.Atom.Terms, negated: true}) {
+			return
 		}
 	}
+	for ; j < len(c.Joins); j++ {
+		join := &c.Joins[j]
+		if !yield(&join.Relation, call{terms: join.Terms}) {
+			return
+		}
+	}
+}
+
+// cloneCalls detaches the mutable relation references from the cached plan.
+func (c *Clause) cloneCalls() {
+	c.Joins = slices.Clone(c.Joins)
+	c.Tests = slices.Clone(c.Tests)
 }

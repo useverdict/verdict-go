@@ -21,7 +21,7 @@ type storage struct {
 // is emitted.
 func (r *planner) planStorage(definitions []*engine.Definition) {
 	r.layouts = make(map[engine.Relation][]storage, len(definitions))
-	for _, definition := range definitions {
+	for index, definition := range definitions {
 		id := definition.Relation
 		var layout []storage
 		for _, source := range definition.Sources {
@@ -43,14 +43,19 @@ func (r *planner) planStorage(definitions []*engine.Definition) {
 			}
 		}
 		r.layouts[id] = layout
-		if definition.Recursive && layout != nil {
-			for changed := true; changed; {
-				changed = false
-				for _, clause := range definition.Clauses {
-					if clause.Recursive && mergeStorage(&layout, r.clauseStorage(clause)) {
-						changed = true
-					}
-				}
+		if !definition.Recursive {
+			continue
+		}
+		members := definition.Component
+		if len(members) == 0 {
+			if layout != nil {
+				r.recursiveStorage(definitions[index : index+1])
+			}
+		} else if id == members[len(members)-1] {
+			group := definitions[index+1-len(members) : index+1]
+			r.recursiveStorage(group)
+			for _, member := range group {
+				r.padLayout(member)
 			}
 		}
 	}
@@ -63,21 +68,30 @@ func mergeStorage(layout *[]storage, arm []storage) bool {
 	}
 	changed := false
 	for i, column := range arm {
-		merged := (*layout)[i]
-		if column.tag != merged.tag {
-			merged.tag = ""
+		if mergeColumn(&(*layout)[i], column) {
+			changed = true
 		}
-		if column.physical != merged.physical {
-			if numeric(column.physical) && numeric(merged.physical) {
-				merged.physical = "bigint"
-			} else {
-				merged.physical = "text"
-			}
-		}
-		changed = changed || merged != (*layout)[i]
-		(*layout)[i] = merged
 	}
 	return changed
+}
+
+func mergeColumn(dst *storage, column storage) bool {
+	merged := *dst
+	if column.tag != merged.tag {
+		merged.tag = ""
+	}
+	if column.physical != merged.physical {
+		if numeric(column.physical) && numeric(merged.physical) {
+			merged.physical = "bigint"
+		} else {
+			merged.physical = "text"
+		}
+	}
+	if *dst == merged {
+		return false
+	}
+	*dst = merged
+	return true
 }
 
 func factStorage(fact values.Fact) []storage {
@@ -153,26 +167,8 @@ func (r *planner) storage(relation engine.Relation, index int) storage {
 
 // relationTerm reads either a known native column or the tagged text fallback.
 func (r *planner) relationTerm(relation engine.Relation, alias string, index int) termSQL {
-	if r.fixedColumn(relation, index) {
-		fixed := r.fixed[relation][index]
-		var term termSQL
-		switch {
-		case fixed.Query != 0:
-			if input, ok := r.request.Query.Terms[fixed.Query-1].(values.GroundTerm); ok {
-				term = r.queryGround(fixed.Query-1, input)
-			} else {
-				return r.outerTerm()
-			}
-		case fixed.Runtime != "":
-			term = r.expression(values.Runtime(fixed.Runtime), nil, "")
-		default:
-			term = r.ground(fixed.Literals[0], "program")
-		}
-		if physical := r.storage(relation, index).physical; physical == "uuid" {
-			term.native = term.nativeBound(r.profile, physical)
-			term.physical = physical
-		}
-		return term
+	if r.component != nil && alias == r.alias("recursive_row") {
+		return r.workingTerm(r.component, alias, index)
 	}
 	column := r.storage(relation, index)
 	tag := col(alias, fmt.Sprintf("t%d_tag", index))
@@ -198,7 +194,7 @@ func (r *planner) physicalTerm(tag, sql Expr, physical string) termSQL {
 		if r.profile.BooleanTextOutput {
 			return termSQL{tag: tag, value: op(BooleanText, sql), native: sql, physical: physical}
 		}
-		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast(group(sql), "text")), native: sql, physical: physical}
+		fallthrough
 	default:
 		return termSQL{tag: tag, value: r.profile.collate(r.profile.Cast(group(sql), "text")), native: sql, physical: physical}
 	}
@@ -217,16 +213,10 @@ func (r *planner) relationColumns(relation engine.Relation) []string {
 	}
 	var names []string
 	for i, column := range r.layouts[relation] {
-		if r.omitted(relation, i) {
-			continue
-		}
 		if column.tag == "" {
 			names = append(names, fmt.Sprintf("t%d_tag", i))
 		}
 		names = append(names, r.valueColumn(relation, i))
-	}
-	if len(names) == 0 {
-		return []string{"unit"}
 	}
 	return names
 }
@@ -234,23 +224,25 @@ func (r *planner) relationColumns(relation engine.Relation) []string {
 // project serializes only mixed positions; native positions keep their storage
 // across rules, UNION arms, and every consumer of the definition.
 func (r *planner) project(relation engine.Relation, terms []termSQL) []Expr {
+	if r.component != nil {
+		return r.componentProjection(relation, terms)
+	}
 	if len(terms) == 0 {
 		return []Expr{r.profile.Cast(literal("1"), "text")}
 	}
 	var list []Expr
 	for i, term := range terms {
-		if r.omitted(relation, i) {
-			continue
-		}
 		dst := r.storage(relation, i)
 		if dst.tag == "" {
 			list = append(list, term.tag)
 		}
 		expression := r.projectValue(term, dst.physical)
+		// Recursive UNIONs require the same collation on the seed and
+		// the step, even when the seed is a context column or a bind.
+		if r.directStep && (dst.physical == "text" || dst.physical == "") {
+			expression = r.profile.collate(expression)
+		}
 		list = append(list, expression)
-	}
-	if len(list) == 0 {
-		return []Expr{one}
 	}
 	return list
 }
@@ -340,6 +332,22 @@ func (r *planner) literalTerm(term values.GroundTerm, sql Expr) termSQL {
 
 func (r *planner) comparisonEquality(left, right termSQL, negated bool) Expr {
 	if negated {
+		if r.profile.IndexedInequality && reflect.DeepEqual(left.tag, right.tag) {
+			if right.native.Op == MappedColumn && left.input == "" {
+				left, right = right, left
+			}
+			if left.native.Op == MappedColumn && right.input == "" && right.column.empty() {
+				switch {
+				case timestampStorage(left.physical) && integerStorage(right.physical):
+					return unequalRanges(left.native, r.profile.TimestampBound(right.value, left.physical, true))
+				case integerStorage(left.physical) && integerStorage(right.physical):
+					return unequalRanges(left.native, right.native)
+				case left.physical == "text" && right.physical == "text" && reflect.DeepEqual(left.tag, r.literal("string")):
+					column, bound := r.comparableText(left, right)
+					return unequalRanges(r.profile.collate(column), bound)
+				}
+			}
+		}
 		left.parameter, right.parameter = Expr{}, Expr{}
 		// A failed canonical UUID conversion compares unequal to a valid UUID.
 		return op(NotTrue, r.equal(left, right))
@@ -347,27 +355,16 @@ func (r *planner) comparisonEquality(left, right termSQL, negated bool) Expr {
 	return r.equal(left, right)
 }
 
+// unequalRanges exposes both sides of a scalar inequality to PostgreSQL B-trees.
+func unequalRanges(column, bound Expr) Expr {
+	return group(op(Or, typed(Compare, "<", column, bound), typed(Compare, ">", column, bound)))
+}
+
 func (term termSQL) bindOrConstant() bool {
 	return term.constant || term.value.bind()
 }
 
-func (r *planner) sourceEquality(column, bound termSQL) Expr {
-	if column.physical != "" && column.physical != "text" {
-		return eq(column.native, bound.nativeBound(r.profile, column.physical))
-	}
-	return r.scalarEquality(column, bound)
-}
-
 func (r *planner) literalFilter(term termSQL, literals []values.GroundTerm) Expr {
-	ground := func(value values.GroundTerm) termSQL {
-		v := r.ground(value, "program")
-		// Mapped joins know the column's storage before the layout pass.
-		if term.physical != "" && v.native == (Expr{}) {
-			v = r.literalTerm(value, v.value)
-			v.constant = true
-		}
-		return v
-	}
 	literalTag := r.literal(literals[0].Tag())
 	if len(literals) > 1 && reflect.DeepEqual(term.tag, literalTag) && term.physical != "uuid" &&
 		allSameTag(literals) && (term.physical == "text" || integerStorage(term.physical) || term.physical == "boolean") {
@@ -377,7 +374,7 @@ func (r *planner) literalFilter(term termSQL, literals []values.GroundTerm) Expr
 		}
 		items := make([]Expr, len(literals))
 		for i, v := range literals {
-			items[i] = ground(v).native
+			items[i] = r.ground(v, "program").native
 			if term.physical == "text" {
 				items[i] = stripText(items[i])
 			}
@@ -386,7 +383,7 @@ func (r *planner) literalFilter(term termSQL, literals []values.GroundTerm) Expr
 	}
 	tests := make([]Expr, len(literals))
 	for i, value := range literals {
-		tests[i] = r.equal(term, ground(value))
+		tests[i] = r.equal(term, r.ground(value, "program"))
 	}
 	if len(tests) == 1 {
 		return unwrap(tests[0], Group)

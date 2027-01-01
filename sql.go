@@ -165,7 +165,7 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 		result = pg.Bindings
 	case CompileProof:
 		result = pg.Proof
-		if !c.program.plan.PositiveProof(engine.Of(q)) {
+		if !c.program.plan.HasPositiveProducer(engine.Of(q)) {
 			result = pg.Check
 		}
 	default:
