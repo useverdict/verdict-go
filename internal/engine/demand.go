@@ -515,3 +515,45 @@ func (p *Plan) recursiveVariant(def *Definition, demand []Demand) *Definition {
 	}
 	return &view
 }
+
+// BindsActionVariable identifies action comparisons that must retain a bind
+// even when a literal action selects the producer graph.
+func (p *Plan) BindsActionVariable() bool {
+	for _, id := range []Relation{{Name: "allow", Arity: 3}, {Name: "deny", Arity: 3}} {
+		if def := p.definitions[id]; def != nil {
+			for _, c := range def.Clauses {
+				if v, ok := c.Head.Terms[1].(values.Variable); ok && slices.ContainsFunc(c.Tests, func(t Test) bool { return t.Goal.Left == v || t.Goal.Right == v }) {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// WalkDemands follows query bindings through the specialized graph to find
+// the driving joins that can restrict an otherwise open recursive seed.
+func (p *Plan) WalkDemands(defs []*Definition, root Relation, input []Demand) (map[Relation][]Demand, map[Relation]Walk) {
+	calls := map[Relation][]demandCall{root: {{input: input}}}
+	demands := map[Relation][]Demand{}
+	walks := map[Relation]Walk{}
+	for _, def := range slices.Backward(defs) {
+		groups := groupDemands(calls[def.Relation], true)
+		if len(groups) == 0 {
+			continue
+		}
+		demand := groups[0].input
+		if step, ok := def.LinearStep(); ok {
+			if !def.StrictClosure(step) {
+				walks[def.Relation] = Walk{Moving: step.Moving, Query: demand[step.Moving].Query}
+			}
+			demand = slices.Clone(demand)
+			demand[step.Moving] = Demand{}
+		}
+		demands[def.Relation] = demand
+		view := *def
+		view.Clauses = slices.Clone(def.Clauses)
+		p.collectCallDemands(&view, demand, calls)
+	}
+	return demands, walks
+}

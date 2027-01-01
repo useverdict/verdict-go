@@ -194,6 +194,14 @@ func emitOperation(p *printer, m *model, r resource, op string) {
 		} else {
 			p.line("case kind == %q && action == %s%s:", entity(v.Actor), r.Name, goName(v.Action))
 		}
+		if c.StaticFalse && op == "authorize" {
+			p.line("return false, nil")
+			continue
+		}
+		if c.StaticFalse && op == "enumerate" {
+			p.line("return nil, false, nil")
+			continue
+		}
 		switch op {
 		case "authorize":
 			p.line("return aot.Check(ctx, r.c.db, %s, %s)", template, args)

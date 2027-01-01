@@ -25,6 +25,7 @@ import (
 	"github.com/jackc/pgx/v5/stdlib"
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/pg"
 	verdictpgx "useverdict.dev/go/verdict/pgx"
 	"useverdict.dev/go/verdict/sqlgen"
 	verdictsql "useverdict.dev/go/verdict/stdsql"
@@ -471,13 +472,18 @@ func (e *pgxPoolExecutor) QueryRows(ctx context.Context, sqlText string, args ..
 	return rows, nil
 }
 
-func (e *pgxPoolExecutor) FirstColumnTypeName(ctx context.Context, sqlText string, args ...any) (string, error) {
-	rows, err := e.pool.Query(ctx, sqlText, args...)
+func (e *pgxPoolExecutor) FirstColumnTypeName(ctx context.Context, sqlText string, _ ...any) (string, error) {
+	// Describe the projection without executing a second host query.
+	conn, err := e.pool.Acquire(ctx)
 	if err != nil {
 		return "", err
 	}
-	defer rows.Close()
-	fds := rows.FieldDescriptions()
+	defer conn.Release()
+	desc, err := conn.Conn().Prepare(ctx, "", sqlText)
+	if err != nil {
+		return "", err
+	}
+	fds := desc.Fields
 	if len(fds) == 0 {
 		return "", nil
 	}
@@ -1310,11 +1316,15 @@ func (w *Worker) executeSQLExists(
 		col = col.WithPhysicalType(pgType)
 		frag, err := client.SQL().IsAuthorized(actor, op.Action, col, verdict.SQLOptions{
 			Correlated:      op.Correlated,
+			Traversal:       traversalForMode(op.Correlated),
 			ContextFacts:    contextFacts,
 			RuntimeBindings: runtimeBindings,
 		})
 		if err != nil {
 			return OperationResult{}, err
+		}
+		if frag.SQL == "FALSE" {
+			continue
 		}
 		idExpr := `c."id"`
 		if pgType == "uuid" {
@@ -1328,6 +1338,13 @@ func (w *Worker) executeSQLExists(
 		collected = append(collected, matched...)
 	}
 	return valuesResult(UniqueSortedValues(collected)), nil
+}
+
+func traversalForMode(correlated bool) verdict.TraversalDirection {
+	if correlated {
+		return verdict.TraversalFromResource
+	}
+	return verdict.TraversalFromActor
 }
 
 func (w *Worker) executeSQLEnumerate(
@@ -1363,6 +1380,9 @@ func (w *Worker) executeSQLEnumerate(
 	})
 	if err != nil {
 		return OperationResult{}, err
+	}
+	if strings.HasSuffix(frag.SQL, ` AS "id" WHERE FALSE`) {
+		return valuesResult([]GroundValue{}), nil
 	}
 	joinCond := `permitted."id" = c."id"`
 	if pgType == "text" && w.adapter != AdapterSQLite {
@@ -1412,7 +1432,7 @@ func (w *Worker) executeQuery(
 	for _, opt := range callOpts {
 		queryOpts = append(queryOpts, opt)
 	}
-	res, err := client.Query(ctx, verdict.Query{Name: op.Predicate, Terms: terms}, queryOpts...)
+	res, err := client.Query(pg.WithSetBindings(ctx), verdict.Query{Name: op.Predicate, Terms: terms}, queryOpts...)
 	if err != nil {
 		return OperationResult{}, err
 	}
@@ -1458,29 +1478,6 @@ func populateCandidateTable(ctx context.Context, exec sqlExecutor, tableName, dd
 	return nil
 }
 
-func populateOrderedCandidateTable(ctx context.Context, exec sqlExecutor, tableName, ddlType string, values []GroundValue) error {
-	if err := explainPending(ctx); err != nil {
-		return err
-	}
-	qTable := quotePGIdent(tableName)
-	if err := exec.Exec(ctx, "DROP TABLE IF EXISTS "+qTable); err != nil {
-		return fmt.Errorf("drop candidate table %s: %w", tableName, err)
-	}
-	if err := exec.Exec(ctx, fmt.Sprintf(`CREATE TABLE %s ("seq" integer NOT NULL, "id" %s NOT NULL)`, qTable, ddlType)); err != nil {
-		return fmt.Errorf("create candidate table %s: %w", tableName, err)
-	}
-	for idx, val := range values {
-		param, err := groundValueToSQLParam(val)
-		if err != nil {
-			return err
-		}
-		if err := exec.Exec(ctx, fmt.Sprintf(`INSERT INTO %s ("seq", "id") VALUES ($1, $2)`, qTable), idx, param); err != nil {
-			return fmt.Errorf("insert candidate into %s: %w", tableName, err)
-		}
-	}
-	return nil
-}
-
 func queryTypedColumnValues(ctx context.Context, exec sqlExecutor, logicalType, sqlText string, args ...any) ([]GroundValue, error) {
 	rows, err := exec.QueryRows(ctx, sqlText, args...)
 	if err != nil {
@@ -1495,51 +1492,6 @@ func queryTypedColumnValues(ctx context.Context, exec sqlExecutor, logicalType, 
 			return nil, err
 		}
 		out = append(out, gv)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func queryOrderedTypedColumnValues(ctx context.Context, exec sqlExecutor, logicalType, sqlText string, args ...any) ([]InlineSQLRow, error) {
-	rows, err := exec.QueryRows(ctx, sqlText, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-
-	out := make([]InlineSQLRow, 0)
-	for rows.Next() {
-		var seq int
-		var gv GroundValue
-		switch logicalType {
-		case "int":
-			var v int64
-			if err := rows.Scan(&seq, &v); err != nil {
-				return nil, err
-			}
-			gv = GroundValue{Kind: "int", Value: strconv.FormatInt(v, 10)}
-		case "bool":
-			var v bool
-			if err := rows.Scan(&seq, &v); err != nil {
-				return nil, err
-			}
-			gv = GroundValue{Kind: "bool", Value: v}
-		case "string":
-			var v string
-			if err := rows.Scan(&seq, &v); err != nil {
-				return nil, err
-			}
-			gv = GroundValue{Kind: "string", Value: v}
-		default:
-			var v string
-			if err := rows.Scan(&seq, &v); err != nil {
-				return nil, err
-			}
-			gv = GroundValue{Kind: "identity", EntityType: logicalType, ID: v}
-		}
-		out = append(out, InlineSQLRow{Seq: seq, Value: gv})
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

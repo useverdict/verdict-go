@@ -32,3 +32,14 @@ func Capture(ctx context.Context, statement Statement) bool {
 	capture(statement)
 	return true
 }
+
+type setBindingsKey struct{}
+
+// WithSetBindings requests relational set results for internal query consumers.
+func WithSetBindings(ctx context.Context) context.Context {
+	return context.WithValue(ctx, setBindingsKey{}, true)
+}
+
+func SetBindings(ctx context.Context) bool {
+	return ctx.Value(setBindingsKey{}) == true
+}

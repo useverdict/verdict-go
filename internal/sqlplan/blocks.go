@@ -59,6 +59,8 @@ const (
 	Star
 	Select
 	Compound
+	Reuse
+	Except
 	Recursive
 	With
 	Table

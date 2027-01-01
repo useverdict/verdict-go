@@ -9,152 +9,140 @@ CROSS JOIN "public"."items" AS belongs_to_row
 WHERE is_active_row."user_id" = $1::uuid
 AND belongs_to_row."id" IS NOT NULL
 AND belongs_to_row."organization_id" = $2::uuid
-AND ((EXISTS (
-      -- Shared: has_permission(user: User, "view", item: Item) if is_within(item, ancestor) and has_role(user, role, ancestor) and propagating_role_grants(role, action) [role: "editor" | "viewer"]
-      -- Shared: @table("item_lineage") declare is_within(Item, Item)
-      SELECT 1
-      FROM "public"."item_lineage" AS is_within_row
-      WHERE is_within_row."ancestor_id" IS NOT NULL
-      AND is_within_row."descendant_id" = belongs_to_row."id"
-      AND ((EXISTS (
-            -- has_role <- user_share [role: "editor" | "viewer"]
-            -- Direct shares grant a role on the item.
+AND (EXISTS (
+    -- Shared: has_permission(user: User, "view", item: Item) if is_within(item, ancestor) and has_role(user, role, ancestor) and propagating_role_grants(role, action) [role: "editor" | "viewer"]
+    -- Shared: @table("item_lineage") declare is_within(Item, Item)
+    SELECT 1
+    FROM "public"."item_lineage" AS is_within_row
+    WHERE is_within_row."ancestor_id" IS NOT NULL
+    AND is_within_row."descendant_id" = belongs_to_row."id"
+    AND (EXISTS (
+        -- has_role <- user_share [role: "editor" | "viewer"]
+        -- Direct shares grant a role on the item.
+        SELECT 1
+        FROM "public"."item_shares" AS user_share_row
+        WHERE user_share_row."user_id" = $1::uuid
+        AND user_share_row."item_id" = is_within_row."ancestor_id"
+        AND user_share_row."role" IN ('viewer', 'editor')
+      )
+      OR EXISTS (
+        -- has_role <- (shared_with_team and has_team_role) [role: "editor" | "viewer"] [member_role: "lead" | "member"]
+        -- Team shares apply only to members of the team.
+        SELECT 1
+        FROM "public"."team_shares" AS shared_with_team_row
+        JOIN "public"."team_roles" AS has_team_role_row ON has_team_role_row."team_id" = shared_with_team_row."team_id"
+        WHERE shared_with_team_row."item_id" = is_within_row."ancestor_id"
+        AND has_team_role_row."user_id" = $1::uuid
+        AND shared_with_team_row."role" IN ('viewer', 'editor')
+        AND has_team_role_row."role" IN ('member', 'lead')
+      )
+      OR EXISTS (
+        -- has_role <- (shared_with_group and linked_profile and group_profile) [role: "editor" | "viewer"]
+        SELECT 1
+        FROM "public"."group_shares" AS shared_with_group_row
+        CROSS JOIN "public"."linked_profiles" AS linked_profile_row
+        JOIN "public"."group_profiles" AS group_profile_row ON group_profile_row."profile_id" = linked_profile_row."profile_id"
+        AND group_profile_row."group_id" = shared_with_group_row."group_id"
+        WHERE shared_with_group_row."item_id" = is_within_row."ancestor_id"
+        AND linked_profile_row."user_id" = $1::uuid
+        AND shared_with_group_row."role" IN ('viewer', 'editor')
+      )
+      OR EXISTS (
+        -- has_role("editor") <- (team_root_folder and has_team_role) [role: "lead" | "owner"]
+        SELECT 1
+        FROM "public"."team_root_folders" AS team_root_folder_row
+        JOIN "public"."team_roles" AS has_team_role_row_2 ON has_team_role_row_2."team_id" = team_root_folder_row."team_id"
+        WHERE team_root_folder_row."item_id" = is_within_row."ancestor_id"
+        AND has_team_role_row_2."user_id" = $1::uuid
+        AND has_team_role_row_2."role" IN ('lead', 'owner')
+      )
+      OR EXISTS (
+        -- has_role("editor") <- personal_root_folder
+        SELECT 1
+        FROM "public"."personal_root_folders" AS personal_root_folder_row
+        WHERE personal_root_folder_row."item_id" = is_within_row."ancestor_id"
+        AND personal_root_folder_row."user_id" = $1::uuid
+      )
+      OR (EXISTS (
+          -- is_staff <- has_org_role [role: "admin" | "staff"]
+          SELECT 1
+          FROM "public"."organization_roles" AS has_org_role_row
+          WHERE has_org_role_row."user_id" = $1::uuid
+          AND has_org_role_row."organization_id" = $2::uuid
+          AND has_org_role_row."role" IN ('staff', 'admin')
+        )
+        AND EXISTS (
+          -- has_role("viewer") <- module_root_folder
+          SELECT 1
+          FROM "public"."module_root_folders" AS module_root_folder_row
+          WHERE module_root_folder_row."item_id" = is_within_row."ancestor_id"
+          AND module_root_folder_row."module" IN ('org_files', 'shared_templates')
+          AND module_root_folder_row."organization_id" = $2::uuid
+        )))
+  )
+  OR EXISTS (
+    -- Shared: has_permission(user, "view", folder) if is_folder(folder) and has_role(user, "folder_viewer", folder)
+    -- Shared: @table("items") declare is_folder(Item)
+    SELECT 1
+    FROM "public"."items" AS is_folder_row
+    WHERE is_folder_row."kind" = 'folder'
+    AND is_folder_row."id" = belongs_to_row."id"
+    AND (EXISTS (
+        -- has_role("folder_viewer") <- (team_root_folder and has_team_role) [role: "lead" | "member"]
+        SELECT 1
+        FROM "public"."team_root_folders" AS team_root_folder_row_2
+        JOIN "public"."team_roles" AS has_team_role_row_3 ON has_team_role_row_3."team_id" = team_root_folder_row_2."team_id"
+        WHERE team_root_folder_row_2."item_id" = belongs_to_row."id"
+        AND has_team_role_row_3."user_id" = $1::uuid
+        AND has_team_role_row_3."role" IN ('member', 'lead')
+      )
+      OR EXISTS (
+        -- has_role("folder_viewer") <- archive_root_folder
+        SELECT 1
+        FROM "public"."archive_root_folders" AS archive_root_folder_row
+        WHERE archive_root_folder_row."item_id" = belongs_to_row."id"
+        AND archive_root_folder_row."user_id" = $1::uuid
+      )
+      OR (EXISTS (
+          -- is_staff <- has_org_role [role: "admin" | "staff"]
+          SELECT 1
+          FROM "public"."organization_roles" AS has_org_role_row
+          WHERE has_org_role_row."user_id" = $1::uuid
+          AND has_org_role_row."organization_id" = $2::uuid
+          AND has_org_role_row."role" IN ('staff', 'admin')
+        )
+        AND (EXISTS (
+            -- has_role("folder_viewer") <- module_root_folder [module: "archives" | "notes" | "projects"]
             SELECT 1
-            FROM "public"."item_shares" AS user_share_row
-            WHERE user_share_row."user_id" = $1::uuid
-            AND user_share_row."item_id" = is_within_row."ancestor_id"
-            AND user_share_row."role" IN ('viewer', 'editor')
+            FROM "public"."module_root_folders" AS module_root_folder_row_3
+            WHERE module_root_folder_row_3."item_id" = belongs_to_row."id"
+            AND module_root_folder_row_3."organization_id" = $2::uuid
+            AND module_root_folder_row_3."module" IN ('projects', 'notes', 'archives')
           )
           OR EXISTS (
-            -- has_role <- (shared_with_team and has_team_role) [role: "editor" | "viewer"] [member_role: "lead" | "member"]
-            -- Team shares apply only to members of the team.
+            -- has_role("folder_viewer") <- org_system_folder
             SELECT 1
-            FROM "public"."team_shares" AS shared_with_team_row
-            JOIN "public"."team_roles" AS has_team_role_row ON has_team_role_row."team_id" = shared_with_team_row."team_id"
-            WHERE shared_with_team_row."item_id" = is_within_row."ancestor_id"
-            AND has_team_role_row."user_id" = $1::uuid
-            AND shared_with_team_row."role" IN ('viewer', 'editor')
-            AND has_team_role_row."role" IN ('member', 'lead')
-          )
-          OR EXISTS (
-            -- has_role <- (shared_with_group and linked_profile and group_profile) [role: "editor" | "viewer"]
-            SELECT 1
-            FROM "public"."group_shares" AS shared_with_group_row
-            CROSS JOIN "public"."linked_profiles" AS linked_profile_row
-            JOIN "public"."group_profiles" AS group_profile_row ON group_profile_row."profile_id" = linked_profile_row."profile_id"
-            AND group_profile_row."group_id" = shared_with_group_row."group_id"
-            WHERE shared_with_group_row."item_id" = is_within_row."ancestor_id"
-            AND linked_profile_row."user_id" = $1::uuid
-            AND shared_with_group_row."role" IN ('viewer', 'editor')
-          )
-          OR EXISTS (
-            -- has_role("editor") <- (team_root_folder and has_team_role) [role: "lead" | "owner"]
-            SELECT 1
-            FROM "public"."team_root_folders" AS team_root_folder_row
-            JOIN "public"."team_roles" AS has_team_role_row_2 ON has_team_role_row_2."team_id" = team_root_folder_row."team_id"
-            WHERE team_root_folder_row."item_id" = is_within_row."ancestor_id"
-            AND has_team_role_row_2."user_id" = $1::uuid
-            AND has_team_role_row_2."role" IN ('lead', 'owner')
-            AND 'editor'::text IN ('viewer', 'editor')
-          )
-          OR EXISTS (
-            -- has_role("editor") <- personal_root_folder
-            SELECT 1
-            FROM "public"."personal_root_folders" AS personal_root_folder_row
-            WHERE personal_root_folder_row."item_id" = is_within_row."ancestor_id"
-            AND personal_root_folder_row."user_id" = $1::uuid
-            AND 'editor'::text IN ('viewer', 'editor')
-          ))
-        OR (EXISTS (
-            -- is_staff <- has_org_role [role: "admin" | "staff"]
-            SELECT 1
-            FROM "public"."organization_roles" AS has_org_role_row
-            WHERE has_org_role_row."user_id" = $1::uuid
-            AND has_org_role_row."organization_id" = $2::uuid
-            AND has_org_role_row."role" IN ('staff', 'admin')
-          )
-          AND (EXISTS (
-              -- has_role("viewer") <- module_root_folder
-              SELECT 1
-              FROM "public"."module_root_folders" AS module_root_folder_row
-              WHERE module_root_folder_row."item_id" = is_within_row."ancestor_id"
-              AND module_root_folder_row."module" = 'org_files'
-              AND module_root_folder_row."organization_id" = $2::uuid
-              AND 'viewer'::text IN ('viewer', 'editor')
-            )
-            OR EXISTS (
-              -- has_role("editor") <- module_root_folder
-              SELECT 1
-              FROM "public"."module_root_folders" AS module_root_folder_row_2
-              WHERE module_root_folder_row_2."item_id" = is_within_row."ancestor_id"
-              AND module_root_folder_row_2."module" = 'shared_templates'
-              AND module_root_folder_row_2."organization_id" = $2::uuid
-              AND 'editor'::text IN ('viewer', 'editor')
-            ))))
-    )
-    OR EXISTS (
-      -- Shared: has_permission(user, "view", folder) if is_folder(folder) and has_role(user, "folder_viewer", folder)
-      -- Shared: @table("items") declare is_folder(Item)
-      SELECT 1
-      FROM "public"."items" AS is_folder_row
-      WHERE is_folder_row."kind" = 'folder'
-      AND is_folder_row."id" = belongs_to_row."id"
-      AND ((EXISTS (
-            -- has_role("folder_viewer") <- (team_root_folder and has_team_role) [role: "lead" | "member"]
-            SELECT 1
-            FROM "public"."team_root_folders" AS team_root_folder_row_2
-            JOIN "public"."team_roles" AS has_team_role_row_3 ON has_team_role_row_3."team_id" = team_root_folder_row_2."team_id"
-            WHERE team_root_folder_row_2."item_id" = belongs_to_row."id"
-            AND has_team_role_row_3."user_id" = $1::uuid
-            AND has_team_role_row_3."role" IN ('member', 'lead')
-          )
-          OR EXISTS (
-            -- has_role("folder_viewer") <- archive_root_folder
-            SELECT 1
-            FROM "public"."archive_root_folders" AS archive_root_folder_row
-            WHERE archive_root_folder_row."item_id" = belongs_to_row."id"
-            AND archive_root_folder_row."user_id" = $1::uuid
-          ))
-        OR (EXISTS (
-            -- is_staff <- has_org_role [role: "admin" | "staff"]
-            SELECT 1
-            FROM "public"."organization_roles" AS has_org_role_row
-            WHERE has_org_role_row."user_id" = $1::uuid
-            AND has_org_role_row."organization_id" = $2::uuid
-            AND has_org_role_row."role" IN ('staff', 'admin')
-          )
-          AND (EXISTS (
-              -- has_role("folder_viewer") <- module_root_folder [module: "archives" | "notes" | "projects"]
-              SELECT 1
-              FROM "public"."module_root_folders" AS module_root_folder_row_3
-              WHERE module_root_folder_row_3."item_id" = belongs_to_row."id"
-              AND module_root_folder_row_3."organization_id" = $2::uuid
-              AND module_root_folder_row_3."module" IN ('projects', 'notes', 'archives')
-            )
-            OR EXISTS (
-              -- has_role("folder_viewer") <- org_system_folder
-              SELECT 1
-              FROM "public"."organization_system_folders" AS org_system_folder_row
-              WHERE org_system_folder_row."item_id" = belongs_to_row."id"
-              AND org_system_folder_row."organization_id" = $2::uuid
-            )))
-        OR (EXISTS (
-            -- is_org_member <- has_org_role
-            SELECT 1
-            FROM "public"."organization_roles" AS has_org_role_row_2
-            WHERE has_org_role_row_2."role" IS NOT NULL
-            AND has_org_role_row_2."user_id" = $1::uuid
-            AND has_org_role_row_2."organization_id" = $2::uuid
-          )
-          AND (EXISTS (
-              -- has_role("folder_viewer") <- module_root_folder
-              SELECT 1
-              FROM "public"."module_root_folders" AS module_root_folder_row_4
-              WHERE module_root_folder_row_4."item_id" = belongs_to_row."id"
-              AND module_root_folder_row_4."module" = 'workspaces'
-              AND module_root_folder_row_4."organization_id" = $2::uuid
-            ))))
-    )))
+            FROM "public"."organization_system_folders" AS org_system_folder_row
+            WHERE org_system_folder_row."item_id" = belongs_to_row."id"
+            AND org_system_folder_row."organization_id" = $2::uuid
+          )))
+      OR (EXISTS (
+          -- is_org_member <- has_org_role
+          SELECT 1
+          FROM "public"."organization_roles" AS has_org_role_row_2
+          WHERE has_org_role_row_2."role" IS NOT NULL
+          AND has_org_role_row_2."user_id" = $1::uuid
+          AND has_org_role_row_2."organization_id" = $2::uuid
+        )
+        AND EXISTS (
+          -- has_role("folder_viewer") <- module_root_folder
+          SELECT 1
+          FROM "public"."module_root_folders" AS module_root_folder_row_4
+          WHERE module_root_folder_row_4."item_id" = belongs_to_row."id"
+          AND module_root_folder_row_4."module" = 'workspaces'
+          AND module_root_folder_row_4."organization_id" = $2::uuid
+        )))
+  ))
 AND NOT EXISTS (
   -- deny <- is_suspended
   -- Suspended users lose access to every item.

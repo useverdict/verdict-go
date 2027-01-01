@@ -21,16 +21,11 @@ JOIN (
     FROM (
       SELECT readable_row."d" AS value
       FROM readable AS readable_row
-      WHERE readable_row."u" = $2::text
-    ) AS permitted
-    WHERE NOT EXISTS (
-      SELECT 1
-      FROM (
+      WHERE readable_row."u" = $2::text EXCEPT (
         SELECT 'blocked'::text AS value
         WHERE 'alice'::text = $2::text
-      ) AS blocked
-      WHERE blocked.value = permitted.value
-    )
+      )
+    ) AS permitted
   ) AS allowed
 ) allowed ON allowed.document_id = d.id
 WHERE d.rank >= $1 ORDER BY d.rank DESC

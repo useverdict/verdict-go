@@ -261,6 +261,7 @@ func (c *GeneralClient) Query(ctx context.Context, q Query, opts ...QueryOption)
 		return QueryResult{}, err
 	}
 	request := evaluationRequest(q, o, pg.Bindings)
+	request.Distinct = pg.SetBindings(ctx)
 	request.Limit = limit
 	statement, err := c.prepare(request)
 	if err != nil {
@@ -501,6 +502,14 @@ func bindingRows(ctx context.Context, session db.Session, statement pg.Statement
 		}
 		binding := make(map[string]GroundTerm, len(statement.Bindings))
 		for i, name := range statement.Bindings {
+			if encoded[2*i] == "boolean" {
+				switch encoded[2*i+1] {
+				case "t":
+					encoded[2*i+1] = "true"
+				case "f":
+					encoded[2*i+1] = "false"
+				}
+			}
 			term, err := values.Decode(encoded[2*i], encoded[2*i+1])
 			if err != nil {
 				return err

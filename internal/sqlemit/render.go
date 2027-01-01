@@ -14,12 +14,17 @@ type Renderer struct {
 	SQLite           bool
 	MaxCompoundTerms int
 	hop              *sqlplan.Expr
+	sources          *sourceRefs
 }
 
 // Render assembles a complete statement, including any caller-side predicate.
 func (r Renderer) Render(plan sqlplan.SqlPlan) string {
 	r.MaxCompoundTerms = plan.MaxCompoundTerms
+	plan = r.shareSources(plan)
 	sql := r.with(plan.CTEs, plan.Recursive, "\n") + r.Expr(plan.Body)
+	if plan.Result.Predicate && plan.Membership.Op == sqlplan.Missing && len(plan.CTEs) > 0 {
+		sql = "(" + sql + ")"
+	}
 	if plan.Membership.Op != sqlplan.Missing {
 		sql = r.Expr(plan.Membership) + " IN (" + sql + ")"
 	}
@@ -97,6 +102,12 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		name := x.Name
 		if x.Data != nil {
 			name = RelationName(x.Data.Columns[0], name)
+			if r.sources != nil && x.Qualifier != "" {
+				r.sources.table(x, name)
+				if shared := r.sources.shared[name]; shared != "" {
+					name = shared
+				}
+			}
 		} else if x.Index == 1 {
 			name = Quote(name)
 		}
@@ -108,6 +119,17 @@ func (r Renderer) Expr(x sqlplan.Expr) string {
 		return r.joined(x.Data.Block.From)
 	case sqlplan.Select:
 		return r.block(x.Data.Block, nil)
+	case sqlplan.Except:
+		left, right := r.Expr(x.Data.Args[0]), r.Expr(x.Data.Args[1])
+		if r.SQLite {
+			if x.Data.Args[1].Op == sqlplan.Compound {
+				right = "SELECT value FROM (" + right + ")"
+			}
+			return left + " EXCEPT " + right
+		}
+		return left + " EXCEPT (" + right + ")"
+	case sqlplan.Reuse:
+		return r.Expr(x.Data.Args[0])
 	case sqlplan.Compound:
 		return r.compound(x, nil)
 	case sqlplan.Recursive:

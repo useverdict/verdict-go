@@ -5,8 +5,8 @@
 "verdict_aot_outer"."verdict_aot_input" IN (
   -- allow("view") <- (visible <- (container <- service_grant and workspace_document))
   SELECT DISTINCT poly_workspace_documents_row."document"
-  FROM "public"."poly_service_grants" AS poly_service_grants_row_2
-  JOIN "public"."poly_workspace_documents" AS poly_workspace_documents_row ON poly_workspace_documents_row."container" COLLATE "C" = poly_service_grants_row_2."container"
-  WHERE poly_service_grants_row_2."subject" = $1::text
+  FROM "public"."poly_service_grants" AS poly_service_grants_row
+  JOIN "public"."poly_workspace_documents" AS poly_workspace_documents_row ON poly_workspace_documents_row."container" COLLATE "C" = poly_service_grants_row."container"
+  WHERE poly_service_grants_row."subject" = $1::text
   AND poly_workspace_documents_row."document" IS NOT NULL
 )

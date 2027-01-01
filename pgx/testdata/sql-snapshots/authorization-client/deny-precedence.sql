@@ -17,16 +17,16 @@ SELECT (NOT EXISTS (
   )
   AND EXISTS (
     SELECT 1
-    WHERE ((EXISTS (
-          SELECT 1
-          FROM verdict_walk AS verdict_walk_row
-          JOIN "direct_grants" AS direct_grant_row ON direct_grant_row."document_id" COLLATE "C" = verdict_walk_row.node
-          WHERE direct_grant_row."user_id" = $2::text
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM verdict_walk AS verdict_walk_row
-          JOIN "shared_grants" AS shared_grant_row ON shared_grant_row."document_id" COLLATE "C" = verdict_walk_row.node
-          WHERE shared_grant_row."user_id" = $2::text
-        )))
+    WHERE (EXISTS (
+        SELECT 1
+        FROM verdict_walk AS verdict_walk_row
+        JOIN "direct_grants" AS direct_grant_row ON direct_grant_row."document_id" COLLATE "C" = verdict_walk_row.node
+        WHERE direct_grant_row."user_id" = $2::text
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM verdict_walk AS verdict_walk_row
+        JOIN "shared_grants" AS shared_grant_row ON shared_grant_row."document_id" COLLATE "C" = verdict_walk_row.node
+        WHERE shared_grant_row."user_id" = $2::text
+      ))
   )) AS result
