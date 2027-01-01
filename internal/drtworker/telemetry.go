@@ -116,7 +116,7 @@ func explainPending(ctx context.Context) (err error) {
 	}
 	for i, q := range t.SQL[len(t.SQL)-len(t.args):] {
 		var raw []byte
-		if err := scan("EXPLAIN (FORMAT JSON, COSTS OFF) "+q, t.args[i], &raw); err != nil {
+		if err := scan("EXPLAIN (ANALYZE, FORMAT JSON, COSTS OFF, TIMING OFF) "+q, t.args[i], &raw); err != nil {
 			return err
 		}
 		var plans []json.RawMessage

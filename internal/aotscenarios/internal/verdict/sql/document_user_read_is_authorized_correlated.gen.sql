@@ -3,20 +3,23 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 (
-  SELECT verdict_outer.value IS NOT NULL
-  AND (EXISTS (
+  SELECT (verdict_outer.value IS NOT NULL
+    AND EXISTS (
       SELECT 1
-      FROM "public"."aot_grants" AS aot_grants_row
-      WHERE aot_grants_row."actor" = $1::text
-      AND aot_grants_row."document" COLLATE "C" = verdict_outer.value
-      AND aot_grants_row."org" = $2::text
-      AND aot_grants_row."archived_at" IS NULL
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM unnest($3::text[], $4::text[]) AS incoming(v0, v1)
-      WHERE incoming.v0 = $1::text
-      AND incoming.v1 COLLATE "C" = verdict_outer.value
+      WHERE ((EXISTS (
+            SELECT 1
+            FROM "public"."aot_grants" AS aot_grants_row
+            WHERE aot_grants_row."archived_at" IS NULL
+            AND aot_grants_row."actor" = $1::text
+            AND aot_grants_row."document" COLLATE "C" = verdict_outer.value
+            AND aot_grants_row."org" = $2::text
+          )
+          OR EXISTS (
+            SELECT 1
+            FROM unnest($3::text[], $4::text[]) AS emergency_row(v0, v1)
+            WHERE emergency_row.v0 = $1::text
+            AND emergency_row.v1 COLLATE "C" = verdict_outer.value
+          )))
     ))
   FROM (
     SELECT "verdict_aot_outer"."verdict_aot_input" AS value

@@ -3,9 +3,9 @@
 
 SELECT allowed.value AS "value"
 FROM (
-  SELECT DISTINCT aot_service_grants_row."document"::text COLLATE "C" AS value
-  FROM "public"."aot_service_grants" AS aot_service_grants_row
-  WHERE aot_service_grants_row."actor" = $1::text
-  AND aot_service_grants_row."document" IS NOT NULL
-  AND aot_service_grants_row."org" = $2::text
+  SELECT DISTINCT service_grant_row."document" AS value
+  FROM "public"."aot_service_grants" AS service_grant_row
+  WHERE service_grant_row."document" IS NOT NULL
+  AND service_grant_row."actor" = $1::text
+  AND service_grant_row."org" = $2::text
 ) AS allowed

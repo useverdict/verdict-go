@@ -2,16 +2,11 @@
 -- Parameters: $1 = actor (ServiceAccount)
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
--- allow("view") <- visible <- workspace_document
 "verdict_aot_outer"."verdict_aot_input" IN (
-  SELECT DISTINCT workspace_document_row."document"
-  FROM (
-    -- container <- service_grant
-    SELECT poly_service_grants_row."container"::text COLLATE "C"
-    FROM "public"."poly_service_grants" AS poly_service_grants_row
-    WHERE poly_service_grants_row."subject" = $1::text
-    AND poly_service_grants_row."container" IS NOT NULL
-  ) AS container_row("group")
-  JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = container_row."group"
-  WHERE workspace_document_row."document" IS NOT NULL
+  -- allow("view") <- (visible <- (container <- service_grant and workspace_document))
+  SELECT DISTINCT poly_workspace_documents_row."document"
+  FROM "public"."poly_service_grants" AS poly_service_grants_row_2
+  JOIN "public"."poly_workspace_documents" AS poly_workspace_documents_row ON poly_workspace_documents_row."container" COLLATE "C" = poly_service_grants_row_2."container"
+  WHERE poly_service_grants_row_2."subject" = $1::text
+  AND poly_workspace_documents_row."document" IS NOT NULL
 )

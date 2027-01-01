@@ -2,22 +2,21 @@
 -- Parameters: $1 = actor (User), $2 = has_session_role argument 1 (User) [uuid[]], $3 = has_session_role argument 2 (string) [text[]], $4 = has_session_role argument 3 (Organization) [uuid[]], $5 = $org_id (Organization), $6 = resource (Organization)
 
 SELECT (NOT EXISTS (
-    -- Actor gate: deny(user: User, _, _) if is_suspended(user)
+    -- deny <- is_suspended
     -- Suspended users cannot access organizations or reports.
-    -- Actor gate: @table("users") declare is_suspended(User)
     SELECT 1
-    FROM "public"."users" AS users_row
-    WHERE users_row."id" = $1::uuid
-    AND users_row."suspended" = TRUE
+    FROM "public"."users" AS is_suspended_row
+    WHERE is_suspended_row."suspended" = TRUE
+    AND is_suspended_row."id" = $1::uuid
   )
   AND EXISTS (
     -- allow("access") <- has_session_role [role: "org:admin" | "org:member"]
     -- A session role grants access to its bound organization.
     -- @context declare has_session_role(User, string, Organization)
     SELECT 1
-    FROM unnest($2::uuid[], $3::text[], $4::uuid[]) AS incoming(v0, v1, v2)
-    WHERE incoming.v0 = $1::uuid
-    AND incoming.v1 IN ('org:admin', 'org:member')
-    AND incoming.v2 = $5::uuid
-    AND $5::uuid = $6::uuid
+    FROM unnest($2::uuid[], $3::text[], $4::uuid[]) AS has_session_role_row(v0, v1, v2)
+    WHERE has_session_role_row.v0 = $1::uuid
+    AND has_session_role_row.v2 = $5::uuid
+    AND $6::uuid = $5::uuid
+    AND has_session_role_row.v1 IN ('org:admin', 'org:member')
   )) AS result

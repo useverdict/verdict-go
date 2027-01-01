@@ -2,32 +2,19 @@
 -- Parameters: $1 = actor (User)
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
--- allow(subject, "view", document) if visible(subject, document)
 "verdict_aot_outer"."verdict_aot_input" IN (
-  SELECT DISTINCT visible_row."document"
-  FROM (
-    -- visible <- team_document
-    SELECT team_document_row."document"
-    FROM (
-      -- container <- team_grant
-      SELECT poly_team_grants_row."container"
-      FROM "public"."poly_team_grants" AS poly_team_grants_row
-      WHERE poly_team_grants_row."subject" = $1::uuid
-      AND poly_team_grants_row."container" IS NOT NULL
-    ) AS container_row("group")
-    JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = container_row."group"
-    WHERE team_document_row."document" IS NOT NULL
-    UNION ALL
-    -- visible <- workspace_document
-    SELECT workspace_document_row."document"
-    FROM (
-      -- container <- workspace_grant
-      SELECT poly_workspace_grants_row."container"::text COLLATE "C"
-      FROM "public"."poly_workspace_grants" AS poly_workspace_grants_row
-      WHERE poly_workspace_grants_row."subject" = $1::uuid
-      AND poly_workspace_grants_row."container" IS NOT NULL
-    ) AS container_row_2("group")
-    JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = container_row_2."group"
-    WHERE workspace_document_row."document" IS NOT NULL
-  ) AS visible_row("document")
+  -- Shared: allow(subject, "view", document) if visible(subject, document)
+  -- visible <- (team_document and container <- team_grant)
+  SELECT DISTINCT poly_team_documents_row."document"
+  FROM "public"."poly_team_documents" AS poly_team_documents_row
+  JOIN "public"."poly_team_grants" AS poly_team_grants_row ON poly_team_grants_row."container" = poly_team_documents_row."container"
+  WHERE poly_team_documents_row."document" IS NOT NULL
+  AND poly_team_grants_row."subject" = $1::uuid
+  UNION ALL
+  -- visible <- (workspace_document and container <- workspace_grant)
+  SELECT DISTINCT poly_workspace_documents_row."document"
+  FROM "public"."poly_workspace_documents" AS poly_workspace_documents_row
+  JOIN "public"."poly_workspace_grants" AS poly_workspace_grants_row_2 ON poly_workspace_grants_row_2."container" COLLATE "C" = poly_workspace_documents_row."container"
+  WHERE poly_workspace_documents_row."document" IS NOT NULL
+  AND poly_workspace_grants_row_2."subject" = $1::uuid
 )

@@ -528,7 +528,7 @@ func TestWhereSQL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `(grants_row."deleted_at" IS NULL AND (grants_row."role" != 'org:client' OR grants_row."role" IS NULL) OR grants_row."active" = TRUE AND grants_row."rank" != -1)`
+	want := `(grant_row."deleted_at" IS NULL AND (grant_row."role" != 'org:client' OR grant_row."role" IS NULL) OR grant_row."active" = TRUE AND grant_row."rank" != -1)`
 	if !strings.Contains(stmt.SQL, want) {
 		t.Fatalf("expected grouped filter %s in SQL:\n%s", want, stmt.SQL)
 	}
@@ -576,12 +576,8 @@ func TestExistsBoundsSharedDefinitionExpansion(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if action == "read" {
-			if strings.Contains(frag.SQL, "WITH ") || strings.Count(frag.SQL, `"documents"`) != 64 {
-				t.Fatalf("expected inline shared definitions with redundant scans removed: %s", frag.SQL)
-			}
-		} else if !strings.HasPrefix(frag.SQL, "EXISTS (WITH ") || strings.Count(frag.SQL, `"documents"`) != 1 {
-			t.Fatalf("expected shared CTEs: %s", frag.SQL)
+		if strings.Count(frag.SQL, `"documents"`) != 1 || !strings.Contains(frag.SQL, `"d"."id" IN (SELECT DISTINCT documents_row."id"`) {
+			t.Fatalf("expected one document membership scan for %s: %s", action, frag.SQL)
 		}
 	}
 }

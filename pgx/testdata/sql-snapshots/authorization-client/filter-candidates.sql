@@ -9,67 +9,42 @@ FROM (
       FROM unnest($1::text[]) AS candidate(value)
     ),
     "readable"("user", "document") AS (
-      WITH RECURSIVE verdict_walk(candidate, node) AS (
-        SELECT w.node, w.node
-        FROM (
-          SELECT value::text COLLATE "C" AS node
-          FROM filter_candidates
-        ) AS w
-        WHERE w.node IS NOT NULL
-        UNION
-        SELECT w.candidate, hop.node
-        FROM verdict_walk AS w
-        CROSS JOIN LATERAL (
-          SELECT e.c1 AS node
-          FROM (
-            SELECT parents_row."child"::text COLLATE "C", parents_row."parent"::text COLLATE "C"
-            FROM "parents" AS parents_row
-            WHERE parents_row."child" IS NOT NULL
-            AND parents_row."parent" IS NOT NULL
-          ) AS e(c0, c1)
-          WHERE e.c0 = w.node
-          OFFSET 0
-        ) AS hop
-      )
-      SELECT DISTINCT b."user", w.candidate
-      FROM verdict_walk AS w
-      JOIN (
-        SELECT $2::text, direct_grants_row."document_id"::text COLLATE "C"
-        FROM "direct_grants" AS direct_grants_row
-        WHERE direct_grants_row."user_id" = $2::text
-        AND direct_grants_row."document_id" IS NOT NULL
-        UNION ALL
-        SELECT $2::text, shared_grants_row."document_id"::text COLLATE "C"
-        FROM "shared_grants" AS shared_grants_row
-        WHERE shared_grants_row."user_id" = $2::text
-        AND shared_grants_row."document_id" IS NOT NULL
-      ) AS b("user", "document") ON w.node = b."document"
+      SELECT $2::text COLLATE "C", direct_grant_row."document_id"::text COLLATE "C"
+      FROM "direct_grants" AS direct_grant_row
+      WHERE direct_grant_row."document_id" IS NOT NULL
+      AND direct_grant_row."user_id" = $2::text
+      UNION
+      SELECT $2::text COLLATE "C", shared_grant_row."document_id"::text COLLATE "C"
+      FROM "shared_grants" AS shared_grant_row
+      WHERE shared_grant_row."document_id" IS NOT NULL
+      AND shared_grant_row."user_id" = $2::text
+      UNION
+      SELECT $2::text COLLATE "C", parent_row."child"::text COLLATE "C"
+      FROM readable AS recursive_row
+      JOIN "parents" AS parent_row ON parent_row."parent" COLLATE "C" = recursive_row."document"
+      WHERE recursive_row."user" = $2::text
+      AND parent_row."child" IS NOT NULL
     )
-    SELECT DISTINCT allow_row."document" AS value
+    SELECT DISTINCT permitted.value AS value
     FROM (
-      SELECT readable_row."user", readable_row."document"
-      FROM "readable" AS readable_row
-    ) AS allow_row("user", "document")
+      SELECT readable_row."document" AS value
+      FROM readable AS readable_row
+      WHERE readable_row."user" = $2::text
+    ) AS permitted
     WHERE NOT EXISTS (
       SELECT 1
       FROM (
-        SELECT blocks_row."document_id"::text COLLATE "C"
-        FROM "blocks" AS blocks_row
-        WHERE blocks_row."user_id" = $2::text
-        AND EXISTS (
-          SELECT 1
-          FROM filter_candidates
-          WHERE blocks_row."document_id" COLLATE "C" = filter_candidates.value
-        )
-      ) AS deny_row("document")
-      WHERE $2::text = allow_row."user"
-      AND deny_row."document" = allow_row."document"
+        SELECT blocked_row."document_id" AS value
+        FROM "blocks" AS blocked_row
+        WHERE blocked_row."document_id" IS NOT NULL
+        AND blocked_row."user_id" = $2::text
+      ) AS blocked
+      WHERE blocked.value = permitted.value
     )
-    AND allow_row."user" = $2::text
     AND EXISTS (
       SELECT 1
       FROM filter_candidates
-      WHERE allow_row."document" = filter_candidates.value
+      WHERE permitted.value = filter_candidates.value
     )
   ) AS allowed
 ) AS filtered

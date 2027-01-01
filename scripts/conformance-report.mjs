@@ -608,6 +608,11 @@ export async function readArtifact(api, runId) {
       "scenarios-sqlite": [19, [["go-sqlite", 19]]],
       level1: [25, [["go-dynamic", 25], ["go-l1-aot-specialized", 3], ["go-l1-aot-shared", 3]]],
       "level2-pg": [25, [["go-pgx", 25], ["go-stdsql", 25], ["go-sqlgen-inline", 25], ["go-l2-aot-specialized", 3], ["go-l2-aot-shared", 3]]],
+      "fanout": [1, [["go-pgx", 1]]],
+      "prove-fanout-pg-1": [1, [["go-pgx", 1]]],
+      "prove-fanout-pg-2": [1, [["go-pgx", 1]]],
+      "prove-fanout-sqlite-1": [1, [["go-sqlite", 1]]],
+      "prove-fanout-sqlite-2": [1, [["go-sqlite", 1]]],
       negative: [150, [["go-negative", 150]]],
     };
     expected["scenarios-pg"] = [19, expected["level2-pg"][1].map(([name]) => [name, 19])];

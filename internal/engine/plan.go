@@ -36,12 +36,6 @@ type Relation struct {
 	stratum int
 }
 
-// StorageVariant identifies a concrete storage layout within a query plan.
-func (r Relation) StorageVariant(index int) Relation {
-	r.variant = -index
-	return r
-}
-
 // IsStratum reports whether the relation contains a subset of a predicate's rules.
 func (r Relation) IsStratum() bool { return r.stratum != 0 }
 
@@ -57,13 +51,15 @@ type Definition struct {
 	Facts     []values.Fact
 	Context   []language.Context
 	Recursive bool
+	// Component identifies a mutually recursive group in dependency order.
+	Component []Relation
 }
 
 // inputs walks the resolved calls of every rule in the definition.
 func (d *Definition) inputs() iter.Seq[*Relation] {
 	return func(yield func(*Relation) bool) {
 		for i := range d.Clauses {
-			for input := range d.Clauses[i].inputs() {
+			for input := range d.Clauses[i].calls {
 				if !yield(input) {
 					return
 				}
@@ -80,6 +76,7 @@ type Plan struct {
 	definitions     map[Relation]*Definition
 	order           []*Definition
 	types           map[Relation][]tagSet
+	signatures      map[Relation][]termConstraint
 	reachable       *Cache[[]*Definition]
 }
 
@@ -226,10 +223,10 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 			}
 		}
 	}
+	plan.removeForwardingCycles(declared)
 	declared = plan.stratify(declared)
-	state := make(map[Relation]uint8)
-	for _, definition := range declared {
-		if err := plan.visit(definition, state); err != nil {
+	for _, group := range orderedComponents(declared, plan.definitions, true, true) {
+		if err := plan.addComponent(group); err != nil {
 			return nil, err
 		}
 	}
@@ -239,7 +236,21 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		}
 	}
 	plan.inferTypes()
+	plan.signatures = plan.inferSignatures(plan.order)
 	return plan, nil
+}
+
+// HasPositiveProducer identifies predicates with at least one derivation
+// that can include evidence. Other rules may still establish the decision.
+func (p *Plan) HasPositiveProducer(root Relation) bool {
+	def := p.definitions[root]
+	if def == nil {
+		return false
+	}
+	if len(def.Sources)+len(def.Context)+len(def.Facts) > 0 {
+		return true
+	}
+	return slices.ContainsFunc(def.Clauses, func(c Clause) bool { return len(c.Tests)+len(c.LiteralFilters) == 0 })
 }
 
 // Reachable returns only definitions required by the requested relation.
@@ -248,41 +259,34 @@ func (p *Plan) Reachable(root Relation) []*Definition {
 	if ordered, found := p.reachable.Get(key); found {
 		return ordered
 	}
-	seen := make(map[Relation]bool)
-	var selectDependencies func(Relation)
-	selectDependencies = func(id Relation) {
-		if seen[id] {
-			return
-		}
-		seen[id] = true
-		if definition := p.definitions[id]; definition != nil {
-			for input := range definition.inputs() {
-				selectDependencies(*input)
-			}
-		}
-	}
-	selectDependencies(root)
-	var ordered []*Definition
-	for _, definition := range p.order {
-		if seen[definition.Relation] {
-			ordered = append(ordered, definition)
-		}
-	}
+	ordered := dependencies(p.order, p.definitions, root)
 	p.reachable.Put(key, ordered, 0)
 	return ordered
 }
 
-// MappedNames returns unqualified table names that SQL CTEs must not shadow.
-func (p *Plan) MappedNames() map[string]bool {
-	names := make(map[string]bool)
-	for _, definition := range p.order {
-		for _, source := range definition.Sources {
-			if source.Schema == "" {
-				names[source.Table] = true
+// dependencies retains the original order after action pruning or root selection.
+func dependencies(order []*Definition, definitions map[Relation]*Definition, root Relation) []*Definition {
+	seen := make(map[Relation]bool)
+	var visit func(Relation)
+	visit = func(id Relation) {
+		if seen[id] {
+			return
+		}
+		seen[id] = true
+		if def := definitions[id]; def != nil {
+			for input := range def.inputs() {
+				visit(*input)
 			}
 		}
 	}
-	return names
+	visit(root)
+	var ordered []*Definition
+	for _, def := range order {
+		if seen[def.Relation] {
+			ordered = append(ordered, definitions[def.Relation])
+		}
+	}
+	return ordered
 }
 
 // ValidateContext verifies that per-call facts use declared signatures.
@@ -347,7 +351,7 @@ func ValidateSource(source language.Source) error {
 				return Invalid("invalid-source", "%s requires text, varchar, or uuid", column.Name)
 			}
 		case "integer":
-			switch language.PhysicalType(column.Physical) {
+			switch physical {
 			case "integer", "bigint", "timestamptz:s", "timestamptz:ms":
 			default:
 				return Invalid("invalid-source", "%s requires integer, bigint, timestamptz:s, or timestamptz:ms", column.Name)
@@ -439,43 +443,42 @@ func equalSignature(a, b language.SignatureTerm) bool {
 	return *a.Literal == *b.Literal
 }
 
-func (p *Plan) visit(definition *Definition, state map[Relation]uint8) error {
-	if state[definition.Relation] == 2 {
-		return nil
+// addComponent validates recursive inputs before publishing the group's
+// original definitions together. A step can read one working row.
+func (p *Plan) addComponent(group []*Definition) error {
+	members := make([]Relation, len(group))
+	for i, def := range group {
+		members[i] = def.Relation
 	}
-	state[definition.Relation] = 1
-	for i := range definition.Clauses {
-		clause := &definition.Clauses[i]
-		for input, negated := range clause.inputs() {
-			id := *input
-			switch {
-			case id == definition.Relation:
-				if negated {
-					return Invalid("recursive-negation", "recursive negation of %s", id.Name)
+	for _, def := range group {
+		if len(group) > 1 {
+			def.Component = members
+		}
+		for i := range def.Clauses {
+			clause := &def.Clauses[i]
+			for input, call := range clause.calls {
+				if !slices.Contains(members, *input) {
+					continue
+				}
+				if call.negated {
+					return Invalid("recursive-negation", "recursive negation of %s", input.Name)
 				}
 				if clause.Recursive {
-					return Invalid("unsupported", "nonlinear recursion of %s", id.Name)
+					return Invalid("unsupported", "nonlinear recursion of %s", input.Name)
 				}
 				clause.Recursive = true
-				definition.Recursive = true
-			case state[id] == 1:
-				code := "unsupported"
-				if negated {
-					code = "recursive-negation"
-				}
-				return Invalid(code, "mutually recursive predicate %s", id.Name)
-			default:
-				if err := p.visit(p.definitions[id], state); err != nil {
-					return err
-				}
+				def.Recursive = true
+			}
+			if len(group) > 1 && len(clause.Unbound) != 0 {
+				return Invalid("unsupported", "unbound output in recursive predicate %s", def.Name)
+			}
+			for j := range clause.Joins {
+				join := &clause.Joins[j]
+				join.Self = slices.Contains(members, join.Relation)
 			}
 		}
-		for j := range clause.Joins {
-			clause.Joins[j].Self = clause.Joins[j].Relation == definition.Relation
-		}
 	}
-	state[definition.Relation] = 2
-	p.order = append(p.order, definition)
+	p.order = append(p.order, group...)
 	return nil
 }
 
@@ -526,33 +529,16 @@ func sample(tag string) string {
 }
 
 // Impossible reports that no positive seed exists for the selected predicate.
-func Impossible(definitions []*Definition, root Relation, context []values.Fact) bool {
+func Impossible(definitions []*Definition, root Relation) bool {
 	nonempty := make(map[Relation]bool, len(definitions))
-	for _, definition := range definitions {
-		id := definition.Relation
-		if len(definition.Sources) != 0 || len(definition.Facts) != 0 {
-			nonempty[id] = true
-			continue
+	for _, def := range definitions {
+		// A later member can supply a seed to an earlier member.
+		if len(def.Component) > 0 || len(def.Context) > 0 {
+			return false
 		}
-		for _, fact := range context {
-			if fact.Name == id.Name && len(fact.Terms) == id.Arity {
-				nonempty[id] = true
-				break
-			}
-		}
-		for _, clause := range definition.Clauses {
-			possible := true
-			for _, join := range clause.Joins {
-				if !nonempty[join.Relation] {
-					possible = false
-					break
-				}
-			}
-			if possible {
-				nonempty[id] = true
-				break
-			}
-		}
+		nonempty[def.Relation] = len(def.Sources)+len(def.Facts) > 0 || slices.ContainsFunc(def.Clauses, func(c Clause) bool {
+			return !slices.ContainsFunc(c.Joins, func(j Join) bool { return !nonempty[j.Relation] })
+		})
 	}
 	return !nonempty[root]
 }

@@ -44,7 +44,7 @@ func (r *planner) filterContextUUID(relation engine.Relation, i int, tag string)
 	return r.request.FilterContextUUIDTags[tag] && len(required) != 0 && required[i]
 }
 
-func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr, []termSQL, []Expr) {
+func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr, []termSQL) {
 	layout := r.contextStorage(definition)
 	var positions []string
 	for i, column := range layout {
@@ -54,7 +54,7 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr
 	}
 	filter := strings.Join(positions, ",")
 	rows := (ContextInput{Relation: definition.Relation, Filter: filter}).Rows(r.request.Context)
-	var params, tests []Expr
+	var params []Expr
 	var columns []string
 	add := func(position int, column, physical, encoding string) {
 		origin := fmt.Sprintf("context-array:%s:%d:%d:%s", definition.Name, definition.Arity, position, encoding)
@@ -86,44 +86,14 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr
 		term := r.physicalTerm(tag, col(alias, column), physical)
 		term.rawText = physical == "text"
 		terms[i] = term
-		if demands := r.demands[definition.Relation]; len(demands) != 0 {
-			tests = append(tests, r.contextDemandTests(term, demands[i])...)
-		}
+
 	}
 	if len(layout) == 0 {
 		add(0, "unit", "boolean", "unit")
 	}
 	scan := typed(ArrayScan, alias, params...)
 	scan.Data.Columns = columns
-	return scan, terms, tests
-}
-
-func (r *planner) contextDemandTests(term termSQL, demand engine.Demand) []Expr {
-	var tests []Expr
-	if demand.Query != 0 {
-		position := demand.Query - 1
-		switch input := r.request.Query.Terms[position].(type) {
-		case values.GroundTerm:
-			tests = append(tests, r.equal(term, r.queryGround(position, input)))
-		case values.Variable:
-			if outer := r.request.Outer; outer != nil && position == outer.Position && (!r.output.Predicate || r.boundArms != nil) {
-				ref := r.outerTerm()
-				if !outer.Direct && r.boundArms == nil {
-					ref = r.physicalTerm(r.literal(outer.Tag), outerValue(r.outerName), outer.Physical)
-				}
-				tests = append(tests, r.equal(term, ref))
-			} else if input.Name == "candidate" && len(r.request.Candidates) != 0 {
-				tests = append(tests, r.candidateMatch(term))
-			}
-		}
-	}
-	if demand.Runtime != "" {
-		tests = append(tests, r.equal(term, r.expression(values.Runtime(demand.Runtime), nil, "")))
-	}
-	if demand.Query == 0 && len(demand.Literals) != 0 {
-		tests = append(tests, r.literalFilter(term, demand.Literals))
-	}
-	return tests
+	return scan, terms
 }
 
 type ContextInput struct {

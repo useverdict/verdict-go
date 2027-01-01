@@ -12,9 +12,7 @@ import (
 
 // Emit renders the query and binds JSON arrays for json_each.
 func Emit(plan sqlplan.SqlPlan, maxParameters, maxSQLBytes int) (sqlemit.Statement, error) {
-	result := sqlemit.Statement{Statement: plan.Result}
-	result.SQL = sqlemit.Renderer{SQLite: true}.Render(plan)
-	sqlemit.CompactBinds(&result, plan.Offset, true)
+	result := sqlemit.Renderer{SQLite: true}.Emit(plan)
 	if len(result.Parameters) > 0 && max(1, plan.Offset)+len(result.Parameters)-1 > maxParameters {
 		return sqlemit.Statement{}, engine.Invalid("parameter-limit-exceeded", "SQL statement exceeds %d parameters", maxParameters)
 	}

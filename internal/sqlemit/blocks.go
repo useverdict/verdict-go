@@ -33,7 +33,10 @@ func (r Renderer) with(ctes []sqlplan.CTE, recursive bool, separator string) str
 			name += "(" + columns(cte.Columns, cte.Quoted) + ")"
 		}
 		name += " AS "
-		if cte.InlineHint && !r.SQLite {
+		if cte.Materialized {
+			name += "MATERIALIZED "
+		}
+		if cte.InlineHint {
 			name += "NOT MATERIALIZED "
 		}
 		gap := "\n"
@@ -90,7 +93,7 @@ func (r Renderer) named(x sqlplan.Expr, names []string) string {
 	case sqlplan.Compound:
 		return r.compound(x, names)
 	case sqlplan.With:
-		return r.with(x.Data.CTEs, true, " ") + r.named(x.Data.Args[0], names)
+		return r.with(x.Data.CTEs, x.Index == 1, " ") + r.named(x.Data.Args[0], names)
 	case sqlplan.Group:
 		return r.named(x.Data.Args[0], names)
 	default:
@@ -138,6 +141,9 @@ func (r Renderer) block(b *sqlplan.SelectBlock, names []string) string {
 		sql.WriteString(sep + value)
 		sep = " AND "
 	}
+	if b.Order.Op != sqlplan.Missing {
+		sql.WriteString(" ORDER BY " + r.Expr(b.Order))
+	}
 	if b.Limit > 0 {
 		sql.WriteString(" LIMIT " + strconv.Itoa(b.Limit))
 	}
@@ -164,7 +170,7 @@ func (r Renderer) compound(x sqlplan.Expr, names []string) string {
 	}
 	parts := make([]string, len(x.Data.Arms))
 	for i, arm := range x.Data.Arms {
-		if r.SQLite && arm.Op == sqlplan.Select && (arm.Data.Block.Barrier || arm.Data.Block.Limit != 0) {
+		if r.SQLite && arm.Op == sqlplan.Select && arm.Data.Block.Limit != 0 {
 			var aliases []string
 			if i == 0 {
 				aliases = names
@@ -188,6 +194,9 @@ func (r Renderer) recursive(x sqlplan.Expr) string {
 			seed = "SELECT * FROM " + seed
 		}
 		return seed + "\nUNION\n" + r.list(x.Data.Arms, "\nUNION\n")
+	}
+	if x.Index == 1 {
+		return seed + "\nUNION\n" + r.Expr(x.Data.Arms[0])
 	}
 	step := x.Data.Columns[0]
 	return "(" + seed + ")\nUNION\nSELECT " + step + ".* FROM " + Quote(x.Name) + " AS " + x.Qualifier +

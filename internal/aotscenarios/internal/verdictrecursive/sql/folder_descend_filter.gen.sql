@@ -5,49 +5,29 @@ WITH RECURSIVE filter_candidates(native) AS (
   SELECT id
   FROM unnest($1::uuid[]) AS candidate(id)
 ),
--- Recursive predicate: folder_access/2
-"folder_access"("actor", "folder") AS (
-  WITH RECURSIVE verdict_walk(candidate, node) AS (
-    SELECT w.node, w.node
-    FROM (
-      SELECT native AS node
-      FROM filter_candidates
-    ) AS w
-    WHERE w.node IS NOT NULL
-    UNION
-    -- Recursive step: folder_access(actor, folder) if folder_parent(folder, parent) and folder_access(actor, parent)
-    SELECT w.candidate, hop.node
-    FROM verdict_walk AS w
-    CROSS JOIN LATERAL (
-      SELECT e.c1 AS node
-      FROM (
-        -- @table("aot_folder_edges") declare folder_parent(child: Folder, parent: Folder)
-        SELECT aot_folder_edges_row."child", aot_folder_edges_row."parent"
-        FROM "public"."aot_folder_edges" AS aot_folder_edges_row
-        WHERE aot_folder_edges_row."child" IS NOT NULL
-        AND aot_folder_edges_row."parent" IS NOT NULL
-      ) AS e(c0, c1)
-      WHERE e.c0 = w.node
-      OFFSET 0
-    ) AS hop
-  )
-  SELECT DISTINCT b."actor", w.candidate
-  FROM verdict_walk AS w
-  JOIN (
-    -- Recursive seed: folder_access(actor, folder) if folder_grant(actor, folder)
-    -- Recursive seed: @table("aot_folders") declare folder_grant(actor: User, folder: Folder)
-    SELECT $2::text, aot_folders_row."folder"
-    FROM "public"."aot_folders" AS aot_folders_row
-    WHERE aot_folders_row."actor" = $2::text
-    AND aot_folders_row."folder" IS NOT NULL
-  ) AS b("actor", "folder") ON w.node = b."folder"
+verdict_walk(candidate, node) AS (
+  SELECT filter_candidates.native, filter_candidates.native
+  FROM filter_candidates
+  WHERE filter_candidates.native IS NOT NULL
+  UNION
+  -- Recursive step: @table("aot_folder_edges") declare folder_parent(child: Folder, parent: Folder)
+  SELECT verdict_walk_row.candidate, hop.node
+  FROM verdict_walk AS verdict_walk_row
+  CROSS JOIN LATERAL (
+    SELECT folder_parent_row."parent" AS node
+    FROM "public"."aot_folder_edges" AS folder_parent_row
+    WHERE folder_parent_row."child" = verdict_walk_row.node
+    AND folder_parent_row."parent" IS NOT NULL
+    OFFSET 0
+  ) AS hop
 )
--- allow(actor, "descend", folder) if folder_access(actor, folder)
-SELECT DISTINCT folder_access_row."folder" AS value
-FROM "folder_access" AS folder_access_row
-WHERE folder_access_row."actor" = $2::text
+-- allow("descend") <- folder_access <- folder_grant
+SELECT DISTINCT verdict_walk_row.candidate AS value
+FROM verdict_walk AS verdict_walk_row
+JOIN "public"."aot_folders" AS folder_grant_row ON folder_grant_row."folder" = verdict_walk_row.node
+WHERE folder_grant_row."actor" = $2::text
 AND EXISTS (
   SELECT 1
   FROM filter_candidates
-  WHERE folder_access_row."folder" = filter_candidates.native
+  WHERE verdict_walk_row.candidate = filter_candidates.native
 )

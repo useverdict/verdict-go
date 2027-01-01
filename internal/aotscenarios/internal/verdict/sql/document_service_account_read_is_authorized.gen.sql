@@ -3,9 +3,9 @@
 -- Outer column: "verdict_aot_outer"."verdict_aot_input"
 
 "verdict_aot_outer"."verdict_aot_input"::text COLLATE "C" IN (
-  SELECT DISTINCT aot_service_grants_row."document"::text COLLATE "C"
+  SELECT DISTINCT aot_service_grants_row."document"
   FROM "public"."aot_service_grants" AS aot_service_grants_row
-  WHERE aot_service_grants_row."actor" = $1::text
-  AND aot_service_grants_row."document" IS NOT NULL
+  WHERE aot_service_grants_row."document" IS NOT NULL
+  AND aot_service_grants_row."actor" = $1::text
   AND aot_service_grants_row."org" = $2::text
 )

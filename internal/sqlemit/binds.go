@@ -3,7 +3,6 @@ package sqlemit
 import (
 	"iter"
 	"strconv"
-	"strings"
 
 	"useverdict.dev/go/verdict/internal/sqllex"
 	"useverdict.dev/go/verdict/internal/sqlplan"
@@ -44,43 +43,37 @@ func Binds(sql string, sqlite bool) iter.Seq[Bind] {
 	}
 }
 
-// CompactBinds drops parameters from producers that the planner inlined
-// away. Retain allocation order even when a later slot appears first in SQL.
-func CompactBinds(statement *Statement, offset int, sqlite bool) {
-	if len(statement.Parameters) == 0 {
-		return
+// Emit assigns each surviving parameter its first output position while
+// rendering. Keep the source slots immutable so repeated uses remain stable.
+func (r Renderer) Emit(plan sqlplan.SqlPlan) Statement {
+	result := Statement{Statement: plan.Result}
+	result.Parameters, result.Origins = nil, nil
+	r.bindings = &bindings{
+		start:  max(1, plan.Offset),
+		slots:  make([]int, len(plan.Result.Parameters)),
+		source: plan.Result,
+		output: &result,
 	}
-	start := max(1, offset)
-	indexes := make([]int, len(statement.Parameters))
-	sql := statement.SQL
-	for bind := range Binds(sql, sqlite) {
-		if i := bind.Index - start; i >= 0 && i < len(indexes) {
-			indexes[i] = 1
-		}
+	result.SQL = r.Render(plan)
+	return result
+}
+
+type bindings struct {
+	start  int
+	slots  []int
+	source sqlplan.Statement
+	output *Statement
+}
+
+func (b *bindings) number(index int) int {
+	i := index - b.start
+	if i < 0 || i >= len(b.slots) {
+		return index
 	}
-	count := 0
-	for i, used := range indexes {
-		if used != 0 {
-			indexes[i] = start + count
-			statement.Parameters[count] = statement.Parameters[i]
-			statement.Origins[count] = statement.Origins[i]
-			count++
-		}
+	if b.slots[i] == 0 {
+		b.slots[i] = b.start + len(b.output.Parameters)
+		b.output.Parameters = append(b.output.Parameters, b.source.Parameters[i])
+		b.output.Origins = append(b.output.Origins, b.source.Origins[i])
 	}
-	if count == len(indexes) {
-		return
-	}
-	statement.Parameters = statement.Parameters[:count]
-	statement.Origins = statement.Origins[:count]
-	var out strings.Builder
-	last := 0
-	for bind := range Binds(sql, sqlite) {
-		if i := bind.Index - start; i >= 0 && i < len(indexes) {
-			out.WriteString(sql[last : bind.Start+1])
-			out.WriteString(strconv.Itoa(indexes[i]))
-			last = bind.End
-		}
-	}
-	out.WriteString(sql[last:])
-	statement.SQL = out.String()
+	return b.slots[i]
 }

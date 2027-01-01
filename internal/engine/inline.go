@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"reflect"
 	"slices"
 
 	"useverdict.dev/go/verdict/internal/language"
@@ -107,8 +108,8 @@ func inlineDifference(a, b Clause) (inlineSite, values.GroundTerm, values.Ground
 		if site.variable.Name != "" || g.Negated || g.Comparison != "=" {
 			return site, left, right, false
 		}
-		v, l, ok := literalEquality(g)
-		w, r, other := literalEquality(h)
+		v, l, ok := g.LiteralEquality()
+		w, r, other := h.LiteralEquality()
 		if !ok || !other || v != w || l.Tag() != r.Tag() || !joinedVariable(a, v.Name) {
 			return site, left, right, false
 		}
@@ -121,21 +122,10 @@ func inlineDifference(a, b Clause) (inlineSite, values.GroundTerm, values.Ground
 	return site, left, right, true
 }
 
-func literalEquality(g language.Goal) (values.Variable, values.GroundTerm, bool) {
-	if _, ok := g.Left.(values.GroundTerm); ok {
-		g.Left, g.Right = g.Right, g.Left
-	}
-	v, variable := g.Left.(values.Variable)
-	l, ground := g.Right.(values.GroundTerm)
-	return v, l, variable && ground
-}
-
 func joinedVariable(c Clause, name string) bool {
 	for _, join := range c.Joins {
-		for _, term := range join.Terms {
-			if v, ok := term.(values.Variable); ok && v.Name == name {
-				return true
-			}
+		if variablePosition(join.Terms, name) >= 0 {
+			return true
 		}
 	}
 	return false
@@ -170,4 +160,151 @@ func (site inlineSite) fold(c Clause, literals []values.GroundTerm) Clause {
 		c.Provenance = c.Provenance.WithBody(body)
 	}
 	return c
+}
+
+// FoldRecursiveSteps combines sibling literal alternatives after recursive
+// dependencies have been validated. It leaves seed multiplicity intact.
+func FoldRecursiveSteps(def *Definition) *Definition {
+	if !def.Recursive {
+		return def
+	}
+	result := *def
+	result.Clauses = nil
+	for i := 0; i < len(def.Clauses); {
+		j := i + 1
+		for j < len(def.Clauses) && def.Clauses[j].Recursive == def.Clauses[i].Recursive {
+			j++
+		}
+		arms := def.Clauses[i:j]
+		if arms[0].Recursive {
+			arms = foldInlineLiterals(arms)
+		}
+		result.Clauses = append(result.Clauses, arms...)
+		i = j
+	}
+	return &result
+}
+
+// PruneSubsumed removes redundant grants for set consumers. A helper with
+// one consumer can drop individual branches already covered by a sibling.
+func PruneSubsumed(defs []*Definition) []*Definition {
+	result := slices.Clone(defs)
+	uses := RelationUses(defs)
+	for i, def := range result {
+		if def.Recursive || len(def.Clauses) < 2 && def.Name != "allow" {
+			continue
+		}
+		view := *def
+		view.Clauses = nil
+		var deny *Definition
+		if uses[def.Relation] == 1 && def.Name == "allow" && def.Arity == 3 && slices.ContainsFunc(defs, func(d *Definition) bool {
+			return d.Name == "authorize" && len(d.Clauses) == 1 && d.Clauses[0].Index == -1
+		}) {
+			for _, d := range defs {
+				if d.Name == "deny" && d.Arity == 3 {
+					deny = d
+				}
+			}
+		}
+		if len(def.Clauses) < 2 && deny == nil {
+			continue
+		}
+		for j, c := range def.Clauses {
+			if deny != nil && slices.ContainsFunc(deny.Clauses, func(other Clause) bool { return coversClause(other, c) }) {
+				continue
+			}
+			if !slices.ContainsFunc(def.Clauses[:j], func(other Clause) bool { return coversClause(other, c) }) &&
+				!slices.ContainsFunc(def.Clauses[j+1:], func(other Clause) bool { return coversClause(other, c) && !coversClause(c, other) }) {
+				view.Clauses = append(view.Clauses, c)
+			}
+		}
+		result[i] = &view
+		for _, c := range view.Clauses {
+			if len(c.Joins) != 1 || len(c.Equalities)+len(c.Unbound) != 0 {
+				continue
+			}
+			call := c.Joins[0]
+			if uses[call.Relation] != 1 || !plainVariables(call.Terms) {
+				continue
+			}
+			k := slices.IndexFunc(result, func(d *Definition) bool { return d.Relation == call.Relation })
+			if k < 0 || result[k].Recursive || len(result[k].Sources)+len(result[k].Context)+len(result[k].Facts) != 0 {
+				continue
+			}
+			input := *result[k]
+			input.Clauses = slices.DeleteFunc(slices.Clone(input.Clauses), func(branch Clause) bool {
+				if !plainVariables(branch.Head.Terms) || len(branch.Equalities)+len(branch.Unbound) != 0 {
+					return false
+				}
+				for _, other := range view.Clauses {
+					if len(other.Tests)+len(other.LiteralFilters)+len(other.Equalities)+len(other.Unbound) != 0 || !slices.Equal(other.Head.Terms, c.Head.Terms) {
+						continue
+					}
+					if coversBranch(other, branch, call) {
+						return true
+					}
+				}
+				return false
+			})
+			if len(input.Clauses) > 0 {
+				result[k] = &input
+			} else if len(input.Clauses) == 0 && !slices.ContainsFunc(result[k].Clauses, func(branch Clause) bool {
+				return slices.ContainsFunc(branch.Joins, func(j Join) bool {
+					return slices.ContainsFunc(defs, func(d *Definition) bool { return d.Relation == j.Relation && d.Recursive })
+				})
+			}) {
+				view.Clauses = slices.DeleteFunc(slices.Clone(view.Clauses), func(rule Clause) bool { return len(rule.Joins) == 1 && rule.Joins[0].Relation == call.Relation })
+			}
+		}
+	}
+	return result
+}
+
+func coversClause(other, c Clause) bool {
+	if !slices.Equal(c.Head.Terms, other.Head.Terms) || len(other.Unbound) != 0 {
+		return false
+	}
+	if len(other.Tests)+len(other.Equalities)+len(other.LiteralFilters) != 0 &&
+		(!reflect.DeepEqual(c.Tests, other.Tests) || !reflect.DeepEqual(c.Equalities, other.Equalities) || !reflect.DeepEqual(c.LiteralFilters, other.LiteralFilters)) {
+		return false
+	}
+	return !slices.ContainsFunc(other.Joins, func(a Join) bool {
+		return !slices.ContainsFunc(c.Joins, func(b Join) bool { return a.Relation == b.Relation && slices.Equal(a.Terms, b.Terms) })
+	})
+}
+
+// A call to a helper is redundant when every producer requires a sibling
+// grant with the same projected variables. Local variables can be renamed.
+func coversBranch(other, branch Clause, call Join) bool {
+	if len(other.Joins) > len(branch.Joins) || !plainVariables(call.Terms) || !plainVariables(branch.Head.Terms) || len(branch.Equalities)+len(branch.Unbound) != 0 {
+		return false
+	}
+	bound := map[values.Term]values.Term{}
+	for i, t := range branch.Head.Terms {
+		bound[call.Terms[i]] = t
+	}
+	for _, a := range other.Joins {
+		found := false
+		for _, b := range branch.Joins {
+			if a.Relation != b.Relation {
+				continue
+			}
+			same := true
+			for i, t := range a.Terms {
+				if target, ok := bound[t]; ok {
+					same = same && target == b.Terms[i]
+				} else {
+					same = same && t == b.Terms[i]
+				}
+			}
+			if same {
+				found = true
+				break
+			}
+		}
+		if !found {
+			return false
+		}
+	}
+	return true
 }

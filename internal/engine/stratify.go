@@ -9,6 +9,41 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
+// A pure forwarding predicate adds no tuples to its input. Redirect calls
+// inside the component while retaining the forwarding rule for external proofs.
+func (p *Plan) removeForwardingCycles(declared []*Definition) {
+	for _, component := range cyclicComponents(declared, p.definitions, false) {
+		for _, alias := range component {
+			if len(alias.Clauses) != 1 || len(alias.Sources)+len(alias.Context)+len(alias.Facts) != 0 {
+				continue
+			}
+			c := alias.Clauses[0]
+			if len(c.Joins) != 1 || len(c.Tests)+len(c.Equalities)+len(c.Unbound)+len(c.LiteralFilters) != 0 ||
+				!plainVariables(c.Head.Terms) || !slices.Equal(c.Head.Terms, c.Joins[0].Terms) {
+				continue
+			}
+			target := c.Joins[0].Relation
+			if target == alias.Relation || !slices.Contains(component, p.definitions[target]) {
+				continue
+			}
+			for _, def := range component {
+				def.Clauses = slices.DeleteFunc(def.Clauses, func(rule Clause) bool {
+					return def.Relation == target && len(rule.Joins) == 1 && rule.Joins[0].Relation == alias.Relation &&
+						len(rule.Tests)+len(rule.Equalities)+len(rule.LiteralFilters) == 0 && slices.Equal(rule.Head.Terms, rule.Joins[0].Terms)
+				})
+				for i := range def.Clauses {
+					for j := range def.Clauses[i].Joins {
+						join := &def.Clauses[i].Joins[j]
+						if join.Relation == alias.Relation {
+							join.Relation = target
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // stratify resolves calls inside predicate cycles to the rules that can
 // produce matching tuples. Commit a component only when its resolved graph
 // has no cycles between definitions. Self calls that survive type and action
@@ -96,17 +131,9 @@ func (p *Plan) stratifyComponent(component []*Definition, signatures map[Relatio
 		for i := range view.Clauses {
 			clause := &view.Clauses[i]
 			bound := p.signatureBindings(*clause, signatures)
-			clause.Joins = slices.Clone(clause.Joins)
-			clause.Tests = slices.Clone(clause.Tests)
-			for j := range clause.Joins {
-				join := &clause.Joins[j]
-				join.Relation = resolve(join.Relation, p.termSignature(join.Terms, bound))
-			}
-			for j := range clause.Tests {
-				test := &clause.Tests[j]
-				if test.Goal.Comparison == "" {
-					test.Relation = resolve(test.Relation, p.termSignature(test.Goal.Atom.Terms, bound))
-				}
+			clause.cloneCalls()
+			for target, call := range clause.calls {
+				*target = resolve(*target, p.termSignature(call.terms, bound))
 			}
 		}
 	}
@@ -117,7 +144,7 @@ func (p *Plan) stratifyComponent(component []*Definition, signatures map[Relatio
 	// when it includes its own rule and every matching producer is present.
 	// The call's regular term filters still reject any wider rows.
 	rebaseSelf := func(clause *Clause, rule int, id Relation, available []int) {
-		for input := range clause.inputs() {
+		for input := range clause.calls {
 			matching, specialized := rulesBySubset[*input]
 			if input.Name == id.Name && input.Arity == id.Arity && specialized && slices.Contains(matching, rule) &&
 				(available == nil || !slices.ContainsFunc(matching, func(i int) bool { return !slices.Contains(available, i) })) {
@@ -128,21 +155,18 @@ func (p *Plan) stratifyComponent(component []*Definition, signatures map[Relatio
 	for _, entry := range subsets {
 		for _, i := range entry.rules {
 			clause := entry.parent.Clauses[i]
-			clause.Joins = slices.Clone(clause.Joins)
-			clause.Tests = slices.Clone(clause.Tests)
+			clause.cloneCalls()
 			rebaseSelf(&clause, i, entry.view.Relation, entry.rules)
 			entry.view.Rules = append(entry.view.Rules, entry.parent.Rules[i])
 			entry.view.Clauses = append(entry.view.Clauses, clause)
 		}
 		byRelation[entry.view.Relation] = entry.view
+		views = append(views, entry.view)
 	}
-	for _, view := range views {
+	for _, view := range views[:len(component)] {
 		for i := range view.Clauses {
 			rebaseSelf(&view.Clauses[i], i, view.Relation, nil)
 		}
-	}
-	for _, entry := range subsets {
-		views = append(views, entry.view)
 	}
 	if len(cyclicComponents(views, byRelation, false)) != 0 {
 		return nil
@@ -150,9 +174,13 @@ func (p *Plan) stratifyComponent(component []*Definition, signatures map[Relatio
 	return views
 }
 
-// cyclicComponents uses Tarjan's algorithm on the supplied definitions.
-// Dependencies outside the supplied graph cannot take part in its cycles.
 func cyclicComponents(definitions []*Definition, graph map[Relation]*Definition, includeSelf bool) [][]*Definition {
+	return orderedComponents(definitions, graph, includeSelf, false)
+}
+
+// orderedComponents uses Tarjan's algorithm to place dependencies before
+// consumers. Stratification only needs cyclic groups.
+func orderedComponents(definitions []*Definition, graph map[Relation]*Definition, includeSelf, all bool) [][]*Definition {
 	index := make(map[Relation]int, len(definitions))
 	onStack := make(map[Relation]bool, len(definitions))
 	var stack []*Definition
@@ -185,7 +213,7 @@ func cyclicComponents(definitions []*Definition, graph map[Relation]*Definition,
 			for _, member := range stack[start:] {
 				onStack[member.Relation] = false
 			}
-			if len(stack)-start > 1 || self {
+			if all || len(stack)-start > 1 || self {
 				components = append(components, slices.Clone(stack[start:]))
 			}
 			stack = stack[:start]

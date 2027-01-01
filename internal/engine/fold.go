@@ -83,10 +83,7 @@ func foldLiteralSet(arm Clause, index int, matches []values.Fact) (Clause, bool)
 		variable, position = v, i
 	}
 	if position < 0 || !slices.ContainsFunc(arm.Joins, func(join Join) bool {
-		return join.Index != arm.Joins[index].Index && slices.ContainsFunc(join.Terms, func(term values.Term) bool {
-			v, ok := term.(values.Variable)
-			return ok && v.Name == variable.Name
-		})
+		return join.Index != arm.Joins[index].Index && variablePosition(join.Terms, variable.Name) >= 0
 	}) {
 		return arm, false
 	}

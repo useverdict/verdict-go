@@ -89,11 +89,11 @@ function runPass(pass) {
     ['negative', 'Negative strict', negative, campaign(['negative', '--strict', ...dynamic('go-negative', '--negative-stdio')], negative), [['go-negative', negative]]],
   ];
   const root = process.env.VERDICT_GO_MODULE_DIR ?? process.cwd();
-  const gates = ['--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
+  const gates = ['--quality-gates', '--max-union-branches', '10', '--max-repeated-table-refs', '4', '--max-sql-bytes', '12000','--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
     '--baseline', resolve(root, 'conformance-baseline.json')];
   if (pass === 'full') gates.push('--replay-baseline');
-  specs[1][3].push(...gates);
-  specs[2][3].push(...gates);
+  specs[1][3].push(...gates, '--include-prove');
+  specs[2][3].push(...gates, '--include-prove');
   const pg = specs[2];
   const args = pg[3].slice(0, pg[3].indexOf('--aot-seeds'));
   args[0] = 'scenarios';
@@ -105,8 +105,20 @@ function runPass(pass) {
     [['go-sqlite-reproducers', 2]]]);
   for (const [mode, count] of [['level1', level], ['level2', level], ['scenarios', 19]]) {
     const args = [mode, '--dialect', 'sqlite', ...sqlite(), ...gates];
+    if (mode !== 'scenarios') args.push('--include-prove');
     specs.push([mode + '-sqlite', mode + ' SQLite', count,
       mode === 'scenarios' ? args : campaign(args, count), [['go-sqlite', count]]]);
+  }
+  specs.push(['fanout', 'PostgreSQL fanout', 1,
+    ['fanout', ...dynamic('go-pgx'), '--rows', '5000', '--max-actual-rows', '50'], [['go-pgx', 1]]]);
+  for (const dialect of ['pg', 'sqlite']) {
+    const target = dialect === 'pg' ? 'go-pgx' : 'go-sqlite';
+    for (const level of ['1', '2']) {
+      const args = ['prove-fanout', '--dialect', dialect, '--level', level,
+        ...(dialect === 'pg' ? dynamic(target) : sqlite())];
+      if (dialect === 'pg') args.push('--max-actual-rows', '5000');
+      specs.push([`prove-fanout-${dialect}-${level}`, `Proof fanout ${dialect} level ${level}`, 1, args, [[target, 1]]]);
+    }
   }
   const suites = specs.map(([id, label, requested, args, names]) => {
     const started = performance.now();
@@ -139,6 +151,13 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   try {
     if (result.error || result.signal) throw new Error('process failed');
     summary = JSON.parse(result.stdout);
+    if (id.includes('fanout')) {
+      if (typeof summary.fatal !== 'boolean' || !Array.isArray(summary.issues)) throw new Error('invalid fanout summary');
+      const failed = summary.fatal || summary.issues.length > 0;
+      summary.requested = summary.completed = 1;
+      summary.scores = {[names[0][0]]: {passed: failed ? 0 : 1, failed: failed ? 1 : 0}};
+      diagnostics.push(JSON.stringify({actualRows: summary.actualRows, steps: summary.steps}));
+    }
     if (summary.issues?.length) {
       summary.fatal = true;
       diagnostics.push(...summary.issues.slice(0, 10), String(summary.issues.length));

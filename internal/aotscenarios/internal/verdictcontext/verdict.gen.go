@@ -324,9 +324,9 @@ var templateSQL2 string
 var templateSQL3 string
 var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid", "runtime:org_id", "query:2"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query:0", "query:2", "runtime:org_id", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"query:0", "runtime:org_id", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid"}, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query:0", "runtime:org_id", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query:0", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid", "query:2", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: []string{"context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid", "query:0", "runtime:org_id"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: []string{"query:0", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid", "runtime:org_id"}, ComparisonValidation: false},
 }
 var tables = []aot.Table{
 	{Schema: "public", Table: "users", WhereSQL: "\"suspended\" = TRUE", Columns: []aot.Column{
@@ -447,9 +447,9 @@ func (r sqlClientReport) IsAuthorizedSQL(actor UserID, action ReportAction, col 
 	switch {
 	case kind == "User" && action == ReportRead:
 		if call.correlated {
-			return aot.Fragment(templates[3], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+			return aot.Fragment(templates[3], []any{aot.UUIDParameter(actorID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2]), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 		}
-		return aot.Fragment(templates[2], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
+		return aot.Fragment(templates[2], []any{aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2]), aot.UUIDParameter(actorID), aot.UUIDParameter(valueOrgID)}, startParam, "uuid", "\"verdict_aot_outer\".\"verdict_aot_input\"", col)
 	}
 	return SQLFragment{}, fmt.Errorf("unsupported actor/action combination for %q", action)
 }
@@ -491,7 +491,7 @@ func (r clientReport) check(ctx context.Context, actor UserID, action ReportActi
 	_ = resourceID
 	switch {
 	case kind == "User" && action == ReportRead:
-		return aot.Check(ctx, r.c.db, templates[1], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])})
+		return aot.Check(ctx, r.c.db, templates[1], []any{aot.UUIDParameter(actorID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2]), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID)})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }

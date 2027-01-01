@@ -327,7 +327,7 @@ func decodeScalarString(term verdicttypes.GroundTerm) (string, error) {
 //go:embed sql/report_read_authorize.gen.sql
 var templateSQL0 string
 var templates = []aot.Template{
-	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "query:2", "runtime:org_id", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL0), ParameterOrigins: []string{"query:0", "context-array:has_session_role:3:0:uuid", "context-array:has_session_role:3:1:text", "context-array:has_session_role:3:2:uuid", "query:2", "runtime:org_id"}, ComparisonValidation: false},
 }
 var tables = []aot.Table{
 	{Schema: "public", Table: "users", WhereSQL: "\"suspended\" = TRUE", Columns: []aot.Column{
@@ -378,7 +378,7 @@ func (r clientReport) check(ctx context.Context, actor UserID, action ReportActi
 	_ = resourceID
 	switch {
 	case kind == "User" && action == ReportRead:
-		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2])})
+		return aot.Check(ctx, r.c.db, templates[0], []any{aot.UUIDParameter(actorID), aot.EncodeUUIDArray(call.HasSessionRole[0]), aot.EncodeArray(call.HasSessionRole[1]), aot.EncodeUUIDArray(call.HasSessionRole[2]), aot.UUIDParameter(resourceID), aot.UUIDParameter(valueOrgID)})
 	}
 	return false, fmt.Errorf("unsupported actor/action combination for %q", action)
 }

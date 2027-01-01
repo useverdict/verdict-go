@@ -307,7 +307,6 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 	physical := b.physical(tag)
 	inputs := map[int]string{0: "actorID", 1: "string(action)"}
 	req := pg.Request{DefensiveCollation: b.Config.DefensiveCollation,
-		MaxStorageVariants: b.Config.storageVariantLimit(),
 		Query: values.Atom{Name: "authorize", Terms: []values.Term{
 			b.sample(v.Actor), values.String(v.Action), values.Variable{Name: "value", Type: entity(tag)},
 		}},
@@ -478,7 +477,7 @@ func (b *builder) query(cfg queryConfig, atom values.Atom, shared map[string]boo
 			Query: values.Atom{Name: atom.Name, Terms: slices.Clone(atom.Terms)}, Mode: mode,
 			NativeBindings: !q.Check,
 			Distinct:       true, Runtime: b.runtime, DefensiveCollation: b.Config.DefensiveCollation,
-			MaxStorageVariants: limit, ContextIDs: b.contextIDMode(),
+			ContextIDs: b.contextIDMode(),
 		}
 		positions, queryTags := make(map[int]string), make(map[int]string)
 		labels := make(map[int]string)

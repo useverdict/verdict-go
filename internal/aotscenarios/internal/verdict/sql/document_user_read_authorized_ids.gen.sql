@@ -3,17 +3,14 @@
 
 SELECT allowed.value AS "value"
 FROM (
-  SELECT DISTINCT allow_row."document" AS value
-  FROM (
-    SELECT aot_grants_row."document"::text COLLATE "C"
-    FROM "public"."aot_grants" AS aot_grants_row
-    WHERE aot_grants_row."actor" = $1::text
-    AND aot_grants_row."document" IS NOT NULL
-    AND aot_grants_row."org" = $2::text
-    AND aot_grants_row."archived_at" IS NULL
-    UNION ALL
-    SELECT incoming.v1::text COLLATE "C"
-    FROM unnest($3::text[], $4::text[]) AS incoming(v0, v1)
-    WHERE incoming.v0 = $1::text
-  ) AS allow_row("document")
+  SELECT grant_row."document" AS value
+  FROM "public"."aot_grants" AS grant_row
+  WHERE grant_row."document" IS NOT NULL
+  AND grant_row."archived_at" IS NULL
+  AND grant_row."actor" = $1::text
+  AND grant_row."org" = $2::text
+  UNION
+  SELECT emergency_row.v1 AS value
+  FROM unnest($3::text[], $4::text[]) AS emergency_row(v0, v1)
+  WHERE emergency_row.v0 = $1::text
 ) AS allowed

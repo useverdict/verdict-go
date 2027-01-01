@@ -22,8 +22,6 @@ func (r *planner) staticInput(origin string, value values.GroundTerm) (termSQL, 
 	return term, true
 }
 
-// checkDependencies validates the specialized plan before rendering can
-
 func (inputs StaticInputs) qualifiers() map[string]bool {
 	result := make(map[string]bool, len(inputs)+2)
 	for _, input := range inputs {
@@ -33,5 +31,3 @@ func (inputs StaticInputs) qualifiers() map[string]bool {
 	}
 	return result
 }
-
-// StaticCompiler prepares SQL for build-time callers using the same policy

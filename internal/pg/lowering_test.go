@@ -3,6 +3,9 @@ package pg
 import (
 	"strings"
 	"testing"
+
+	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
 	"useverdict.dev/go/verdict/internal/values"
 )
 
@@ -67,8 +70,8 @@ func TestCorrelatedProjectionNeedsEveryArm(t *testing.T) {
 				strings.Contains(stmt.SQL, "verdict_outer.value = verdict_outer.value") {
 				t.Fatalf("expected a single outer non-null guard and no self-equality:\n%s", stmt.SQL)
 			}
-			if kept := strings.Contains(stmt.SQL, `allow_row."doc"`); kept != (tc.extra != "") {
-				t.Fatalf("outer resource projection = %t:\n%s", kept, stmt.SQL)
+			if kept := strings.Contains(stmt.SQL, "00000000-0000-0000-0000-000000000001"); kept != (tc.extra != "") {
+				t.Fatalf("literal resource constraint = %t:\n%s", kept, stmt.SQL)
 			}
 		})
 	}
@@ -104,5 +107,75 @@ func TestTimestampColumnComparisonAndProjection(t *testing.T) {
 	}
 	if !strings.Contains(stmt.SQL, "event_row.c0 < event_row.c1") || !strings.Contains(stmt.SQL, "FLOOR(EXTRACT(EPOCH FROM") || !strings.Contains(stmt.SQL, " * 1000)::bigint") {
 		t.Fatalf("expected native comparison and millisecond projection: %s", stmt.SQL)
+	}
+}
+
+func TestMappedCTENamespace(t *testing.T) {
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		t.Run(dialect, func(t *testing.T) {
+			program, err := language.Parse(`@database("` + dialect + `")
+				@table("doc", child:"text", parent:"text") declare doc(Node, Node);
+				@table("doc_walk", child:"text", parent:"text") declare doc(Node, Node);
+				@table("main.PAIR", id:"text") declare spare(Node);
+				doc_walk(x,y) if doc(x,y);
+				doc_walk(x,y) if doc(x,z) and doc_walk(z,y);
+				pair(x,y) if doc(x,y) and doc(y,x);
+				pair(x,y) if doc(x,z) and pair(z,y);
+				mutual(x,y) if doc(x,y) and doc(y,x);
+			`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := engine.Build(program, false, 16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"mutual", "doc_walk", "pair"} {
+				query := values.Atom{Name: name, Terms: []values.Term{values.Variable{Name: "a"}, values.Variable{Name: "b"}}}
+				stmt, err := renderDialect(plan, Request{Mode: Bindings, Query: query}, 65535, 1<<20, dialect == "sqlite")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(stmt.SQL, `"doc_2"(`) || strings.Count(stmt.SQL, " AS NOT MATERIALIZED ") != 1 {
+					t.Errorf("shared source: %s", stmt.SQL)
+				}
+				if name == "mutual" {
+					if !strings.HasPrefix(stmt.SQL, "WITH ") || strings.Contains(stmt.SQL, "WITH RECURSIVE") {
+						t.Errorf("acyclic source: %s", stmt.SQL)
+					}
+					continue
+				}
+				if !strings.HasPrefix(stmt.SQL, "WITH RECURSIVE ") || !strings.Contains(stmt.SQL, `"`+name+`_2"(`) {
+					t.Errorf("%s: %s", name, stmt.SQL)
+				}
+			}
+		})
+	}
+}
+
+func TestIndexedInequality(t *testing.T) {
+	for _, tc := range []struct {
+		physical, logical, comparison string
+		split                         bool
+	}{
+		{"bigint", "int", "n != 42", true},
+		{"timestamptz:ms", "int", "42 != n", true},
+		{"text", "string", `n != "active"`, true},
+		{"boolean", "boolean", "n != true", false},
+		{"text", "User", "n != User:alice", false},
+	} {
+		t.Run(tc.logical+"_"+tc.physical, func(t *testing.T) {
+			c := specializationCompiler(t, `
+				@table("events", id:"text", stamp:"`+tc.physical+`") declare event(Document,`+tc.logical+`);
+				eligible(d) if event(d,n) and `+tc.comparison+`;`)
+			query := values.Atom{Name: "eligible", Terms: []values.Term{values.Identity("Document", "a")}}
+			stmt, err := c.Prepare(Request{Mode: Check, Query: query})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(stmt.SQL, " < ") != tc.split || strings.Contains(stmt.SQL, " > ") != tc.split {
+				t.Errorf("range split = %t: %s", tc.split, stmt.SQL)
+			}
+		})
 	}
 }
