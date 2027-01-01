@@ -7,22 +7,22 @@
     AND EXISTS (
       -- Shared: allow(subject, "view", document) if visible(subject, document)
       SELECT 1
-      WHERE ((EXISTS (
-            -- visible <- (team_document and container <- team_grant)
-            SELECT 1
-            FROM "public"."poly_team_documents" AS poly_team_documents_row
-            JOIN "public"."poly_team_grants" AS poly_team_grants_row ON poly_team_grants_row."container" = poly_team_documents_row."container"
-            WHERE poly_team_documents_row."document" = verdict_outer.value
-            AND poly_team_grants_row."subject" = $1::uuid
-          )
-          OR EXISTS (
-            -- visible <- (workspace_document and container <- workspace_grant)
-            SELECT 1
-            FROM "public"."poly_workspace_documents" AS poly_workspace_documents_row
-            JOIN "public"."poly_workspace_grants" AS poly_workspace_grants_row_2 ON poly_workspace_grants_row_2."container" COLLATE "C" = poly_workspace_documents_row."container"
-            WHERE poly_workspace_documents_row."document" = verdict_outer.value
-            AND poly_workspace_grants_row_2."subject" = $1::uuid
-          )))
+      WHERE (EXISTS (
+          -- visible <- (container <- team_grant and team_document)
+          SELECT 1
+          FROM "public"."poly_team_grants" AS poly_team_grants_row
+          JOIN "public"."poly_team_documents" AS poly_team_documents_row ON poly_team_documents_row."container" = poly_team_grants_row."container"
+          WHERE poly_team_grants_row."subject" = $1::uuid
+          AND poly_team_documents_row."document" = verdict_outer.value
+        )
+        OR EXISTS (
+          -- visible <- (container <- workspace_grant and workspace_document)
+          SELECT 1
+          FROM "public"."poly_workspace_grants" AS poly_workspace_grants_row
+          JOIN "public"."poly_workspace_documents" AS poly_workspace_documents_row ON poly_workspace_documents_row."container" COLLATE "C" = poly_workspace_grants_row."container"
+          WHERE poly_workspace_grants_row."subject" = $1::uuid
+          AND poly_workspace_documents_row."document" = verdict_outer.value
+        ))
     ))
   FROM (
     SELECT "verdict_aot_outer"."verdict_aot_input" AS value

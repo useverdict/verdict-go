@@ -34,6 +34,7 @@ type call struct {
 	ParameterLabels  []string
 	UUIDParameters   []int
 	NativeProjection bool
+	StaticFalse      bool
 }
 
 type variant struct {
@@ -339,6 +340,11 @@ func (b *builder) resourceCall(r resource, v variant, op string, correlated bool
 		req.Distinct = false
 		req.Outer = &pg.OuterColumn{Reference: outerColumn, TypedColumn: column}
 		req.Correlated = correlated
+		if !correlated {
+			req.Traversal = "actor"
+		} else {
+			req.Traversal = "resource"
+		}
 	case "sql.authorized_ids":
 		req.Fragment = true
 		req.Projection = &column
@@ -625,7 +631,7 @@ func (b *builder) intern(stmt pg.Statement, mode string, queryArgs, queryTags ma
 		b.interned[string(key)] = index
 		b.Templates = append(b.Templates, aot.Template{SQL: stmt.SQL, ParameterOrigins: origins, ComparisonValidation: stmt.ComparisonValidation})
 	}
-	return call{Index: index, Args: args, ParameterLabels: labels, UUIDParameters: stmt.UUIDParameters, NativeProjection: stmt.NativeProjection}, nil
+	return call{Index: index, Args: args, ParameterLabels: labels, UUIDParameters: stmt.UUIDParameters, NativeProjection: stmt.NativeProjection, StaticFalse: stmt.StaticFalse}, nil
 }
 
 func (m *model) physical(tag string) string {

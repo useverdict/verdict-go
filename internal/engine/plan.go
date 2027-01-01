@@ -48,6 +48,8 @@ type Definition struct {
 	Sources   []language.Source
 	Rules     []language.Rule
 	Clauses   []Clause
+	unfolded  []Clause
+	Logical   Signature
 	Facts     []values.Fact
 	Context   []language.Context
 	Recursive bool
@@ -231,6 +233,10 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		}
 	}
 	for _, definition := range plan.order {
+		definition.unfolded = definition.Clauses
+		if len(definition.Clauses) > 1 {
+			definition.unfolded = foldChoices(definition.Clauses)
+		}
 		if !definition.Recursive && len(definition.Clauses) > 1 {
 			definition.Clauses = foldInlineLiterals(definition.Clauses)
 		}
@@ -555,4 +561,26 @@ func (p *Plan) PositiveProof(root Relation) bool {
 		}
 	}
 	return true
+}
+
+// HasMappedInputs reports whether the reachable policy reads physical tables.
+func HasMappedInputs(defs []*Definition) bool {
+	return slices.ContainsFunc(defs, func(def *Definition) bool { return len(def.Sources) > 0 })
+}
+
+// HasFactJoins identifies finite relations eligible for substitution before
+// traversal, including action tables with a single varying role.
+func HasFactJoins(defs []*Definition) bool {
+	facts := map[Relation]bool{}
+	for _, def := range defs {
+		if len(def.Facts) > 0 && len(def.Sources)+len(def.Clauses)+len(def.Context) == 0 && slices.ContainsFunc(def.Facts[0].Terms, func(t values.GroundTerm) bool { return t.Kind() == "string" }) {
+			facts[def.Relation] = true
+		}
+		for _, c := range def.Clauses {
+			if slices.ContainsFunc(c.Joins, func(j Join) bool { return facts[j.Relation] }) {
+				return true
+			}
+		}
+	}
+	return false
 }

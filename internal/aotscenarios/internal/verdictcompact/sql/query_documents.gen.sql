@@ -2,30 +2,25 @@
 -- Parameters: $1 = subject (ServiceAccount or User) type, $2 = subject (ServiceAccount or User)
 
 SELECT 'identity:Document'::text AS t0_tag, team_document_row."document" AS t0_value
-FROM "public"."poly_team_documents" AS team_document_row
-JOIN "public"."poly_team_grants" AS team_grant_row ON team_grant_row."container" = team_document_row."container"
-WHERE team_document_row."document" IS NOT NULL
-AND team_grant_row."subject" IS NOT NULL
+FROM "public"."poly_team_grants" AS team_grant_row
+JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = team_grant_row."container"
+WHERE team_grant_row."subject" IS NOT NULL
 AND ('identity:User'::text = $1::text
   AND team_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
+AND team_document_row."document" IS NOT NULL
 UNION
 SELECT 'identity:Document'::text AS t0_tag, workspace_document_row."document" AS t0_value
-FROM "public"."poly_workspace_documents" AS workspace_document_row
-WHERE workspace_document_row."container" IS NOT NULL
+FROM "public"."poly_workspace_grants" AS workspace_grant_row
+JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = workspace_grant_row."container"
+WHERE workspace_grant_row."subject" IS NOT NULL
+AND ('identity:User'::text = $1::text
+  AND workspace_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
 AND workspace_document_row."document" IS NOT NULL
-AND ((EXISTS (
-      SELECT 1
-      FROM "public"."poly_workspace_grants" AS workspace_grant_row_2
-      WHERE workspace_grant_row_2."subject" IS NOT NULL
-      AND ('identity:User'::text = $1::text
-        AND workspace_grant_row_2."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
-      AND workspace_grant_row_2."container" COLLATE "C" = workspace_document_row."container"
-    )
-    OR EXISTS (
-      SELECT 1
-      FROM "public"."poly_service_grants" AS service_grant_row_2
-      WHERE service_grant_row_2."subject" IS NOT NULL
-      AND ('identity:ServiceAccount'::text = $1::text
-        AND service_grant_row_2."subject" = $2::text)
-      AND service_grant_row_2."container" COLLATE "C" = workspace_document_row."container"
-    )))
+UNION
+SELECT 'identity:Document'::text AS t0_tag, workspace_document_row_2."document" AS t0_value
+FROM "public"."poly_service_grants" AS service_grant_row
+JOIN "public"."poly_workspace_documents" AS workspace_document_row_2 ON workspace_document_row_2."container" COLLATE "C" = service_grant_row."container"
+WHERE service_grant_row."subject" IS NOT NULL
+AND ('identity:ServiceAccount'::text = $1::text
+  AND service_grant_row."subject" = $2::text)
+AND workspace_document_row_2."document" IS NOT NULL

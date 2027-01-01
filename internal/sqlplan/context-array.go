@@ -40,7 +40,7 @@ func (r *planner) contextStorage(definition *engine.Definition) []storage {
 }
 
 func (r *planner) filterContextUUID(relation engine.Relation, i int, tag string) bool {
-	required := r.contextUUIDFilters[engine.Relation{Name: relation.Name, Arity: relation.Arity}]
+	required := r.contextUUIDFilters[relation]
 	return r.request.FilterContextUUIDTags[tag] && len(required) != 0 && required[i]
 }
 

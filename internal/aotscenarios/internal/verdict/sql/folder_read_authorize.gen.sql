@@ -8,16 +8,16 @@ SELECT (NOT EXISTS (
   )
   AND EXISTS (
     SELECT 1
-    WHERE ((EXISTS (
-          SELECT 1
-          FROM "public"."aot_folders" AS folder_grant_row
-          WHERE folder_grant_row."actor" = $1::text
-          AND folder_grant_row."folder" = $2::uuid
-        )
-        OR EXISTS (
-          SELECT 1
-          FROM "public"."aot_uuid_folders" AS uuid_folder_grant_row
-          WHERE uuid_folder_grant_row."actor" = CASE WHEN ($1::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($1::text)::uuid END
-          AND uuid_folder_grant_row."folder" = $2::uuid
-        )))
+    WHERE (EXISTS (
+        SELECT 1
+        FROM "public"."aot_folders" AS folder_grant_row
+        WHERE folder_grant_row."actor" = $1::text
+        AND folder_grant_row."folder" = $2::uuid
+      )
+      OR EXISTS (
+        SELECT 1
+        FROM "public"."aot_uuid_folders" AS uuid_folder_grant_row
+        WHERE uuid_folder_grant_row."actor" = CASE WHEN ($1::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($1::text)::uuid END
+        AND uuid_folder_grant_row."folder" = $2::uuid
+      ))
   )) AS result

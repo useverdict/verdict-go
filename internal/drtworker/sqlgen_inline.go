@@ -12,19 +12,6 @@ import (
 	"useverdict.dev/go/verdict/sqlgen"
 )
 
-// InlineSQLRow holds one ordered row returned by an expanded sqlgen.InlineSQL host query.
-type InlineSQLRow struct {
-	Seq   int
-	Value GroundValue
-}
-
-// InlineSQLOutcome records the expanded SQL and evaluated rows for a single host-query template.
-type InlineSQLOutcome struct {
-	ExpandedSQL string
-	Rows        []InlineSQLRow
-	Values      []GroundValue
-}
-
 // executeInlineSQLOperation evaluates a sql.exists or sql.enumerate operation by expanding
 // a real PostgreSQL host query through sqlgen.InlineSQL and executing it on PostgreSQL 18.
 //
@@ -74,14 +61,14 @@ func executeInlineSQLExists(
 
 	collected := make([]GroundValue, 0)
 	for _, ty := range typeOrder {
-		outcome, reason, err := runInlineSQLExistsForType(ctx, exec, gen, bundle, req, op, ty, groups[ty])
+		matched, reason, err := runInlineSQLExistsForType(ctx, exec, gen, bundle, req, op, ty, groups[ty])
 		if err != nil {
 			return OperationResult{}, err
 		}
 		if reason != "" {
 			return OperationResult{Kind: "unsupported", Reason: reason}, nil
 		}
-		collected = append(collected, outcome.Values...)
+		collected = append(collected, matched...)
 	}
 	return valuesResult(UniqueSortedValues(collected)), nil
 }
@@ -95,15 +82,15 @@ func runInlineSQLExistsForType(
 	op BundleOperation,
 	candType string,
 	candidates []GroundValue,
-) (InlineSQLOutcome, string, error) {
+) ([]GroundValue, string, error) {
 	pgType, ddlType := candidateStorageForType(bundle, candType, candidates)
-	if err := populateOrderedCandidateTable(ctx, exec, "vconf_cand_inline_exists", ddlType, candidates); err != nil {
-		return InlineSQLOutcome{}, "", err
+	if err := populateCandidateTable(ctx, exec, "vconf_cand_exists", ddlType, candidates); err != nil {
+		return nil, "", err
 	}
 
 	actorArg, globalArgs, allParams, err := buildInlineCallParams(bundle, *op.Actor, req.RuntimeBindings)
 	if err != nil {
-		return InlineSQLOutcome{}, "", err
+		return nil, "", err
 	}
 
 	resExpr := fmt.Sprintf("%s(c.id::%s)", vdTypeName(candType), inlineCastType(candType, pgType))
@@ -116,50 +103,58 @@ func runInlineSQLExistsForType(
 		extra.WriteString(", correlated => true")
 	}
 
-	idSelect := `c."id"`
-	if candType == "string" || isEntityType(bundle, candType) {
-		idSelect = `c."id"::text`
-	}
 	tmpl := fmt.Sprintf(
-		`SELECT c."seq", %s FROM "vconf_cand_inline_exists" AS c WHERE verdict.is_authorized(%s, %s, %s%s) ORDER BY c."seq"`,
-		idSelect, actorArg, quoteSQLString(op.Action), resExpr, extra.String(),
+		`-- verdict-sql: allow(unguarded-projection-only)
+SELECT c."id", verdict.is_authorized(%s, %s, %s%s) AS decision FROM "vconf_cand_exists" AS c`,
+		actorArg, quoteSQLString(op.Action), resExpr, extra.String(),
 	)
 
 	expanded, err := gen.InlineSQL("fuzz_exists.sql", tmpl)
 	if err != nil {
 		if isExpectedInlineContextError(err) {
-			return InlineSQLOutcome{}, "context-relation", nil
+			return nil, "context-relation", nil
 		}
 		if isUnknownInlinePolicyTypeError(err) {
-			return InlineSQLOutcome{ExpandedSQL: "", Rows: []InlineSQLRow{}, Values: []GroundValue{}}, "", nil
+			return nil, "", nil
 		}
-		return InlineSQLOutcome{}, "", fmt.Errorf("sqlgen.InlineSQL(fuzz_exists.sql) failed: %w\ntemplate:\n%s", err, tmpl)
+		return nil, "", fmt.Errorf("sqlgen.InlineSQL(fuzz_exists.sql) failed: %w\ntemplate:\n%s", err, tmpl)
 	}
 
 	boundSQL, boundArgs, err := compactPositionalParams(expanded, allParams)
 	if err != nil {
-		return InlineSQLOutcome{}, "", fmt.Errorf("compact sqlgen params: %w\nsql:\n%s", err, expanded)
+		return nil, "", fmt.Errorf("compact sqlgen params: %w\nsql:\n%s", err, expanded)
 	}
 
-	rows, err := queryOrderedTypedColumnValues(ctx, exec, candType, boundSQL, boundArgs...)
+	if strings.Contains(boundSQL, ", FALSE AS decision") && len(boundArgs) == 0 {
+		return nil, "", nil
+	}
+	rows, err := exec.QueryRows(ctx, boundSQL, boundArgs...)
 	if err != nil {
-		return InlineSQLOutcome{}, "", fmt.Errorf("execute inline sql.exists (%s, correlated=%t): %w\nsql:\n%s", candType, op.Correlated, err, boundSQL)
+		return nil, "", fmt.Errorf("execute inline sql.exists: %w", err)
 	}
-
-	prevSeq := -1
-	vals := make([]GroundValue, len(rows))
-	for i, row := range rows {
-		if row.Seq <= prevSeq {
-			return InlineSQLOutcome{}, "", fmt.Errorf("inline sql.exists returned non-ascending seq %d after %d", row.Seq, prevSeq)
+	defer rows.Close()
+	var matched []GroundValue
+	for rows.Next() {
+		decision := candidateDecision{rowScanner: rows}
+		value, err := scanTypedValue(&decision, candType)
+		if err != nil {
+			return nil, "", err
 		}
-		prevSeq = row.Seq
-		vals[i] = row.Value
+		if decision.allowed {
+			matched = append(matched, value)
+		}
 	}
-	return InlineSQLOutcome{
-		ExpandedSQL: expanded,
-		Rows:        rows,
-		Values:      vals,
-	}, "", nil
+	return matched, "", rows.Err()
+}
+
+// candidateDecision reads the host query's decision alongside its typed ID.
+type candidateDecision struct {
+	rowScanner
+	allowed bool
+}
+
+func (d *candidateDecision) Scan(dest ...any) error {
+	return d.rowScanner.Scan(append(dest, &d.allowed)...)
 }
 
 func executeInlineSQLEnumerate(
@@ -210,6 +205,9 @@ func executeInlineSQLEnumerate(
 		if err != nil {
 			return OperationResult{}, fmt.Errorf("compact sqlgen enum probe params: %w", err)
 		}
+		if strings.Contains(boundProbe, "WHERE FALSE") {
+			return valuesResult([]GroundValue{}), nil
+		}
 		colTy, err := exec.FirstColumnTypeName(ctx, boundProbe, boundArgs...)
 		if err != nil {
 			return OperationResult{}, fmt.Errorf("execute sqlgen enum storage probe: %w", err)
@@ -221,7 +219,7 @@ func executeInlineSQLEnumerate(
 		}
 	}
 
-	if err := populateCandidateTable(ctx, exec, "vconf_cand_inline_enum", ddlType, filteredDomain); err != nil {
+	if err := populateCandidateTable(ctx, exec, "vconf_cand_enum", ddlType, filteredDomain); err != nil {
 		return OperationResult{}, err
 	}
 
@@ -244,7 +242,7 @@ func executeInlineSQLEnumerate(
 		idSelect = `c."id"::text`
 	}
 	tmpl := fmt.Sprintf(
-		`SELECT DISTINCT %s FROM "vconf_cand_inline_enum" AS c JOIN verdict.authorized_ids(%s, %s, %s%s) AS permitted(id) ON %s`,
+		`SELECT DISTINCT %s FROM "vconf_cand_enum" AS c JOIN verdict.authorized_ids(%s, %s, %s%s) AS permitted(id) ON %s`,
 		idSelect, actorArg, quoteSQLString(op.Action), vdTypeName(op.ResourceType), extra.String(), joinCond,
 	)
 
@@ -258,6 +256,9 @@ func executeInlineSQLEnumerate(
 		return OperationResult{}, fmt.Errorf("compact sqlgen enum params: %w\nsql:\n%s", err, expanded)
 	}
 
+	if strings.Contains(boundSQL, "WHERE FALSE") {
+		return valuesResult([]GroundValue{}), nil
+	}
 	matched, err := queryTypedColumnValues(ctx, exec, op.ResourceType, boundSQL, boundArgs...)
 	if err != nil {
 		return OperationResult{}, fmt.Errorf("execute inline sql.enumerate (%s): %w\nsql:\n%s", op.ResourceType, err, boundSQL)

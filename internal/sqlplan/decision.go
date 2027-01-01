@@ -35,10 +35,11 @@ type decisionPlan struct {
 	signatures         map[engine.Relation][]engine.Signature
 	nodes              []Expr
 	shared             map[engine.Relation]int
-	leafUses           map[string]int
 	leaves             map[string][]*engine.Definition
 	guards             map[engine.Relation][]guard
 	sharedAlternatives map[node]bool
+	mapped             map[engine.Relation]Expr
+	drivers            map[string][]driver
 }
 type guard struct {
 	inputs []termSQL
@@ -98,8 +99,9 @@ func (d *decisionPlan) compile(root engine.Relation) Expr {
 	predicate := no
 	if len(rows) > 0 {
 		row := rows[0]
-		if len(row.sources)+len(row.checks) == 0 && len(row.guards) == 1 {
-			predicate = d.nodes[row.guards[0]]
+		tests := d.predicates(row)
+		if len(row.sources) == 0 && len(tests) == 1 && tests[0].Op == Exists {
+			predicate = tests[0]
 		} else {
 			predicate = d.exists(row)
 		}
@@ -108,7 +110,7 @@ func (d *decisionPlan) compile(root engine.Relation) Expr {
 		// A bound decision may have a recursive denial even when no
 		// positive action matches. Retain that decision's guard and
 		// its working table together. Fragments can elide both.
-		if outer == nil && d.recursive && len(r.gates) > 0 {
+		if outer == nil && d.recursive && len(r.gates) > 0 && !r.setPlan {
 			return r.checkResult(no)
 		}
 		// The SDK substitutes FALSE for a statically empty fragment.
@@ -184,42 +186,6 @@ func (d *decisionPlan) relation(id engine.Relation, inputs []termSQL) []branch {
 	}
 	if def.Recursive {
 		return d.walk(def, inputs)
-	}
-	// A shared mapped union can feed both the seed and the step of a
-	// walk. Keep host-table elision and proof witnesses at the call site.
-	outer := d.request.Outer
-	shareLeaf := outer == nil ||
-		outer != nil && outer.RootTable == nil && (!d.profile.NativeRangeScans || !d.request.Correlated || d.leafUses[id.Name] > 2)
-	// Demand splitting may give the same leaf several call-site IDs.
-	// Share only identical mapped producers with the same column layout.
-	if !d.proof && shareLeaf &&
-		len(def.Sources) > 0 && len(def.Clauses)+len(def.Facts) == 0 && len(d.signatures[id]) == 1 &&
-		(d.shared[id] > 1 && len(def.Sources)+len(def.Context) > 1 ||
-			id.Arity == 2 && d.leafUses[id.Name] > 3) {
-		name, ok := d.names[id]
-		if !ok {
-			// A leaf has no rule dependencies. Build its homogeneous
-			// union once, then apply each caller's own arguments.
-			name = allocateName(d.reserved, sqlIdentifier(id.Name, "relation"))
-			var arms []Expr
-			for _, row := range d.seeds(def, make([]termSQL, id.Arity)) {
-				arms = append(arms, d.selectRow(row, d.project(id, row.fields)).render(""))
-			}
-			d.ctes = append(d.ctes, CTE{Name: name, Columns: d.relationColumns(id), Quoted: true, InlineHint: true, Body: compound(false, arms...)})
-			d.names[id] = name
-			for _, other := range d.leaves[id.Name] {
-				if len(other.Clauses)+len(other.Facts) == 0 && reflect.DeepEqual(other.Sources, def.Sources) &&
-					reflect.DeepEqual(other.Context, def.Context) && slices.Equal(d.layouts[other.Relation], d.layouts[id]) &&
-					slices.Equal(d.relationColumns(other.Relation), d.relationColumns(id)) {
-					d.names[other.Relation] = name
-				}
-			}
-		}
-		row := d.walkRow(id, name, d.scanAlias(id.Name))
-		if !d.bind(&row, inputs) {
-			return nil
-		}
-		return []branch{row}
 	}
 	return d.seeds(def, inputs)
 }
@@ -350,12 +316,22 @@ func (d *decisionPlan) seeds(def *engine.Definition, inputs []termSQL) []branch 
 		}
 	}
 	var drivers []driver
+	if d.setPlan && fullyBound(inputs) && len(d.leaves[id.Name]) > 1 {
+		if d.drivers == nil {
+			d.drivers = make(map[string][]driver)
+		}
+		drivers = d.drivers[id.Name]
+		defer func() { d.drivers[id.Name] = drivers }()
+	}
 	for _, clause := range def.Clauses {
 		if !clause.Recursive {
 			rows = append(rows, d.lowerRule(clause, inputs, &drivers)...)
 		}
 	}
-	if len(drivers) > 0 && len(rows) > 1 {
+	if len(drivers) > 0 && len(rows) > 1 && !d.generalQuery() {
+		if d.setPlan && fullyBound(inputs) {
+			return rows
+		}
 		return d.factor(rows)
 	}
 	return rows
@@ -444,7 +420,7 @@ func (d *decisionPlan) lowerRule(clause engine.Clause, inputs []termSQL, drivers
 	for len(pending) > 0 && len(bindings) > 0 {
 		best, score := 0, -1
 		for i, join := range pending {
-			rank := d.rank(join, bindings[0].vars)
+			rank := d.rank(join, bindings[0].vars, fullyBound(inputs))
 			if rank > score {
 				best, score = i, rank
 			}
@@ -454,9 +430,9 @@ func (d *decisionPlan) lowerRule(clause engine.Clause, inputs []termSQL, drivers
 		pending = pending[:len(pending)-1]
 		var next []binding
 		for _, b := range bindings {
-			children := d.premise(join.Relation, join.Terms, b.vars)
-			if drivers != nil && !d.proof && len(d.working) == 0 && (d.request.distinctBindings() || d.request.Outer != nil) &&
-				len(children) == 1 && len(children[0].sources) == 1 && d.names[join.Relation] != "" {
+			children := d.premise(join.Relation, join.Terms, b.vars, false)
+			if drivers != nil && !d.proof && !d.generalQuery() && len(d.working) == 0 && (d.request.distinctBindings() || d.request.Outer != nil || d.request.Mode == Check) &&
+				len(children) == 1 && len(children[0].sources) == 1 && (d.names[join.Relation] != "" || d.foldFacts || d.setPlan && (fullyBound(d.arguments(join.Terms, b.vars)) || len(b.sources) == 0 && fullyBound(inputs) && d.shared[join.Relation] > 1)) {
 				args := d.arguments(join.Terms, b.vars)
 				index := slices.IndexFunc(*drivers, func(s driver) bool {
 					return s.id == join.Relation && reflect.DeepEqual(s.args, args)
@@ -511,11 +487,14 @@ func (d *decisionPlan) lowerRule(clause engine.Clause, inputs []termSQL, drivers
 			rows = append(rows, b.branch)
 		}
 	}
-	if !d.proof && len(d.working) == 0 && len(rows) > 1 && !d.pendingGuards(rows) {
+	if !d.proof && len(d.working) == 0 && len(rows) > 1 && !d.pendingGuards(rows) && !d.generalQuery() {
 		if fullyBound(inputs) {
+			if d.setPlan && len(clause.Joins) == 1 && (len(clause.Tests) == 0 || clause.Index == -1) {
+				return rows
+			}
 			return []branch{d.existence(rows, inputs)}
 		}
-		if d.request.distinctBindings() || d.request.Outer != nil {
+		if !d.setPlan && (d.request.distinctBindings() || d.request.Outer != nil) {
 			return d.factor(rows)
 		}
 	}
@@ -534,7 +513,7 @@ func (d *decisionPlan) matchTag(row *branch, field termSQL, typ string) bool {
 	return true
 }
 
-func (d *decisionPlan) rank(join engine.Join, vars map[string]termSQL) int {
+func (d *decisionPlan) rank(join engine.Join, vars map[string]termSQL, bound bool) int {
 	def := d.definitions[join.Relation]
 	if def == nil {
 		return 0
@@ -542,10 +521,13 @@ func (d *decisionPlan) rank(join engine.Join, vars map[string]termSQL) int {
 	if _, ok := d.working[join.Relation]; ok {
 		return 100
 	}
-	if def.Recursive {
+	if bound && d.setPlan && len(def.Sources) == 1 && d.shared[join.Relation] > 1 && len(d.leaves[join.Relation.Name]) == 1 && len(d.leaves[d.request.Query.Name]) > 1 {
+		return 5
+	}
+	if def.Recursive && !d.setPlan {
 		return 10
 	}
-	if len(def.Clauses)+len(def.Facts) > 1 {
+	if !def.Recursive && len(def.Clauses)+len(def.Facts) > 1 {
 		if len(def.Facts) > 0 {
 			return 0
 		}
@@ -574,6 +556,9 @@ func (d *decisionPlan) finish(b *binding, c engine.Clause) bool {
 	}
 	for _, filter := range c.LiteralFilters {
 		term := d.expression(filter.Term, b.vars, "program")
+		if term.constant && slices.ContainsFunc(filter.Values, func(v values.GroundTerm) bool { return d.equal(term, d.ground(v, "program")) == yes }) {
+			continue
+		}
 		b.checks = append(b.checks, d.add(d.literalFilter(term, filter.Values)))
 	}
 	for _, test := range c.Tests {
@@ -587,7 +572,7 @@ func (d *decisionPlan) finish(b *binding, c engine.Clause) bool {
 			}
 			b.checks = append(b.checks, d.add(condition))
 		} else {
-			for _, row := range d.premise(test.Relation, goal.Atom.Terms, b.vars) {
+			for _, row := range d.premise(test.Relation, goal.Atom.Terms, b.vars, true) {
 				b.checks = append(b.checks, d.add(op(Not, d.exists(row))))
 			}
 		}
@@ -637,8 +622,15 @@ func (d *decisionPlan) arguments(terms []values.Term, vars map[string]termSQL) [
 	return inputs
 }
 
-func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map[string]termSQL) []branch {
+func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map[string]termSQL, negative bool) []branch {
 	inputs := d.arguments(terms, vars)
+	def := d.definitions[id]
+	if def == nil {
+		return nil
+	}
+	if !negative && !d.proof && (d.request.Outer == nil || d.request.Outer.RootTable == nil) && len(def.Clauses)+len(def.Facts) == 0 && len(def.Sources)+len(def.Context) > 1 && len(d.signatures[id]) == 1 {
+		return d.mappedUnion(def, inputs)
+	}
 	closed := true
 	for i := range inputs {
 		// The derived outer value is fixed for one correlated evaluation.
@@ -655,7 +647,12 @@ func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map
 	if !d.proof && (d.request.Outer != nil || d.request.distinctBindings()) && len(inputs) == 1 && inputs[0].producer == id {
 		return []branch{{fields: inputs}}
 	}
-	if d.proof || !fullyBound(inputs) || len(d.working) > 0 {
+	if !d.proof && !d.generalQuery() && len(def.Facts) > 1 && len(def.Clauses)+len(def.Sources)+len(def.Context) == 0 {
+		if row, ok := d.factMembership(def, inputs); ok {
+			return []branch{row}
+		}
+	}
+	if d.proof || !fullyBound(inputs) || len(d.working) > 0 || d.generalQuery() {
 		return d.relation(id, inputs)
 	}
 	if closed {
@@ -669,6 +666,9 @@ func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map
 	if len(rows) == 0 {
 		return nil
 	}
+	if len(rows) > 1 && d.setPlan && d.shared[id] == 1 && len(d.leaves[id.Name]) > 1 && closed && !negative && !def.Recursive {
+		return rows
+	}
 	if len(rows) > 1 && d.pendingGuards(rows) {
 		return rows
 	}
@@ -680,7 +680,7 @@ func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map
 	// Nested closed guards can form an exponentially large expression
 	// when a rule calls the same helper twice at each level.
 	sharedContext := sharedChoice && len(d.definitions[id].Context) > 0 && len(d.definitions[id].Sources) > 0
-	if closed && d.shared[id] > 1 && (sharedContext || len(row.guards) > 1 || len(row.sources) == 0 && len(row.checks) > 1) {
+	if closed && d.shared[id] > 1 && (sharedContext || len(row.guards) > 1 || len(row.sources) == 0 && len(row.checks) > 1) && !d.setPlan {
 		name := allocateName(d.reserved, sqlIdentifier(id.Name, "guard"))
 		d.ctes = append(d.ctes, CTE{Name: name, Body: d.selectRow(row, []Expr{one}).render("")})
 		check := d.add(op(Exists, probe(table(name, ""))))
@@ -689,8 +689,10 @@ func (d *decisionPlan) premise(id engine.Relation, terms []values.Term, vars map
 	}
 	// A closed rule can carry a recursive condition alongside a shared
 	// guard. Keep the rule's conjunction intact at the call site.
-	guardedRule := d.recursive && len(d.definitions[id].Clauses) > 0 && len(row.checks) > 0 && len(row.guards) > 0
-	if closed && (sharedChoice || guardedRule || len(row.sources) > 0 && (d.shared[id] > 1 || len(d.definitions[id].Clauses) > 0)) {
+
+	guardedRule := !d.setPlan && d.recursive && len(def.Clauses) > 0 && len(row.checks) > 0 && len(row.guards) > 0
+	sharedGuard := d.shared[id] > 1 && (!d.setPlan || d.request.Query.Name != "authorize" && !d.generalQuery())
+	if closed && (guardedRule || len(row.sources) > 0 && (len(def.Clauses) > 0 && (!d.setPlan || d.shared[id] > 1 || len(d.leaves[id.Name]) == 1) || sharedGuard) || !d.setPlan && sharedChoice) {
 		check := d.add(d.exists(row))
 		d.sharedAlternatives[check] = sharedChoice
 		d.guards[id] = append(d.guards[id], guard{inputs, check})
@@ -730,7 +732,7 @@ func (d *decisionPlan) existence(rows []branch, inputs []termSQL) branch {
 	}
 	type alternatives struct {
 		guard         node
-		tests         []Expr
+		rows          []branch
 		unconditional bool
 	}
 	var groups []alternatives
@@ -749,20 +751,23 @@ func (d *decisionPlan) existence(rows []branch, inputs []termSQL) branch {
 			index = len(groups)
 			groups = append(groups, alternatives{guard: key})
 		}
-		g := &groups[index]
-		if len(row.sources) > 0 {
-			g.tests = append(g.tests, d.exists(row))
-		} else if len(row.checks)+len(row.guards) > 0 {
-			g.tests = append(g.tests, group(op(And, d.predicates(row)...)))
-		} else if key == 0 {
-			return common
-		} else {
-			g.unconditional = true
-		}
+		groups[index].rows = append(groups[index].rows, row)
 	}
 	var choices []Expr
 	for _, g := range groups {
-		choice := group(op(Or, g.tests...))
+		var tests []Expr
+		for _, row := range d.mergeProbes(d.shareLeadingScans(g.rows)) {
+			if len(row.sources) > 0 {
+				tests = append(tests, d.exists(row))
+			} else if len(row.checks)+len(row.guards) > 0 {
+				tests = append(tests, conjunction(d.predicates(row)))
+			} else if g.guard == 0 {
+				return common
+			} else {
+				g.unconditional = true
+			}
+		}
+		choice := disjunction(tests)
 		if g.unconditional {
 			choice = d.nodes[g.guard]
 		} else if g.guard != 0 {
@@ -770,7 +775,7 @@ func (d *decisionPlan) existence(rows []branch, inputs []termSQL) branch {
 		}
 		choices = append(choices, choice)
 	}
-	common.checks = append(common.checks, d.add(group(op(Or, choices...))))
+	common.checks = append(common.checks, d.add(disjunction(choices)))
 	return common
 }
 
@@ -872,4 +877,63 @@ func (d *decisionPlan) factor(rows []branch) []branch {
 		result = append(result, shared)
 	}
 	return result
+}
+
+func (d *decisionPlan) generalQuery() bool {
+	return d.request.Mode == Bindings && d.request.Distinct && slices.ContainsFunc(d.request.Query.Terms, func(t values.Term) bool { _, ok := t.(values.Variable); return ok }) && d.request.Outer == nil && d.request.Projection == nil && d.request.Query.Name != "authorize"
+}
+
+// mappedUnion retains one physical projection per logical mapping. Bindings
+// belong to each use, so the emitter can share only repeated projections.
+func (d *decisionPlan) mappedUnion(def *engine.Definition, inputs []termSQL) []branch {
+	id := def.Relation
+	body := d.mapped[id]
+	if body.empty() {
+		var arms []Expr
+		for _, row := range d.seeds(def, make([]termSQL, id.Arity)) {
+			arms = append(arms, d.selectRow(row, d.project(id, row.fields)).render(""))
+		}
+		body = typed(Reuse, id.Name, compound(true, arms...))
+		body.Data.Columns = d.relationColumns(id)
+		d.mapped[id] = body
+		for _, other := range d.leaves[id.Name] {
+			if reflect.DeepEqual(other.Sources, def.Sources) && reflect.DeepEqual(other.Context, def.Context) && slices.Equal(d.relationColumns(id), d.relationColumns(other.Relation)) {
+				d.mapped[other.Relation] = body
+			}
+		}
+	}
+	alias := d.scanAlias(id.Name)
+	row := d.walkRow(id, "", alias)
+	row.sources = []node{d.add(derived(body, alias, d.relationColumns(id)...))}
+	if !d.bind(&row, inputs) {
+		return nil
+	}
+	return []branch{row}
+}
+
+// factMembership only folds a single varying string slot. Other positions
+// must already agree with every tuple so correlated facts stay together.
+func (d *decisionPlan) factMembership(def *engine.Definition, inputs []termSQL) (branch, bool) {
+	slot := -1
+	for i, t := range inputs {
+		if !t.constant {
+			if slot >= 0 || t.physical != "text" || t.tag.Data == nil || t.tag.Data.Args[0].Name != "string" {
+				return branch{}, false
+			}
+			slot = i
+		}
+	}
+	if slot < 0 {
+		return branch{}, false
+	}
+	var literals []values.GroundTerm
+	for _, fact := range def.Facts {
+		for i, v := range fact.Terms {
+			if v.Kind() != "string" || i != slot && !reflect.DeepEqual(d.ground(v, "program").value, inputs[i].value) {
+				return branch{}, false
+			}
+		}
+		literals = append(literals, fact.Terms[slot])
+	}
+	return branch{fields: inputs, checks: []node{d.add(d.literalFilter(inputs[slot], literals))}}, true
 }

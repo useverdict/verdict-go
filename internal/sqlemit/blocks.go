@@ -74,6 +74,15 @@ func columns(names []string, head bool) string {
 func (r Renderer) derived(x sqlplan.Expr) string {
 	names := x.Data.Columns
 	body := x.Data.Args[0]
+	if body.Op == sqlplan.Reuse {
+		if r.sources != nil {
+			r.sources.reuse(body)
+		}
+		if r.sources != nil && r.sources.names[body.Data] != "" {
+			return Quote(r.sources.names[body.Data]) + " AS " + x.Name
+		}
+		body = body.Data.Args[0]
+	}
 	if r.SQLite && len(names) > 0 {
 		return "(" + r.named(body, names) + ") AS " + x.Name
 	}

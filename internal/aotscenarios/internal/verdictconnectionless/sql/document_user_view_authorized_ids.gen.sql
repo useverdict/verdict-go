@@ -3,17 +3,17 @@
 
 SELECT allowed.value AS "value"
 FROM (
-  -- allow("view") <- (visible <- (team_document and container <- team_grant))
+  -- allow("view") <- (visible <- (container <- team_grant and team_document))
   SELECT team_document_row."document" AS value
-  FROM "public"."poly_team_documents" AS team_document_row
-  JOIN "public"."poly_team_grants" AS team_grant_row ON team_grant_row."container" = team_document_row."container"
-  WHERE team_document_row."document" IS NOT NULL
-  AND team_grant_row."subject" = $1::uuid
+  FROM "public"."poly_team_grants" AS team_grant_row
+  JOIN "public"."poly_team_documents" AS team_document_row ON team_document_row."container" = team_grant_row."container"
+  WHERE team_grant_row."subject" = $1::uuid
+  AND team_document_row."document" IS NOT NULL
   UNION
-  -- allow("view") <- (visible <- (workspace_document and container <- workspace_grant))
+  -- allow("view") <- (visible <- (container <- workspace_grant and workspace_document))
   SELECT workspace_document_row."document" AS value
-  FROM "public"."poly_workspace_documents" AS workspace_document_row
-  JOIN "public"."poly_workspace_grants" AS workspace_grant_row_2 ON workspace_grant_row_2."container" COLLATE "C" = workspace_document_row."container"
-  WHERE workspace_document_row."document" IS NOT NULL
-  AND workspace_grant_row_2."subject" = $1::uuid
+  FROM "public"."poly_workspace_grants" AS workspace_grant_row
+  JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = workspace_grant_row."container"
+  WHERE workspace_grant_row."subject" = $1::uuid
+  AND workspace_document_row."document" IS NOT NULL
 ) AS allowed

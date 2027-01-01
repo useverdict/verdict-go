@@ -26,12 +26,43 @@ func (d *decisionPlan) walk(def *engine.Definition, inputs []termSQL) []branch {
 		}
 	}
 	step, linear := def.LinearStep()
-	reverse := linear && !d.proof && !slots[step.Moving].value.empty() && !slots[step.Moving].constant
+	moving := reverseSlot(def, slots)
+	reverse := !d.proof && moving >= 0
+	legacy := !d.setPlan || d.request.Outer != nil && d.request.Traversal == "" && !d.request.Outer.Direct && d.request.StaticInputs == nil
+	if !d.proof && linear && legacy && !slots[step.Moving].value.empty() && !slots[step.Moving].constant {
+		reverse = true
+		moving = step.Moving
+	}
+	if reverse {
+		step.Moving = moving
+	}
 	if linear && !d.proof && !reverse && len(d.request.Candidates) > 0 && d.storage(id, step.Moving).tag == d.candidateTag {
 		reverse = d.candidateType != "" && d.candidateType == d.storage(id, step.Moving).physical && inputs[step.Moving].value.empty() && d.candidateEndpoint(id, step.Moving)
 	}
-	if reverse {
+	if reverse && linear && (legacy || !fullyBound(slots) || d.request.Mode == Check && !d.request.Distinct && d.request.Outer == nil) {
 		return d.reverseWalk(def, step, slots)
+	}
+	if reverse {
+		name := allocateName(d.reserved, sqlIdentifier(id.Name, "walk"))
+		for _, prior := range d.walks {
+			if prior.id == id && reflect.DeepEqual(prior.slots, slots) {
+				name = prior.name
+				break
+			}
+		}
+		if !slices.ContainsFunc(d.walks, func(w walk) bool { return w.name == name }) {
+			d.walks = append(d.walks, walk{id, slots, name})
+			d.buildWalk(def, name, slots, step.Moving)
+		}
+		row := d.walkRow(id, name, d.scanAlias(id.Name))
+		base := slices.Clone(inputs)
+		base[step.Moving] = row.fields[step.Moving]
+		rows := d.seeds(def, base)
+		for i := range rows {
+			rows[i].sources = append(rows[i].sources, row.sources...)
+			rows[i].fields[step.Moving] = inputs[step.Moving]
+		}
+		return rows
 	}
 	if len(def.Component) == 0 {
 		for _, rule := range def.Clauses {
@@ -67,7 +98,7 @@ func (d *decisionPlan) walk(def *engine.Definition, inputs []termSQL) []branch {
 	if name == "" {
 		name = allocateName(d.reserved, sqlIdentifier(id.Name, "walk"))
 		d.walks = append(d.walks, walk{id, slots, name})
-		d.buildWalk(def, name, slots)
+		d.buildWalk(def, name, slots, -1)
 	}
 	row := d.walkRow(id, name, d.scanAlias(id.Name))
 	if !d.bind(&row, inputs) {
@@ -102,7 +133,7 @@ func (d *decisionPlan) walkRow(id engine.Relation, name, alias string) branch {
 
 // buildWalk lowers seeds and steps with the same binding arena as the caller.
 // A mutual component shares a tagged working row with typed NULL padding.
-func (d *decisionPlan) buildWalk(def *engine.Definition, name string, slots []termSQL) {
+func (d *decisionPlan) buildWalk(def *engine.Definition, name string, slots []termSQL, reverse int) {
 	id := def.Relation
 	members := def.Component
 	if len(members) == 0 {
@@ -146,17 +177,33 @@ func (d *decisionPlan) buildWalk(def *engine.Definition, name string, slots []te
 		if len(members) > 1 {
 			demand = make([]termSQL, m.Arity)
 		}
-		for _, row := range d.seeds(source, demand) {
-			if keys := d.seedJoins[m]; len(keys) > 0 {
-				row.checks = append(row.checks, d.add(d.seedFilter(row, keys)))
+		if reverse >= 0 {
+			seeds = append(seeds, d.walkSelect(m, branch{fields: slots}, false))
+			demand = slices.Clone(slots)
+			demand[reverse] = termSQL{}
+		} else {
+			for _, row := range d.seeds(source, demand) {
+				if keys := d.seedJoins[m]; len(keys) > 0 {
+					row.checks = append(row.checks, d.add(d.seedFilter(row, keys)))
+				}
+				seeds = append(seeds, d.walkSelect(m, row, false))
 			}
-			seeds = append(seeds, d.walkSelect(m, row, false))
 		}
 		for _, rule := range source.Clauses {
 			if !rule.Recursive {
 				continue
 			}
-			if !d.proof && len(members) == 1 {
+			if reverse >= 0 {
+				rule.Head.Terms = slices.Clone(rule.Head.Terms)
+				rule.Joins = slices.Clone(rule.Joins)
+				for i, j := range rule.Joins {
+					if j.Self {
+						terms := slices.Clone(j.Terms)
+						terms[reverse], rule.Head.Terms[reverse] = rule.Head.Terms[reverse], terms[reverse]
+						rule.Joins[i].Terms = terms
+					}
+				}
+			} else if !d.proof && len(members) == 1 {
 				rule = rule.ContractStep(d.definitions)
 			}
 			for _, row := range d.lower(rule, demand) {
@@ -236,7 +283,7 @@ func (d *decisionPlan) walkSelect(id engine.Relation, row branch, step bool) Exp
 	// A binary closure in a bag query can lead another walk. Keep its
 	// moving-key lookup driven by the current row even if the mapped
 	// edge has an independently selective filter.
-	if step && !d.proof && d.profile.LateralInRecursiveStep && d.request.Mode == Bindings && !d.request.distinctBindings() &&
+	if step && !d.proof && d.profile.LateralInRecursiveStep && d.request.Mode == Bindings && d.request.Outer == nil && !d.request.distinctBindings() &&
 		len(row.fields) == 2 && len(projection) == 2 && len(d.definitions[id].Component) == 0 &&
 		len(d.definitions[id].Sources) == 0 && len(d.definitions[id].Clauses) == 2 &&
 		len(row.sources) == 2 {
@@ -297,7 +344,7 @@ func (d *decisionPlan) reverseWalk(def *engine.Definition, step engine.LinearSte
 			block.Tests = append(block.From[1].On, block.Tests...)
 			block.From[1].On = nil
 		}
-		if (!source.empty() || d.request.Outer != nil) && d.profile.LateralInRecursiveStep {
+		if (!source.empty() || d.request.Outer != nil && d.request.Traversal == "" && !d.request.Outer.Direct && d.request.StaticInputs == nil) && d.profile.LateralInRecursiveStep {
 			if len(block.From) == 2 && len(block.From[1].On) > 0 {
 				edge := block.From[1]
 				block.From[1] = Join{Probe: &EdgeProbe{Source: edge.Source, Value: next, Condition: op(And, append(edge.On, block.Tests...)...)}}
@@ -353,4 +400,50 @@ func (d *decisionPlan) seedFilter(row branch, joins []engine.SeedJoin) Expr {
 		}
 	}
 	return group(op(Or, tests...))
+}
+
+// reverseSlot requires one changing variable across every recursive call
+// and a nonrecursive source against which to replay the visited endpoints.
+func reverseSlot(def *engine.Definition, inputs []termSQL) int {
+	if len(def.Component) != 0 || !fullyBound(inputs) {
+		return -1
+	}
+	seeded := len(def.Sources)+len(def.Facts)+len(def.Context) > 0
+	moving := -1
+	for _, rule := range def.Clauses {
+		if !rule.Recursive {
+			seeded = true
+			continue
+		}
+		for _, j := range rule.Joins {
+			if !j.Self {
+				continue
+			}
+			changed := 0
+			for i, t := range j.Terms {
+				head, ok := rule.Head.Terms[i].(values.Variable)
+				old, prior := t.(values.Variable)
+				if !ok && !prior && t == rule.Head.Terms[i] {
+					continue
+				}
+				if !ok || !prior || head.Type != old.Type {
+					return -1
+				}
+				if head.Name != old.Name {
+					if moving >= 0 && moving != i {
+						return -1
+					}
+					moving = i
+					changed++
+				}
+			}
+			if changed != 1 {
+				return -1
+			}
+		}
+	}
+	if !seeded {
+		return -1
+	}
+	return moving
 }

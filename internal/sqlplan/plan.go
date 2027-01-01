@@ -108,6 +108,7 @@ type OuterColumn struct {
 
 type planner struct {
 	component                                             *workingTable
+	foldFacts, setPlan                                    bool
 	profile                                               DialectProfile
 	plan                                                  *engine.Plan
 	request                                               Request
@@ -169,8 +170,18 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 	demandSafe := plan.DemandSafe(definitions, root)
 	if demandSafe {
 		input := QueryDemands(request)
+		r.foldFacts = engine.HasFactJoins(definitions)
+		r.setPlan = len(request.Candidates) == 0 && (engine.HasMappedInputs(definitions) || request.Distinct && root.Name != "authorize") && !r.foldFacts && (request.Mode == Check || request.Outer != nil || request.distinctBindings()) &&
+			(request.Outer == nil || request.Outer.RootTable == nil && request.OuterActor == nil)
 		if r.proof {
 			definitions, demands = plan.ProofDemands(definitions, root, input)
+		} else if r.setPlan {
+			var err error
+			definitions, err = plan.SetDemands(definitions, root, input, request.Runtime)
+			if err != nil {
+				return SqlPlan{}, err
+			}
+			definitions = engine.PruneSubsumed(definitions)
 		} else {
 			setQuery := request.Mode == Check || request.Outer != nil || request.distinctBindings()
 			if action, ok := plan.BoundAction(request.Query); ok && !slices.Contains(request.Parameterized, 1) {
@@ -241,9 +252,9 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 		working:            make(map[engine.Relation]branch),
 		guards:             make(map[engine.Relation][]guard),
 		sharedAlternatives: make(map[node]bool),
+		mapped:             make(map[engine.Relation]Expr),
 		definitions:        make(map[engine.Relation]*engine.Definition, len(definitions)),
 		shared:             engine.RelationUses(definitions),
-		leafUses:           make(map[string]int),
 		leaves:             make(map[string][]*engine.Definition),
 		signatures:         engine.Signatures(definitions, request.Runtime),
 		callDemands:        demands,
@@ -251,8 +262,10 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 	}
 	for _, def := range definitions {
 		d.definitions[def.Relation] = def
-		d.leafUses[def.Name] += d.shared[def.Relation]
 		d.leaves[def.Name] = append(d.leaves[def.Name], def)
+	}
+	if r.setPlan && request.Query.Name == "authorize" && request.Mode == Bindings && request.Outer == nil {
+		d.callDemands, walks = plan.WalkDemands(definitions, root, QueryDemands(request))
 	}
 	d.seedJoins = engine.WalkSeeds(definitions, walks, d.callDemands, d.shared)
 	if len(request.Candidates) > 0 {
@@ -301,8 +314,8 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 	if r.err != nil {
 		return SqlPlan{}, r.err
 	}
-	if r.output.StaticFalse || (request.Fragment || request.Mode == Check) && len(r.comparisonGuards) == 0 &&
-		engine.Impossible(definitions, root) {
+	if (request.Fragment || request.Mode == Check) && (r.output.StaticFalse || len(r.comparisonGuards) == 0 &&
+		engine.Impossible(definitions, root) && !(request.Distinct && d.recursive && root.Name != "authorize")) {
 		return SqlPlan{Body: scan([]Expr{as(no, "result")}, Expr{}), Result: Statement{StaticFalse: true}}, nil
 	}
 	if r.candidateType == "uuid" && r.candidateNeedsText {
@@ -435,7 +448,11 @@ func (r *planner) queryGround(position int, term values.GroundTerm) termSQL {
 		return r.physicalTerm(tag, value, "text")
 	}
 	if r.queryIsLiteral(position, term) {
-		return r.ground(term, "program")
+		value := r.ground(term, "program")
+		if position == 1 && r.plan.BindsActionVariable() || term.Kind() == "string" && term.Text() == "" {
+			value.constant = false
+		}
+		return value
 	}
 	return r.ground(term, fmt.Sprintf("query:%d", position))
 }

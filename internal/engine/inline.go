@@ -18,6 +18,16 @@ type inlineSite struct {
 // Compare each sibling with the original arm so a second varying position
 // cannot turn correlated alternatives into a Cartesian product.
 func foldInlineLiterals(clauses []Clause) []Clause {
+	return foldLiterals(clauses, false)
+}
+
+// A trailing equality choice is a single predicate on the projected value.
+// Other alternatives retain separate joins when planning set results.
+func foldChoices(clauses []Clause) []Clause {
+	return foldLiterals(clauses, true)
+}
+
+func foldLiterals(clauses []Clause, trailingOnly bool) []Clause {
 	result := make([]Clause, 0, len(clauses))
 	consumed := make([]bool, len(clauses))
 	for i, first := range clauses {
@@ -37,6 +47,9 @@ func foldInlineLiterals(clauses []Clause) []Clause {
 			}
 			if at.variable.Name == "" {
 				duplicates = append(duplicates, j)
+				continue
+			}
+			if trailingOnly && (at.test < 0 || first.Tests[at.test].Index != len(first.Tests)+len(first.Joins)-1 && !repeatedChoice(clauses[i:], first)) {
 				continue
 			}
 			if len(literals) > 0 && site != at {
@@ -307,4 +320,18 @@ func coversBranch(other, branch Clause, call Join) bool {
 		}
 	}
 	return true
+}
+
+// Repeated equality alternatives are one membership test, even when the
+// disjunction precedes another join in the original rule.
+func repeatedChoice(clauses []Clause, first Clause) bool {
+	for _, other := range clauses[1:] {
+		if other.Index != first.Index {
+			break
+		}
+		if at, _, _, ok := inlineDifference(first, other); ok && at.variable.Name == "" {
+			return true
+		}
+	}
+	return false
 }

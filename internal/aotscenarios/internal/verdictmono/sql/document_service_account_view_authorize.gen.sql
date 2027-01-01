@@ -3,8 +3,8 @@
 
 SELECT EXISTS (
   SELECT 1
-  FROM "public"."poly_service_grants" AS service_grant_row_2
-  JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = service_grant_row_2."container"
-  WHERE service_grant_row_2."subject" = $1::text
+  FROM "public"."poly_service_grants" AS service_grant_row
+  JOIN "public"."poly_workspace_documents" AS workspace_document_row ON workspace_document_row."container" COLLATE "C" = service_grant_row."container"
+  WHERE service_grant_row."subject" = $1::text
   AND workspace_document_row."document" = $2::uuid
 ) AS result

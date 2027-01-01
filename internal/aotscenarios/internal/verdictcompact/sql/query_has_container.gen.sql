@@ -3,34 +3,34 @@
 
 SELECT EXISTS (
   SELECT 1
-  WHERE ((EXISTS (
-        SELECT 1
-        FROM "public"."poly_team_grants" AS team_grant_row
-        WHERE team_grant_row."subject" IS NOT NULL
-        AND team_grant_row."container" IS NOT NULL
-        AND ('identity:User'::text = $1::text
-          AND team_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
-        AND ('identity:Team'::text = $3::text
-          AND team_grant_row."container" = CASE WHEN ($4::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($4::text)::uuid END)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM "public"."poly_workspace_grants" AS workspace_grant_row
-        WHERE workspace_grant_row."subject" IS NOT NULL
-        AND workspace_grant_row."container" IS NOT NULL
-        AND ('identity:User'::text = $1::text
-          AND workspace_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
-        AND ('identity:WorkspaceSlug'::text = $3::text
-          AND workspace_grant_row."container" = $4::text)
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM "public"."poly_service_grants" AS service_grant_row
-        WHERE service_grant_row."subject" IS NOT NULL
-        AND service_grant_row."container" IS NOT NULL
-        AND ('identity:ServiceAccount'::text = $1::text
-          AND service_grant_row."subject" = $2::text)
-        AND ('identity:WorkspaceSlug'::text = $3::text
-          AND service_grant_row."container" = $4::text)
-      )))
+  WHERE (EXISTS (
+      SELECT 1
+      FROM "public"."poly_team_grants" AS team_grant_row
+      WHERE team_grant_row."subject" IS NOT NULL
+      AND team_grant_row."container" IS NOT NULL
+      AND ('identity:User'::text = $1::text
+        AND team_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
+      AND ('identity:Team'::text = $3::text
+        AND team_grant_row."container" = CASE WHEN ($4::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($4::text)::uuid END)
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM "public"."poly_workspace_grants" AS workspace_grant_row
+      WHERE workspace_grant_row."subject" IS NOT NULL
+      AND workspace_grant_row."container" IS NOT NULL
+      AND ('identity:User'::text = $1::text
+        AND workspace_grant_row."subject" = CASE WHEN ($2::text) COLLATE "C" ~ '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN ($2::text)::uuid END)
+      AND ('identity:WorkspaceSlug'::text = $3::text
+        AND workspace_grant_row."container" = $4::text)
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM "public"."poly_service_grants" AS service_grant_row
+      WHERE service_grant_row."subject" IS NOT NULL
+      AND service_grant_row."container" IS NOT NULL
+      AND ('identity:ServiceAccount'::text = $1::text
+        AND service_grant_row."subject" = $2::text)
+      AND ('identity:WorkspaceSlug'::text = $3::text
+        AND service_grant_row."container" = $4::text)
+    ))
 ) AS result

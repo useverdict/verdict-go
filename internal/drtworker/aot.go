@@ -684,6 +684,10 @@ func queryOpCanonicalKey(op BundleOperation, predArgTypes map[string][]string) s
 		if arg.Bound != nil {
 			b.WriteString("B:")
 			b.WriteString(arg.Bound.LogicalType())
+			if arg.Bound.Kind == "string" {
+				value, _ := arg.Bound.StringValue()
+				b.WriteString(strconv.Quote(value))
+			}
 		} else {
 			b.WriteString("F:")
 			b.WriteString(arg.Free)
@@ -723,6 +727,14 @@ func buildTypedAOTQuery(methodName, key string, op BundleOperation, declTypes []
 		if arg.Bound != nil {
 			if arg.Bound.LogicalType() != expectedTy {
 				return aotQuerySpec{}, false
+			}
+			if expectedTy == "string" {
+				value, err := arg.Bound.StringValue()
+				if err != nil {
+					return aotQuerySpec{}, false
+				}
+				termExprs = append(termExprs, strconv.Quote(value))
+				continue
 			}
 			varName := fmt.Sprintf("in%d", i)
 			termExprs = append(termExprs, fmt.Sprintf("%s:%s", varName, vdTypeName(expectedTy)))
@@ -1372,7 +1384,7 @@ func emitAOTSQLExistsSwitch(b *bytes.Buffer, p parsedGenPkg, item aotBundleItem)
 		fmt.Fprintf(b, "\t\t\t\t\t\t\t\tsqlOpts := slices.Clone(callOpts)\n")
 		fmt.Fprintf(b, "\t\t\t\t\t\t\t\tif op.Correlated { sqlOpts = append(sqlOpts, %s.WithCorrelated()) }\n", p.PkgAlias)
 		fmt.Fprintf(b, "\t\t\t\t\t\t\t\tfrag, fragErr := client.%s().IsAuthorizedSQL(actorArg, act, \"c.id\", 1, sqlOpts...)\n", r.Name)
-		b.WriteString("\t\t\t\t\t\t\t\tif fragErr != nil { err = fragErr } else {\n")
+		b.WriteString("\t\t\t\t\t\t\t\tif fragErr != nil { err = fragErr } else if frag.SQL == \"FALSE\" || strings.HasSuffix(frag.SQL, \"WHERE FALSE\") { res = valuesResult([]GroundValue{}) } else {\n")
 		b.WriteString("\t\t\t\t\t\t\t\t\tddlType := `text COLLATE \"C\"`\n\t\t\t\t\t\t\t\t\tidSelect := `c.\"id\"`\n")
 		b.WriteString("\t\t\t\t\t\t\t\t\tif frag.PhysicalType == \"uuid\" { ddlType = \"uuid\"; idSelect = `c.\"id\"::text` }\n")
 		b.WriteString("\t\t\t\t\t\t\t\t\tif popErr := populateCandidateTable(ctx, db, \"vconf_cand_exists\", ddlType, matching); popErr != nil {\n")
@@ -1396,7 +1408,7 @@ func emitAOTSQLEnumerateSwitch(b *bytes.Buffer, p parsedGenPkg, item aotBundleIt
 		b.WriteString("\t\t\t\t\t\t\tvar matching []GroundValue\n")
 		fmt.Fprintf(b, "\t\t\t\t\t\t\tfor _, c := range op.CandidateDomain { if c.LogicalType() == %q { matching = append(matching, c) } }\n", r.LogicalType)
 		fmt.Fprintf(b, "\t\t\t\t\t\t\tfrag, fragErr := client.%s().AuthorizedIDsSQL(actorArg, act, 1, callOpts...)\n", r.Name)
-		b.WriteString("\t\t\t\t\t\t\tif fragErr != nil { err = fragErr } else {\n")
+		b.WriteString("\t\t\t\t\t\t\tif fragErr != nil { err = fragErr } else if frag.SQL == \"FALSE\" || strings.HasSuffix(frag.SQL, \"WHERE FALSE\") { res = valuesResult([]GroundValue{}) } else {\n")
 		b.WriteString("\t\t\t\t\t\t\t\tddlType := `text COLLATE \"C\"`\n\t\t\t\t\t\t\t\tidSelect := `c.\"id\"`\n\t\t\t\t\t\t\t\tjoinCond := `permitted.\"value\" COLLATE \"C\" = c.\"id\" COLLATE \"C\"`\n")
 		b.WriteString("\t\t\t\t\t\t\t\tif frag.PhysicalType == \"uuid\" { ddlType = \"uuid\"; idSelect = `c.\"id\"::text`; joinCond = `permitted.\"value\" = c.\"id\"` }\n")
 		b.WriteString("\t\t\t\t\t\t\t\tif popErr := populateCandidateTable(ctx, db, \"vconf_cand_enum\", ddlType, matching); popErr != nil {\n")
@@ -1997,6 +2009,10 @@ func queryOpKey(op BundleOperation, preds []PredicateDecl) string {
 		if arg.Bound != nil {
 			b.WriteString("B:")
 			b.WriteString(arg.Bound.LogicalType())
+			if arg.Bound.Kind == "string" {
+				value, _ := arg.Bound.StringValue()
+				b.WriteString(strconv.Quote(value))
+			}
 		} else {
 			b.WriteString("F:")
 			b.WriteString(arg.Free)

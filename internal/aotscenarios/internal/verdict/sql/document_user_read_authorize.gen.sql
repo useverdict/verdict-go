@@ -3,18 +3,18 @@
 
 SELECT EXISTS (
   SELECT 1
-  WHERE ((EXISTS (
-        SELECT 1
-        FROM "public"."aot_grants" AS grant_row
-        WHERE grant_row."archived_at" IS NULL
-        AND grant_row."actor" = $1::text
-        AND grant_row."document" = $2::text
-        AND grant_row."org" = $3::text
-      )
-      OR EXISTS (
-        SELECT 1
-        FROM unnest($4::text[], $5::text[]) AS emergency_row(v0, v1)
-        WHERE emergency_row.v0 = $1::text
-        AND emergency_row.v1 = $2::text
-      )))
+  WHERE (EXISTS (
+      SELECT 1
+      FROM "public"."aot_grants" AS grant_row
+      WHERE grant_row."archived_at" IS NULL
+      AND grant_row."actor" = $1::text
+      AND grant_row."document" = $2::text
+      AND grant_row."org" = $3::text
+    )
+    OR EXISTS (
+      SELECT 1
+      FROM unnest($4::text[], $5::text[]) AS emergency_row(v0, v1)
+      WHERE emergency_row.v0 = $1::text
+      AND emergency_row.v1 = $2::text
+    ))
 ) AS result

@@ -315,7 +315,7 @@ var templates = []aot.Template{
 	{SQL: aot.CleanSQL(templateSQL1), ParameterOrigins: []string{"query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL2), ParameterOrigins: nil, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL3), ParameterOrigins: nil, ComparisonValidation: false},
-	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"query:2", "query:0"}, ComparisonValidation: false},
+	{SQL: aot.CleanSQL(templateSQL4), ParameterOrigins: []string{"query:0", "query:2"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL5), ParameterOrigins: []string{"query:0"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL6), ParameterOrigins: []string{"query:0", "query:2"}, ComparisonValidation: false},
 	{SQL: aot.CleanSQL(templateSQL7), ParameterOrigins: []string{"query:0"}, ComparisonValidation: false},
@@ -450,9 +450,9 @@ func (r clientDocument) check(ctx context.Context, actor DocumentActor, action D
 	case kind == "ServiceAccount" && action == DocumentView:
 		return aot.Check(ctx, r.c.db, templates[0], []any{actorID, aot.UUIDParameter(resourceID)})
 	case kind == "ServiceAccount" && action == DocumentEdit:
-		return aot.Check(ctx, r.c.db, templates[2], []any{})
+		return false, nil
 	case kind == "User" && action == DocumentView:
-		return aot.Check(ctx, r.c.db, templates[4], []any{aot.UUIDParameter(resourceID), aot.UUIDParameter(actorID)})
+		return aot.Check(ctx, r.c.db, templates[4], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID)})
 	case kind == "User" && action == DocumentEdit:
 		return aot.Check(ctx, r.c.db, templates[6], []any{aot.UUIDParameter(actorID), aot.UUIDParameter(resourceID)})
 	}
@@ -512,11 +512,7 @@ func (r clientDocument) Enumerate(ctx context.Context, actor DocumentActor, acti
 		}
 		return result, limited && call.truncate, err
 	case kind == "ServiceAccount" && action == DocumentEdit:
-		result, limited, err = aot.Read(ctx, r.c.db, templates[3], []any{}, call.limit, decodeDocumentResource)
-		if err == nil && limited && call.throw {
-			return nil, false, &verdicttypes.EnumerationLimitExceededError{Limit: call.limit}
-		}
-		return result, limited && call.truncate, err
+		return nil, false, nil
 	case kind == "User" && action == DocumentView:
 		result, limited, err = aot.Read(ctx, r.c.db, templates[5], []any{aot.UUIDParameter(actorID)}, call.limit, decodeDocumentResource)
 		if err == nil && limited && call.throw {

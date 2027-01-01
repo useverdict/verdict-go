@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 
 	"useverdict.dev/go/verdict/internal/engine"
 	"useverdict.dev/go/verdict/internal/language"
@@ -50,6 +51,22 @@ func (r *planner) planStorage(definitions []*engine.Definition) {
 		if len(members) == 0 {
 			if layout != nil {
 				r.recursiveStorage(definitions[index : index+1])
+			} else {
+				r.padLayout(definition)
+				for i, tag := range definition.Logical {
+					r.layouts[id][i] = literalStorage(values.Sample(tag))
+					if strings.HasPrefix(tag, "identity:") {
+						for _, def := range definitions {
+							for _, src := range def.Sources {
+								for _, col := range src.Columns {
+									if col.Tag == tag && col.Physical == "uuid" {
+										r.layouts[id][i].physical = "uuid"
+									}
+								}
+							}
+						}
+					}
+				}
 			}
 		} else if id == members[len(members)-1] {
 			group := definitions[index+1-len(members) : index+1]
