@@ -12,7 +12,15 @@ type DataInvariant struct {
 	ContextPredicates []string `json:"contextPredicates"`
 }
 
+// InvariantBranch preserves one resolved premise and its logical types.
+type InvariantBranch struct {
+	Source              DataInvariant
+	Premise, Conclusion []Goal
+	Negated             bool
+}
+
 type invariant struct {
+	negated    bool
 	source     DataInvariant
 	conclusion []Goal
 	premises   [][]Goal
@@ -34,6 +42,7 @@ func (p *parser) dataInvariant(program *Program) {
 	p.inBody, p.formula = true, invariantFormula
 	defer func() { p.inBody, p.formula = false, ruleFormula }()
 	negated := p.negation()
+	item.negated = negated
 	conclusions := p.invariantCondition()
 	if p.err != nil {
 		return

@@ -33,6 +33,9 @@ const (
 
 // Request supplies query inputs and result requirements for one statement.
 type Request struct {
+	ContextModes engine.ContextModes
+	TemplateOnly bool
+	AuditID      string
 	// Parameterized positions carry a type and bind slot without a known value.
 	Parameterized      []int
 	DefensiveCollation bool
@@ -65,6 +68,7 @@ type Request struct {
 
 // Statement records result metadata and bind values for the emitter.
 type Statement struct {
+	Optimizations        []engine.Optimization
 	Parameters           []any
 	Origins              []string
 	UUIDParameters       []int
@@ -167,7 +171,7 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 
 	var walks map[engine.Relation]engine.Walk
 	var demands map[engine.Relation][]engine.Demand
-	demandSafe := plan.DemandSafe(definitions, root)
+	demandSafe := request.AuditID == "" && plan.DemandSafe(definitions, root)
 	if demandSafe {
 		input := QueryDemands(request)
 		r.foldFacts = engine.HasFactJoins(definitions)
@@ -295,7 +299,12 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 	if request.Outer != nil && request.StaticInputs == nil && request.Traversal == "" && slices.ContainsFunc(definitions, func(def *engine.Definition) bool { return def.Recursive }) {
 		r.request.Correlated = true
 	}
-	query := d.compile(root)
+	var query Expr
+	if request.AuditID != "" {
+		query = d.audit(root)
+	} else {
+		query = d.compile(root)
+	}
 	ctes := d.ctes
 	if len(r.proofEdges) != 0 {
 		ctes = append(ctes, CTE{Name: r.proofGoals, Body: query, Materialized: profile.MaterializationHints})
@@ -314,7 +323,7 @@ func renderRequest(profile DialectProfile, plan *engine.Plan, request Request, n
 	if r.err != nil {
 		return SqlPlan{}, r.err
 	}
-	if (request.Fragment || request.Mode == Check) && (r.output.StaticFalse || len(r.comparisonGuards) == 0 &&
+	if request.AuditID == "" && (request.Fragment || request.Mode == Check) && (r.output.StaticFalse || len(r.comparisonGuards) == 0 &&
 		engine.Impossible(definitions, root) && !(request.Distinct && d.recursive && root.Name != "authorize")) {
 		return SqlPlan{Body: scan([]Expr{as(no, "result")}, Expr{}), Result: Statement{StaticFalse: true}}, nil
 	}

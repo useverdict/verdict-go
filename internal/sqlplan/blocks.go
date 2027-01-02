@@ -176,6 +176,7 @@ type ProofBinding struct {
 	Term ProofTerm
 }
 type ProofStep struct {
+	Assumption     Expr
 	Name           Expr
 	Terms          []ProofTerm
 	Rule, Children int

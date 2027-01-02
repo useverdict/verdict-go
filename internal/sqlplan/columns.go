@@ -349,6 +349,10 @@ func (r *planner) literalTerm(term values.GroundTerm, sql Expr) termSQL {
 
 func (r *planner) comparisonEquality(left, right termSQL, negated bool) Expr {
 	if negated {
+		if r.request.AuditID != "" && (left.physical == "uuid" && right.physical == "text" || left.physical == "text" && right.physical == "uuid") {
+			a, b := r.comparableText(left, right)
+			return typed(Compare, "<>", r.profile.collate(a), b)
+		}
 		if r.profile.IndexedInequality && reflect.DeepEqual(left.tag, right.tag) {
 			if right.native.Op == MappedColumn && left.input == "" {
 				left, right = right, left

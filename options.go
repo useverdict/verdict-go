@@ -1,6 +1,9 @@
 package verdict
 
-import "useverdict.dev/go/verdict/internal/db"
+import (
+	"useverdict.dev/go/verdict/internal/db"
+	"useverdict.dev/go/verdict/internal/engine"
+)
 
 // Overflow selects the result when a positive limit excludes additional matches.
 type Overflow uint8
@@ -12,6 +15,8 @@ const (
 )
 
 type options struct {
+	contextModes ContextModes
+	templateOnly bool
 	hooks        []DecisionHook
 	guards       []DecisionGuard
 	context      []Fact
@@ -125,4 +130,17 @@ func WithDecisionObserver(observer DecisionObserver) CallOption {
 		return optionFunc(func(*options) {})
 	}
 	return WithDecisionHook(observer)
+}
+
+// ContextModes maps predicate names or name/arity pairs to dynamic, present or absent.
+type ContextModes = engine.ContextModes
+
+// WithContextModes declares the expected availability of request facts.
+func WithContextModes(modes ContextModes) CallOption {
+	return optionFunc(func(o *options) { o.contextModes = modes })
+}
+
+// WithTemplateOnly prepares SQL for later binding without requiring present facts.
+func WithTemplateOnly() CallOption {
+	return optionFunc(func(o *options) { o.templateOnly = true })
 }
