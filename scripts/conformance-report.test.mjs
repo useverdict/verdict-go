@@ -275,8 +275,24 @@ test('artifact reader requires the complete smoke suite and target shape', async
       ...suites[2], id: 'scenarios-pg', requested: 19, completed: 19,
       targets: suites[2].targets.map(t => ({...t, suiteId: 'scenarios-pg', requested: 19, completed: 19, passed: 19})),
     };
+    const frontend = (id, target = 'go-frontend', requested = 289) => ({
+      id, label: id, requested, completed: requested,
+      targets: [{target, suiteId: id, suiteLabel: id, requested, completed: requested,
+        passed: requested, failed: 0, skipped: 0}],
+    });
+    const pg = frontend('frontend-pg');
+    const sqlite = frontend('frontend-sqlite');
+    const historical = [...suites, scenarios];
     for (const [input, valid] of [
-      [[...suites, scenarios], true],
+      [historical, true],
+      [[...historical, pg, sqlite], true],
+      [[...historical, pg], false],
+      [[...historical, sqlite], false],
+      [[...historical, pg, pg], false],
+      [[...historical, pg, sqlite, frontend('extra')], false],
+      [[...historical, pg, frontend('frontend-sqlite', 'go-sqlite')], false],
+      [[...historical, frontend('frontend-pg', 'go-frontend', 288), sqlite], false],
+      [[...historical, pg, {...sqlite, targets: [{...sqlite.targets[0], requested: 290}]}], false],
       [[...suites.filter(s => !s.id.includes("sqlite")), scenarios], false],
       [suites, false],
       [[...suites.filter(s => s.id !== "scenarios-sqlite"), scenarios], false],
@@ -455,4 +471,23 @@ test('smoke reports separate seed movements from all 940 known checks', async ()
   assert.match(markdown, /450 \| 0 \| -450 fixed/);
   assert.doesNotMatch(markdown, /baseline/i);
   assert.doesNotMatch(renderJobSummary(main), /baseline/i);
+});
+
+test('frontend scores count cases once and fail stale waivers', async () => {
+  const { normalizeSuiteSummary, summarizeBaseline } = await import('./run-conformance.mjs');
+  const entry = {target:'go-frontend', suite:'frontend-pg', seed_or_scenario:'bad', check_id:'frontend'};
+  const run = issues => {
+    const result = {status:issues.length ? 1 : 0, stdout:JSON.stringify({completed:3, skipped:[], issues, fatal:issues.length > 0})};
+    const suite = normalizeSuiteSummary(entry.suite, 'Frontend', 3, [[entry.target, 3]], result, 1);
+    const counts = summarizeBaseline([entry], [suite]);
+    return buildConformanceReport({...counts, mode:'smoke', suites:[suite]});
+  };
+  const known = run(['go-frontend bad: first', 'go-frontend bad: second']);
+  assert.equal(known.totalPassed, 2);
+  assert.equal(known.totalKnownFailed, 1);
+  assert.equal(known.totalFailed, 0);
+  assert.equal(shouldFailConformance(known), false);
+  assert.equal(run(['go-frontend bad: first', 'go-frontend new: failure']).totalFailed, 1);
+  assert.equal(run([]).fatal, true);
+  assert.equal(run(['oracle fixture: error']).fatal, true);
 });

@@ -15,6 +15,7 @@ import (
 )
 
 func main() {
+	frontend := flag.Bool("frontend-stdio", false, "run frontend conformance over stdin/stdout")
 	stdio := flag.Bool("stdio", false, "run persistent NDJSON Level 1/Level 2 conformance worker over stdin/stdout")
 	adapter := flag.String("adapter", AdapterPGX, "adapter for --stdio: pgx, stdsql, or sqlite")
 	sqlgenInline := flag.Bool("sqlgen-inline", false, "execute sql.exists and sql.enumerate via sqlgen.InlineSQL host queries on --stdio")
@@ -26,6 +27,9 @@ func main() {
 	flag.Parse()
 
 	modeCount := 0
+	if *frontend {
+		modeCount++
+	}
 	if *stdio {
 		modeCount++
 	}
@@ -36,10 +40,17 @@ func main() {
 		modeCount++
 	}
 	if modeCount != 1 {
-		fmt.Fprintln(os.Stderr, "Usage: drtworker (--stdio [--adapter pgx|stdsql|sqlite] [--sqlgen-inline] | --aot-batch [--aot-mode specialized|shared|both] [--aot-driver pgx|stdsql] | --negative-stdio) [--dsn URL]")
+		fmt.Fprintln(os.Stderr, "Usage: drtworker (--stdio [--adapter pgx|stdsql|sqlite] [--sqlgen-inline] | --aot-batch [--aot-mode specialized|shared|both] [--aot-driver pgx|stdsql] | --negative-stdio | --frontend-stdio) [--dsn URL]")
 		os.Exit(2)
 	}
 
+	if *frontend {
+		if err := serveFrontend(os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if *negativeStdio {
 		if err := ServeNegativeStdio(os.Stdin, os.Stdout); err != nil {
 			fmt.Fprintf(os.Stderr, "negative stdio error: %v\n", err)

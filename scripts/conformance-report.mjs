@@ -616,6 +616,12 @@ export async function readArtifact(api, runId) {
       negative: [150, [["go-negative", 150]]],
     };
     expected["scenarios-pg"] = [19, expected["level2-pg"][1].map(([name]) => [name, 19])];
+    // Historical smoke reports predate the frontend pair. Once either suite
+    // appears, require both with the same fixed campaign size and target.
+    if (report.suites.some(s => s.id === "frontend-pg" || s.id === "frontend-sqlite")) {
+      expected["frontend-pg"] = [289, [["go-frontend", 289]]];
+      expected["frontend-sqlite"] = [289, [["go-frontend", 289]]];
+    }
     const valid = Object.entries(expected).every(([id, [count, names]]) => {
       const suite = report.suites.find(s => s.id === id);
       const replay = ["level1", "level2-pg", "level1-sqlite", "level2-sqlite"].includes(id);
