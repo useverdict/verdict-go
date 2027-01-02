@@ -30,6 +30,23 @@ export function summarizeBaseline(entries, suites) {
     if (!check.targets.includes(target)) check.targets.push(target);
   }
   for (const suite of suites) {
+    if (suite.id.startsWith('frontend-')) {
+      for (const row of suite.targets) {
+        const failures = new Set(row.failedCases);
+        row.knownFailed = 0;
+        for (const entry of entries) {
+          if (entry.suite !== suite.id || entry.target !== row.target) continue;
+          if (entry.check_id !== 'frontend' || !failures.delete(entry.seed_or_scenario)) {
+            suite.fatal = true;
+            continue;
+          }
+          row.knownFailed++;
+        }
+        row.failed = failures.size;
+        row.signatures = row.failed ? {frontend: row.failed} : {};
+      }
+      continue;
+    }
     const issues = new Set((suite.issues ?? []).map(issue => issue.split(' ', 2).join(' ')));
     for (const row of suite.targets) {
       const gateSuite = suite.id === 'level1-sqlite' ? 'level1' : suite.id;
@@ -122,6 +139,11 @@ function runPass(pass) {
       specs.push([`prove-fanout-${dialect}-${level}`, `Proof fanout ${dialect} level ${level}`, 1, args, [[target, 1]]]);
     }
   }
+  for (const dialect of ['pg', 'sqlite']) {
+    specs.push(['frontend-' + dialect, 'Frontend ' + dialect, 289,
+      ['frontend', '--dialect', dialect, '--seeds', '200', ...dynamic('go-frontend', '--frontend-stdio')],
+      [['go-frontend', 289]]]);
+  }
   const suites = specs.map(([id, label, requested, args, names]) => {
     const started = performance.now();
     console.log(`==> ${label} (${requested} requested)`);
@@ -153,6 +175,26 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   try {
     if (result.error || result.signal) throw new Error('process failed');
     summary = JSON.parse(result.stdout);
+    if (id.startsWith('frontend-')) {
+      const cases = new Map(names.map(([target]) => [target, new Set()]));
+      if (!Array.isArray(summary.issues) || !Array.isArray(summary.skipped) || summary.skipped.length ||
+          summary.fatal !== (summary.issues.length > 0) || result.status !== Number(summary.fatal)) {
+        throw new Error('invalid frontend summary');
+      }
+      for (const issue of summary.issues) {
+        const match = /^(\S+) (\S+): /.exec(issue);
+        if (!match || !cases.has(match[1])) throw new Error('unexpected frontend issue: ' + issue);
+        cases.get(match[1]).add(match[2]);
+      }
+      summary.requested = requested;
+      summary.scores = Object.fromEntries([...cases].map(([name, failures]) => {
+        if (failures.size > summary.completed) throw new Error('invalid frontend case count');
+        return [name, {passed: summary.completed - failures.size, failed: failures.size, failedCases: [...failures]}];
+      }));
+      // The CLI exits 1 for case failures. The baseline decides which are fatal.
+      summary.fatal = false;
+      result = {...result, status: 0};
+    }
     if (id.includes('fanout')) {
       if (typeof summary.fatal !== 'boolean' || !Array.isArray(summary.issues)) throw new Error('invalid fanout summary');
       const failed = summary.fatal || summary.issues.length > 0;
@@ -160,7 +202,7 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
       summary.scores = {[names[0][0]]: {passed: failed ? 0 : 1, failed: failed ? 1 : 0}};
       diagnostics.push(JSON.stringify({actualRows: summary.actualRows, steps: summary.steps}));
     }
-    if (summary.issues?.length) {
+    if (summary.issues?.length && !id.startsWith('frontend-')) {
       summary.fatal = true;
       diagnostics.push(...summary.issues.slice(0, 10), String(summary.issues.length));
     }
@@ -182,7 +224,7 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   const targets = names.map(([target, count]) => {
     const score = summary.scores?.[target] ?? (id.includes('reproducers') ? {passed:summary.completed} : {});
     const completed = Math.min(count, (score.passed ?? 0) + (score.partial ?? 0) + (score.failed ?? 0) + (score.skipped ?? 0));
-    return {target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
+    return {failedCases:score.failedCases, target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
   });
   return {id, label, requested, issues:summary.issues, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
 }
