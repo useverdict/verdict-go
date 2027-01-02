@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { buildConformanceReport, shouldFailConformance, formatWorkflowAnnotation, renderJobSummary } from './conformance-report.mjs';
 
+const invariantCases = 2 * (5 + 50 * 2); // Both levels, five showcase cases and two cases per seed.
 const worker = process.env.CONFORMANCE_WORKER_BIN;
 const outDir = process.env.CONFORMANCE_OUT_DIR ?? join(tmpdir(), 'verdict-go-conformance-reproducers');
 const dynamic = (name, flags = '--stdio') => ['--worker', `${name}="${worker}" ${flags}`];
@@ -23,27 +24,29 @@ export function summarizeBaseline(entries, suites) {
   let totalKnownCheckFailures = 0;
   for (const {target, check_id} of entries) {
     if (check_id === 'skip-budget') continue;
-    const category = check_id.startsWith('error/') ? check_id : check_id.split('/').at(-1);
+    const category = check_id.startsWith('invariants/') ? 'invariants' : check_id.startsWith('error/') ? check_id : check_id.split('/').at(-1);
     const check = knownCheckFailures[category] ??= {count: 0, targets: []};
     check.count++;
     totalKnownCheckFailures++;
     if (!check.targets.includes(target)) check.targets.push(target);
   }
   for (const suite of suites) {
-    if (suite.id.startsWith('frontend-')) {
+    if (suite.id.startsWith('frontend-') || suite.id.startsWith('invariants-')) {
+      const check = suite.id.split('-')[0];
       for (const row of suite.targets) {
         const failures = new Set(row.failedCases);
         row.knownFailed = 0;
         for (const entry of entries) {
           if (entry.suite !== suite.id || entry.target !== row.target) continue;
-          if (entry.check_id !== 'frontend' || !failures.delete(entry.seed_or_scenario)) {
+          const expected = check === 'invariants' ? row.failureChecks?.get(entry.seed_or_scenario) : check;
+          if (entry.check_id !== expected || !failures.delete(entry.seed_or_scenario)) {
             suite.fatal = true;
             continue;
           }
           row.knownFailed++;
         }
         row.failed = failures.size;
-        row.signatures = row.failed ? {frontend: row.failed} : {};
+        row.signatures = row.failed ? {[check]: row.failed} : {};
       }
       continue;
     }
@@ -106,7 +109,7 @@ function runPass(pass) {
     ['negative', 'Negative strict', negative, campaign(['negative', '--strict', ...dynamic('go-negative', '--negative-stdio')], negative), [['go-negative', negative]]],
   ];
   const root = process.env.VERDICT_GO_MODULE_DIR ?? process.cwd();
-  const sqlOracle = ['--sql-oracle', 'blood'];
+  const sqlOracle = ['--sql-oracle', 'blood', '--sql-oracle-release', resolve(root, 'scripts/verdict-blood-v0.0.10.json')];
   const gates = ['--quality-gates', '--max-union-branches', '10', '--max-repeated-table-refs', '4', '--max-sql-bytes', '12000','--require-telemetry', '--manifest', resolve(root, 'conformance-manifest.json'),
     '--baseline', resolve(root, 'conformance-baseline.json')];
   if (pass === 'full') gates.push('--replay-baseline');
@@ -140,6 +143,10 @@ function runPass(pass) {
     }
   }
   for (const dialect of ['pg', 'sqlite']) {
+    const target = dialect === 'pg' ? 'go-pgx' : 'go-sqlite';
+    specs.push(['invariants-' + dialect, 'Invariants ' + dialect, invariantCases,
+      ['invariants', '--dialect', dialect, '--seeds', '50', ...(dialect === 'pg' ? dynamic(target) : sqlite())],
+      [[target, invariantCases]]]);
     specs.push(['frontend-' + dialect, 'Frontend ' + dialect, 289,
       ['frontend', '--dialect', dialect, '--seeds', '200', ...dynamic('go-frontend', '--frontend-stdio')],
       [['go-frontend', 289]]]);
@@ -175,6 +182,29 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   try {
     if (result.error || result.signal) throw new Error('process failed');
     summary = JSON.parse(result.stdout);
+    if (id.startsWith('invariants-')) {
+      const {cases, passed, failures, fatal} = summary;
+      const target = names[0][0];
+      if (cases !== requested || !Array.isArray(failures) || passed !== cases - failures.length ||
+          fatal !== (failures.length > 0) || result.status !== Number(fatal)) {
+        throw new Error('invalid invariant summary');
+      }
+      const failedCases = new Set();
+      const failureChecks = new Map();
+      for (const {worker, seed, failure} of failures) {
+        if (worker !== target || typeof seed !== 'string' || !seed || failedCases.has(seed) ||
+            typeof failure?.reason !== 'string' || !failure.reason) {
+          throw new Error('invalid invariant failure');
+        }
+        failedCases.add(seed);
+        // A seed may fail on a different request or operation after a compiler change.
+        failureChecks.set(seed, ['invariants', failure.request, failure.holds, failure.reason].join('/'));
+        if (diagnostics.length < 10) diagnostics.push(seed + ': ' + failure.reason);
+      }
+      summary = {requested, completed:cases, fatal:false,
+        scores:{[target]:{passed, failed:failures.length, failedCases:[...failedCases], failureChecks}}};
+      result = {...result, status:0};
+    }
     if (id.startsWith('frontend-')) {
       const cases = new Map(names.map(([target]) => [target, new Set()]));
       if (!Array.isArray(summary.issues) || !Array.isArray(summary.skipped) || summary.skipped.length ||
@@ -224,7 +254,7 @@ export function normalizeSuiteSummary(id, label, requested, names, result, elaps
   const targets = names.map(([target, count]) => {
     const score = summary.scores?.[target] ?? (id.includes('reproducers') ? {passed:summary.completed} : {});
     const completed = Math.min(count, (score.passed ?? 0) + (score.partial ?? 0) + (score.failed ?? 0) + (score.skipped ?? 0));
-    return {failedCases:score.failedCases, target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
+    return {failureChecks:score.failureChecks, failedCases:score.failedCases, target, suiteId:id, suiteLabel:label, configuredRequested:configured.get(target), requested:count, completed, passed:score.passed ?? 0, partial:score.partial ?? 0, failed:score.failed ?? 0, skipped:score.skipped ?? 0, signatures:score.signatures ?? {}};
   });
   return {id, label, requested, issues:summary.issues, completed:summary.completed, elapsedMs, fatal:summary.fatal, exitCode:result.status ?? 1, diagnostics, targets};
 }

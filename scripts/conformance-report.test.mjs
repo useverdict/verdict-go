@@ -491,3 +491,24 @@ test('frontend scores count cases once and fail stale waivers', async () => {
   assert.equal(run([]).fatal, true);
   assert.equal(run(['oracle fixture: error']).fatal, true);
 });
+
+test('invariant waivers cover only distinct failures from the configured worker', async () => {
+  const { normalizeSuiteSummary, summarizeBaseline } = await import('./run-conformance.mjs');
+  const entry = {target:'go-sqlite', suite:'invariants-sqlite', seed_or_scenario:'bad', check_id:'invariants/active/true/Invalid result decision'};
+  const run = failures => {
+    const summary = {cases:3, passed:3 - failures.length, failures, fatal:failures.length > 0};
+    const result = {status:Number(summary.fatal), stdout:JSON.stringify(summary)};
+    const suite = normalizeSuiteSummary(entry.suite, 'Invariants', 3, [[entry.target, 3]], result, 1);
+    const counts = summarizeBaseline([entry], [suite]);
+    return buildConformanceReport({...counts, mode:'smoke', suites:[suite]});
+  };
+  const bad = {worker:entry.target, seed:'bad', failure:{request:'active', holds:true, reason:'Invalid result decision'}};
+  const known = run([bad]);
+  assert.equal(known.totalKnownFailed, 1);
+  assert.equal(shouldFailConformance(known), false);
+  assert.equal(run([bad, {...bad, seed:'new'}]).totalFailed, 1);
+  assert.equal(run([{...bad, failure:{...bad.failure, reason:'Missing proof decision'}}]).fatal, true);
+  assert.equal(run([bad, bad]).fatal, true);
+  assert.equal(run([{...bad, worker:'other'}]).fatal, true);
+  assert.equal(run([]).fatal, true);
+});
