@@ -9,7 +9,7 @@ import (
 )
 
 // WhereMapping describes a mapped row filter. An "and" or "or" node has Left
-// and Right operands. A "cmp" node has a Column, an Op ("==" or "!="), and
+// and Right operands. A "cmp" node has a Column, an Op ("==", "!=", "<", "<=", ">", or ">="), and
 // either Null or a scalar Value. Value accepts a JSON string, boolean,
 // integer, or an object with an "integer" string field.
 type WhereMapping[T any] struct {

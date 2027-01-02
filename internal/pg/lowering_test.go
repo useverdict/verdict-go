@@ -179,3 +179,37 @@ func TestIndexedInequality(t *testing.T) {
 		})
 	}
 }
+
+func TestOrderedWhereSQL(t *testing.T) {
+	for _, dialect := range []string{"postgres", "sqlite"} {
+		t.Run(dialect, func(t *testing.T) {
+			program, err := language.Parse(`@database("` + dialect + `")
+ @table("items", id: "integer") @where(id > 0 and id <= 9 and name < "z" and name >= $min) declare item(int);
+ const $min = "a";`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			plan, err := engine.Build(program, false, 16)
+			if err != nil {
+				t.Fatal(err)
+			}
+			compiler := NewCompiler(plan, 16, 1<<20, 65535, 1<<20)
+			if dialect == "sqlite" {
+				compiler = NewSQLiteCompiler(plan, 16, 1<<20, 65535, 1<<20)
+			}
+			stmt, err := compiler.Prepare(Request{Mode: Check, Query: values.Atom{Name: "item", Terms: []values.Term{values.Int(2)}}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			name := `"name"`
+			if dialect == "sqlite" {
+				name += " COLLATE BINARY"
+			}
+			for _, want := range []string{`"id" > 0`, `"id" <= 9`, name + " < 'z'", name + " >= 'a'"} {
+				if !strings.Contains(stmt.SQL, want) {
+					t.Errorf("missing %s in %s", want, stmt.SQL)
+				}
+			}
+		})
+	}
+}

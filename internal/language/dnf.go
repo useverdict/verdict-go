@@ -33,6 +33,9 @@ type normalizer struct {
 
 func (n *normalizer) arm(head values.Atom, body []Goal, synthetic bool) Rule {
 	rule := Rule{Head: head, Body: body, Index: n.rule.Index, Synthetic: synthetic}
+	if !synthetic {
+		rule.Tags = n.rule.Tags
+	}
 	if n.rule.Provenance != nil {
 		rule.Provenance = ruleProvenance(n.rule.Provenance.Doc, head.Name, body)
 	}

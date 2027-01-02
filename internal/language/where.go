@@ -49,10 +49,13 @@ func (p *parser) whereComparison() *WhereExpr {
 		p.fail("invalid @where column: %v", err)
 	}
 	expr.Op = p.next()
-	if expr.Op != "==" && expr.Op != "!=" {
-		p.fail("expected == or != in @where, got %q", expr.Op)
+	if expr.Op != "==" && expr.Op != "!=" && expr.Op != "<" && expr.Op != ">" && expr.Op != "<=" && expr.Op != ">=" {
+		p.fail("expected comparison in @where, got %q", expr.Op)
 	}
 	if p.take("null") {
+		if expr.Op != "==" && expr.Op != "!=" {
+			p.fail("invalid null comparison")
+		}
 		expr.Null = true
 		return expr
 	}
@@ -63,7 +66,7 @@ func (p *parser) whereComparison() *WhereExpr {
 			p.fail("expected a constant name in @where")
 		}
 	case values.GroundTerm:
-		if !WhereScalar(term) {
+		if !WhereScalar(expr.Op, term) {
 			p.fail("expected a scalar literal in @where")
 		}
 		expr.Literal = &term
@@ -73,14 +76,18 @@ func (p *parser) whereComparison() *WhereExpr {
 	return expr
 }
 
-// WhereScalar reports whether a value is a supported row filter operand.
-func WhereScalar(term values.GroundTerm) bool {
-	switch term.Kind() {
-	case "string", "boolean", "integer":
-		return true
+// WhereScalar checks the operator and resolved scalar together.
+func WhereScalar(op string, term values.GroundTerm) bool {
+	switch op {
+	case "==", "!=":
+		if term.Kind() == "boolean" {
+			return true
+		}
+	case "<", "<=", ">", ">=":
 	default:
 		return false
 	}
+	return term.Kind() == "string" || term.Kind() == "integer"
 }
 
 // resolveWhere substitutes policy constants before the mapping is validated.
@@ -99,7 +106,7 @@ func (program *Program) resolveWhere(expr *WhereExpr) error {
 	}
 	name := expr.Runtime
 	if constant, ok := program.Constants[name]; ok {
-		if !WhereScalar(constant) {
+		if !WhereScalar(expr.Op, constant) {
 			return fmt.Errorf("@where requires a scalar constant, got $%s", name)
 		}
 		expr.Literal, expr.Runtime = &constant, ""

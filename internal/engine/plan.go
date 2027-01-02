@@ -326,9 +326,7 @@ func validateSQLiteSource(source language.Source) error {
 		return Invalid("invalid-source", "SQLite table %s has unsupported schema %q", source.Table, source.Schema)
 	}
 	for _, column := range source.Columns {
-		switch column.Physical {
-		case "text", "integer", "boolean":
-		default:
+		if !language.SQLitePhysicalType(column.Physical) {
 			return Invalid("invalid-source", "SQLite column %s has unsupported type %q", column.Name, column.Physical)
 		}
 	}
@@ -401,14 +399,14 @@ func ValidateWhere(expr *language.WhereExpr) error {
 		return ValidateWhere(expr.Right)
 	case "cmp":
 		if expr.Left != nil || expr.Right != nil || expr.Runtime != "" ||
-			(expr.Op != "==" && expr.Op != "!=") || expr.Null == (expr.Literal != nil) {
+			expr.Null == (expr.Literal != nil) || (expr.Null && expr.Op != "==" && expr.Op != "!=") {
 			return Invalid("invalid-source", "invalid row filter comparison on %q", expr.Column)
 		}
 		if err := values.Identifier(expr.Column); err != nil {
 			return Invalid("invalid-source", "%v", err)
 		}
 		if expr.Literal != nil {
-			if !language.WhereScalar(*expr.Literal) {
+			if !language.WhereScalar(expr.Op, *expr.Literal) {
 				return Invalid("invalid-source", "row filter requires a scalar literal")
 			}
 			if err := expr.Literal.Validate(); err != nil {

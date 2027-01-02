@@ -60,7 +60,9 @@ func TestWhereSourcesJSON(t *testing.T) {
 func TestWhereRejectsMalformedSources(t *testing.T) {
 	for _, filter := range []string{
 		`{"kind":"and","left":{"kind":"cmp","column":"id","op":"==","null":true}}`,
-		`{"kind":"cmp","column":"id","op":"<","value":1}`,
+		`{"kind":"cmp","column":"id","op":"<","value":true}`,
+		`{"kind":"cmp","column":"id","op":">=","null":true}`,
+		`{"kind":"cmp","column":"id","op":"invalid","value":1}`,
 		`{"kind":"cmp","column":"id","op":"==","null":true,"value":1}`,
 		`{"kind":"cmp","column":"id","op":"==","value":null}`,
 		`{"kind":"cmp","column":"id","op":"==","value":1.5}`,
