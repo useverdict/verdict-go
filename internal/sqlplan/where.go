@@ -48,7 +48,7 @@ func (s DialectProfile) filter(expr *language.WhereExpr, column func(string) Exp
 	if expr.Op == "==" {
 		return eq(left, right)
 	}
-	return typed(Compare, "!=", left, right)
+	return typed(Compare, expr.Op, left, right)
 }
 
 func whereLiteral(expr *language.WhereExpr) Expr {

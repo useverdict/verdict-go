@@ -7,7 +7,7 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-func TestPolicyLiteralEscapes(t *testing.T) {
+func TestProgramLiteralEscapes(t *testing.T) {
 	program, err := Parse(`
 @database("postgres")
 allow(User:"alice\u0061", "read\n\"\\", Document:guide);
@@ -16,15 +16,15 @@ allow(User:"alice\u0061", "read\n\"\\", Document:guide);
 		t.Fatal(err)
 	}
 	terms := program.Facts[0].Terms
-	if want := values.Identity("User", `alice\u0061`); terms[0] != want {
+	if want := values.Identity("User", "alicea"); terms[0] != want {
 		t.Errorf("quoted identity ID = %q, want %q", terms[0].Text(), want.Text())
 	}
-	if want := values.String(`read\n"\`); terms[1] != want {
+	if want := values.String("read\n\"\\"); terms[1] != want {
 		t.Errorf("string literal = %q, want %q", terms[1].Text(), want.Text())
 	}
 }
 
-func TestPolicyLiteralRejectsBareNewline(t *testing.T) {
+func TestProgramLiteralRejectsBareNewline(t *testing.T) {
 	_, err := ParseAtom("action(\"read\nwrite\")")
 	if err == nil {
 		t.Fatal("expected an error for a bare newline in a string literal")
@@ -43,7 +43,7 @@ func TestRootDirectivePlacement(t *testing.T) {
 	for _, tc := range []struct{ name, source, profile string }{
 		{"profile first", `@profile("general") @database("postgres")`, "general"},
 		{"database first", `@database("postgres") @profile("general")`, "general"},
-		{"database between declarations", table + `@database("postgres"); declare p(value: int); p(1); @profile("authorization");`, "authorization"},
+		{"database between declarations", table + `@database("postgres"); @context declare p(value: int); p(1); @profile("authorization");`, "authorization"},
 		{"database last", statements + `@profile("general") @database("postgres")`, "general"},
 		{"profile last", statements + `@database("postgres") @profile("authorization")`, "authorization"},
 	} {
@@ -81,7 +81,7 @@ func TestRootDirectiveErrors(t *testing.T) {
 	}
 }
 
-func TestPolicyWildcardPositions(t *testing.T) {
+func TestProgramWildcardPositions(t *testing.T) {
 	for _, rule := range []string{
 		"allowed(x) if blocked(_.field);",
 		"_allowed(x) if blocked(x);",
@@ -96,7 +96,7 @@ func TestPolicyWildcardPositions(t *testing.T) {
 	}
 }
 
-func TestPolicyWildcardBindings(t *testing.T) {
+func TestProgramWildcardBindings(t *testing.T) {
 	program, err := Parse(`@database("postgres")
  p(_: Document, _env: string) if q(_env, _: int);
  `)
@@ -183,7 +183,7 @@ func TestWhereParsing(t *testing.T) {
 		`@context @where(a == null) ` + declaration,
 		declaration + `@where(a == null)`,
 		table + `@where(a == null) @where(b == null) ` + declaration,
-		table + `@where(a < 2) ` + declaration,
+		table + `@where(a < null) ` + declaration,
 		table + `@where(a in [2]) ` + declaration,
 		table + `@where(a == other) ` + declaration,
 		table + `@where("" == null) ` + declaration,
@@ -198,17 +198,17 @@ func TestWhereParsing(t *testing.T) {
 func TestRuleDocumentation(t *testing.T) {
 	program, err := ParseWithRuleDocs(`@database("postgres")
 // Intervening declaration.
-declare source(string); // Trailing text.
+@context declare source(string); // Trailing text.
 //
-# First line.
+// First line.
   // Second line.
 label: one(x) if source(x) or not source(x);
 
 // Detached by a blank line.
 
 two(x) if source(x); // Detached trailing comment.
-/*
-// Part of a block comment. */
+// Detached comment.
+
 three(x) if source(x);
 // Attached to a fact.
 source("fact");

@@ -3,6 +3,7 @@ package language
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -11,7 +12,18 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
+type formulaKind int
+
+const (
+	ruleFormula formulaKind = iota
+	invariantFormula
+	discardedFormula
+)
+
 type parser struct {
+	labels         map[string]bool
+	assumptions    int
+	formula        formulaKind
 	tokens         []token
 	index          int
 	rules          int
@@ -20,30 +32,94 @@ type parser struct {
 	inBody         bool
 	captureDocs    bool
 	facts          []values.Atom
+	scopes         [][]StatementTag
+	mappingTerms   []Context
+	bare           []Context
 	err            error
 }
 
-var literalUnescaper = strings.NewReplacer(`\\`, `\`, `\"`, `"`)
-
 // Parse captures program rules and inline relation declarations.
 func Parse(text string) (Program, error) {
-	return parse(text, false)
+	return ParseMapped(text, "")
+}
+
+// ParseMapped uses the caller's profile when the policy omits @profile.
+func ParseMapped(text, defaultProfile string) (Program, error) {
+	return parse(text, false, ParseOptions{HostMode: "mapped", defaultProfile: defaultProfile})
 }
 
 // ParseWithRuleDocs captures source descriptions for generated SQL.
 func ParseWithRuleDocs(text string) (Program, error) {
-	return parse(text, true)
+	return parse(text, true, ParseOptions{HostMode: "mapped"})
 }
 
-func parse(text string, captureDocs bool) (Program, error) {
+// ParseOptions selects the host's policy validation rules.
+type ParseOptions struct {
+	defaultProfile            string
+	HostMode, Profile         string
+	IgnoreDatabaseDirectives  bool `json:"ignoreDatabaseDirectives"`
+	SynthesizeUndeclaredFacts bool
+}
+
+// ParseWithOptions validates a policy for a specific host.
+func ParseWithOptions(text string, options ParseOptions) (Program, error) {
+	program, err := parse(text, false, options)
+	if err != nil {
+		return Program{}, err
+	}
+	if err := validateProgram(&program, options); err != nil {
+		return Program{}, err
+	}
+	return program, nil
+}
+
+func parse(text string, captureDocs bool, options ParseOptions) (Program, error) {
 	tokens, err := lex(text, captureDocs)
 	if err != nil {
 		return Program{}, err
 	}
-	p := parser{tokens: tokens, captureDocs: captureDocs}
+	p := parser{tokens: tokens, captureDocs: captureDocs, labels: map[string]bool{}}
 	var program Program
 	for p.peek() != "" && p.err == nil {
+		doc := p.tokens[p.index].doc
+		label := p.statementLabel()
+		if label != "" && (strings.HasPrefix(p.peek(), "@") || p.peek() == "}") {
+			p.fail("label must follow annotations")
+			break
+		}
+		if p.err != nil || p.peek() == "" {
+			p.fail("expected statement")
+			break
+		}
 		switch {
+		case p.take("@data_invariant"):
+			if len(p.scopes) > 0 {
+				p.fail("invariant inside tag block")
+				break
+			}
+			p.assumptions++
+			p.dataInvariant(&program)
+		case p.take("@tag"):
+			p.require("(")
+			var tags []StatementTag
+			for {
+				tags = append(tags, p.statementTag())
+				if !p.take(",") {
+					break
+				}
+			}
+			p.require(")")
+			p.require("{")
+			p.scopes = append(p.scopes, tags)
+		case p.take("}"):
+			if len(p.scopes) == 0 {
+				p.fail("unexpected }")
+				break
+			}
+			p.scopes = p.scopes[:len(p.scopes)-1]
+			p.take(";")
+		case len(p.scopes) > 0 && (p.peek() == "@database" || p.peek() == "@profile" || p.peek() == "test" || p.peek() == "verify") && !p.clauseName():
+			p.fail("%s is only allowed at root scope", p.peek())
 		case p.peek() == "@where":
 			p.fail("@where must follow @table and precede declare")
 		case p.take("@database"):
@@ -73,30 +149,98 @@ func parse(text string, captureDocs bool) (Program, error) {
 			p.runtimeDeclaration(&program)
 		case p.runtimeStatement("const"):
 			p.constantDeclaration(&program)
-		case p.runtimeStatement("let"):
+		case !p.clauseName() && (p.peek() == "commit" || p.peek() == "delete" || p.peek() == "query" || p.peek() == "assert"):
+			p.fail("script statement %s is not allowed in a policy", p.peek())
+		case p.peek() == "let" && !p.clauseName():
 			p.fail("let is only supported in scripts, tests, and query blocks")
-		case p.peek() == "@table" || p.peek() == "@context" || p.peek() == "declare":
+		case p.peek() == "@table" || p.peek() == "@context" || p.peek() == "declare" && !p.clauseName():
 			p.declaration(&program)
-		case p.peek() == "test":
-			p.skipBlock("test")
-		case p.peek() == "verify" && p.isVerifyBlock():
+		case p.peek() == "test" && !p.clauseName():
+			p.skipBlock(p.peek())
+		case p.peek() == "verify" && !p.clauseName():
 			p.skipBlock("verify")
 		case p.peek() == "assume" && p.isAssumption():
+			if len(p.scopes) > 0 {
+				p.fail("assumption inside tag block")
+				break
+			}
+
+			p.assumptions++
 			p.skipAssume()
 		default:
-			p.rule(&program)
+			p.rule(&program, doc)
 		}
 	}
-	if p.err == nil && program.Database == "" {
-		p.fail("expected @database at root scope")
+	if len(p.scopes) > 0 {
+		p.fail("unclosed tag block")
 	}
 	if p.err != nil {
 		return Program{}, p.err
 	}
+	if err := p.validateHost(&program, options); err != nil {
+		return Program{}, err
+	}
 	if err := program.resolveRuntimeTerms(p.facts); err != nil {
 		return Program{}, err
 	}
+	if program.Profile == "" {
+		program.Profile = options.defaultProfile
+	}
+	if err := program.validateInvariants(); err != nil {
+		return Program{}, err
+	}
 	return normalize(program), nil
+}
+
+// validateHost applies physical mapping requirements after all scopes are parsed.
+func (p *parser) validateHost(program *Program, options ParseOptions) error {
+	if options.Profile != "" && program.Profile != "" && program.Profile != options.Profile {
+		return fmt.Errorf("profile mismatch")
+	}
+	if program.Profile == "" {
+		program.Profile = options.Profile
+	}
+	switch options.HostMode {
+	case "", "test":
+	case "managed":
+		if !options.IgnoreDatabaseDirectives && (program.Database != "" || len(program.Sources) > 0) {
+			return fmt.Errorf("managed mode requires ignoreDatabaseDirectives for physical mappings")
+		}
+	case "mapped":
+		if program.Database == "" {
+			p.fail("expected @database at root scope")
+		}
+	default:
+		return fmt.Errorf("unknown host mode %q", options.HostMode)
+	}
+	if options.HostMode == "test" || options.HostMode == "managed" {
+		program.Sources = nil
+	} else {
+		for i, src := range program.Sources {
+			terms := p.mappingTerms[i].Terms
+			if len(src.Columns) != len(terms) {
+				return fmt.Errorf("mapping of %q has %d columns for %d terms", src.Predicate, len(src.Columns), len(terms))
+			}
+			if src.PrimaryKey != "" && !slices.ContainsFunc(src.Columns, func(c Column) bool { return c.Name == src.PrimaryKey }) {
+				return fmt.Errorf("@primary_key must name a column declared in @table")
+			}
+			for j, term := range terms {
+				src.Columns[j].Tag = term.Tag
+				src.Columns[j].Literal = term.Literal
+			}
+		}
+	}
+	if options.HostMode == "mapped" {
+		for _, decl := range p.bare {
+			if !covered(*program, decl) {
+				p.fail("unmapped-fact: declaration %s/%d has no table mapping or context source", decl.Predicate, len(decl.Terms))
+			}
+		}
+	}
+	if p.err != nil {
+		return p.err
+	}
+	return nil
 }
 
 // ParseAtom reads one query or grounded fixture literal in program syntax.
@@ -124,6 +268,9 @@ func (p *parser) declaration(program *Program) {
 		p.require("(")
 		source.Table = p.quoted()
 		annotation = "@table(" + strconv.Quote(source.Table) + ")"
+		if source.Table == "" {
+			p.fail("empty table name")
+		}
 		if schema, table, qualified := strings.Cut(source.Table, "."); qualified {
 			if schema == "" || table == "" || strings.ContainsRune(table, '.') {
 				p.fail("invalid qualified table name")
@@ -153,11 +300,7 @@ func (p *parser) declaration(program *Program) {
 				p.require("(")
 				source.PrimaryKey = p.quoted()
 				p.require(")")
-				found := false
-				for _, column := range source.Columns {
-					found = found || column.Name == source.PrimaryKey
-				}
-				if !found || source.PrimaryKey == "" {
+				if source.PrimaryKey == "" {
 					p.fail("@primary_key must name a column declared in @table")
 					return
 				}
@@ -173,6 +316,9 @@ func (p *parser) declaration(program *Program) {
 				p.require(")")
 			}
 		}
+	}
+	if mapped || context {
+		p.statementLabel()
 	}
 	p.require("declare")
 	name := p.predicateName()
@@ -203,7 +349,7 @@ func (p *parser) declaration(program *Program) {
 		}
 	}
 	p.require(")")
-	p.require(";")
+	p.take(";")
 	p.checkArity(name, len(terms))
 	declaration := Context{Predicate: name, Terms: terms}
 	program.Declarations = append(program.Declarations, declaration)
@@ -216,15 +362,11 @@ func (p *parser) declaration(program *Program) {
 	if mapped {
 		source.Predicate = name
 		source.Provenance = declaration.Provenance
-		if len(source.Columns) != len(terms) {
-			p.fail("mapping of %q has %d columns for %d terms", name, len(source.Columns), len(terms))
-			return
-		}
-		for i, term := range terms {
-			source.Columns[i].Tag = term.Tag
-			source.Columns[i].Literal = term.Literal
-		}
+		p.mappingTerms = append(p.mappingTerms, declaration)
 		program.Sources = append(program.Sources, source)
+	}
+	if !context && !mapped {
+		p.bare = append(p.bare, declaration)
 	}
 	if context {
 		program.Context = append(program.Context, declaration)
@@ -244,38 +386,44 @@ func (p *parser) declarationTerm() SignatureTerm {
 		return SignatureTerm{}
 	}
 	if !identity && colon {
+		if !identifier(text) && text != "_" {
+			p.fail("invalid declaration name %q", text)
+		}
 		p.index += 2
 		return p.declarationTerm()
 	}
 	p.next()
 	if identity {
+		p.checkRuntimeIdentityType(text)
 		return SignatureTerm{Tag: Tag(text)}
 	}
 	switch text {
-	case "int", "string", "boolean", "primitive":
+	case "integer", "number", "bool":
+		p.fail("reserved-type-name: %q", text)
+	case "int", "string", "boolean", "primitive", "timestamptz":
 		return SignatureTerm{Tag: Tag(text)}
-	case "":
+	case "", "if", "and", "or", "not":
 		p.fail("expected declaration type")
 	}
 	return SignatureTerm{Tag: "any"}
 }
 
-func (p *parser) rule(program *Program) {
+func (p *parser) rule(program *Program, doc string) {
 	index := p.rules
-	doc := p.tokens[p.index].doc
 	p.rules++
-	if p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == ":" {
-		p.name()
-		p.require(":")
-	}
 	head := p.atom()
+	if p.peek() == "?" {
+		p.fail("query is not allowed in a policy")
+	}
 	if !p.take("if") {
+		program.FactTags = append(program.FactTags, p.statementTags())
 		p.facts = append(p.facts, head)
 		p.take(";")
 		return
 	}
 	p.inBody = true
-	rule := Rule{Index: index, Head: head, Body: []Goal{{alternatives: p.disjunction()}}}
+	rule := Rule{Index: index, Head: head, Body: []Goal{{alternatives: p.disjunction(0)}}}
+	rule.Tags = p.statementTags()
 	if p.captureDocs {
 		rule.Provenance = &RuleProvenance{Doc: doc, head: head.Name}
 	}
@@ -284,18 +432,26 @@ func (p *parser) rule(program *Program) {
 	p.take(";")
 }
 
-func (p *parser) disjunction() [][]Goal {
+func (p *parser) disjunction(depth int) [][]Goal {
+	if depth > 64 {
+		p.fail("excess nesting")
+		return nil
+	}
 	var alternatives [][]Goal
 	for {
 		var conjunction []Goal
 		for {
+			negated := p.negation()
 			if p.take("(") {
-				conjunction = append(conjunction, Goal{alternatives: p.disjunction()})
+				if negated && p.formula != discardedFormula {
+					p.fail("negated compound")
+				}
+				conjunction = append(conjunction, Goal{alternatives: p.disjunction(depth + 1)})
 				p.require(")")
 			} else {
 				p.lookups = nil
-				goal := p.goal()
-				if len(p.lookups) != 0 && goal.Negated {
+				goal := p.goal(negated)
+				if p.formula == ruleFormula && len(p.lookups) != 0 && goal.Negated {
 					p.fail("attribute access under negation requires an explicit helper predicate")
 				}
 				conjunction = append(conjunction, p.lookups...)
@@ -312,10 +468,27 @@ func (p *parser) disjunction() [][]Goal {
 	}
 }
 
-func (p *parser) goal() Goal {
-	negated := p.take("not")
+func (p *parser) negation() bool {
+	negated := false
+	for p.take("not") {
+		negated = !negated
+	}
+	return negated
+}
+
+func (p *parser) goal(negated bool) Goal {
 	if p.index+1 < len(p.tokens) && p.tokens[p.index+1].text == "(" {
-		return Goal{Atom: p.atom(), Negated: negated}
+		atom := p.atom()
+		switch atom.Name {
+		case "eq", "neq", "lt", "lte", "gt", "gte":
+			if len(atom.Terms) != 2 || negated && p.formula != discardedFormula {
+				p.fail("invalid comparison")
+				return Goal{}
+			}
+			op := map[string]string{"eq": "=", "neq": "!=", "lt": "<", "lte": "<=", "gt": ">", "gte": ">="}[atom.Name]
+			return Goal{Comparison: op, Left: atom.Terms[0], Right: atom.Terms[1]}
+		}
+		return Goal{Atom: atom, Negated: negated}
 	}
 	left := p.term(false)
 	op := p.next()
@@ -325,8 +498,9 @@ func (p *parser) goal() Goal {
 		p.fail("expected comparison, got %q", op)
 	}
 	right := p.term(false)
+
 	for _, operand := range []values.Term{left, right} {
-		if variable, ok := operand.(values.Variable); ok && variable.Type != "" {
+		if variable, ok := operand.(values.Variable); p.formula == ruleFormula && ok && variable.Type != "" {
 			p.fail("qualified variables are only supported in predicate arguments")
 		}
 	}
@@ -359,8 +533,11 @@ func (p *parser) term(allowWildcard bool) values.Term {
 	text := p.next()
 	switch {
 	case strings.HasPrefix(text, `"`):
-		return values.String(literalUnescaper.Replace(text[1 : len(text)-1]))
+		return values.String(p.decodeString(text))
 	case strings.HasPrefix(text, "$"):
+		if !identifier(text[1:]) {
+			p.fail("invalid global %q", text)
+		}
 		return values.Runtime(text[1:])
 	case text == "true", text == "false":
 		return values.Bool(text == "true")
@@ -378,41 +555,71 @@ func (p *parser) term(allowWildcard bool) values.Term {
 		}
 		variable := values.Variable{Name: fmt.Sprintf("#%d", p.index)}
 		if p.take(":") {
-			variable.Type = p.name()
+			variable.Type = p.qualifier()
 			r, _ := utf8.DecodeRuneInString(variable.Type)
-			if !unicode.IsUpper(r) && variable.Type != "int" && variable.Type != "string" && variable.Type != "boolean" {
+			if !unicode.IsUpper(r) && variable.Type != "int" && variable.Type != "string" && variable.Type != "boolean" && variable.Type != "timestamptz" {
 				p.fail("expected an identity or primitive qualifier, got %q", variable.Type)
 			}
 		}
 		return variable
+	case !identifier(text) && !strings.HasPrefix(text, "_") && !unicode.IsUpper(rune(text[0])) || text == "integer" || text == "number" || text == "bool":
+		p.fail("invalid term %q", text)
 	case p.take(":"):
 		r, _ := utf8.DecodeRuneInString(text)
 		if !unicode.IsUpper(r) {
-			return values.Variable{Name: text, Type: p.name()}
+			variable := values.Variable{Name: text, Type: p.qualifier()}
+			if p.formula != ruleFormula && p.take(".") {
+				return p.attribute(variable)
+			}
+			return variable
 		}
+		p.checkRuntimeIdentityType(text)
 		id := p.next()
 		if strings.HasPrefix(id, `"`) {
-			id = literalUnescaper.Replace(id[1 : len(id)-1])
+			return values.Identity(text, p.decodeString(id))
 		}
-		if id == "" {
+		if id == "" || id == "-" || !nameByte(id[0]) && id[0] != '-' {
 			p.fail("expected identity id")
 		}
 		return values.Identity(text, id)
 	case p.take("."):
-		if !p.inBody {
-			p.fail("attribute access is available only in rule bodies")
-		}
-		property := p.name()
-		p.attributeIndex++
-		value := values.Variable{Name: fmt.Sprintf("#attribute%d", p.attributeIndex)}
-		p.lookups = append(p.lookups, Goal{Atom: values.Atom{Name: "has_attribute", Terms: []values.Term{
-			values.Variable{Name: text}, values.String(property), value,
-		}}})
-		return value
+		return p.attribute(values.Variable{Name: text})
 	default:
+		if !identifier(text) && !strings.HasPrefix(text, "_") {
+			p.fail("invalid variable %q", text)
+		}
 		return values.Variable{Name: text}
 	}
 	return values.GroundTerm{}
+}
+
+// attribute lowers a property access into a fresh lookup in the current branch.
+func (p *parser) attribute(base values.Variable) values.Term {
+	if !p.inBody || !identifier(base.Name) {
+		p.fail("attribute access is available only in rule bodies")
+	}
+	property := p.name()
+	if !identifier(property) {
+		p.fail("invalid attribute")
+	}
+	p.attributeIndex++
+	value := values.Variable{Name: fmt.Sprintf("#attribute%d", p.attributeIndex)}
+	p.lookups = append(p.lookups, Goal{Atom: values.Atom{Name: "has_attribute", Terms: []values.Term{base, values.String(property), value}}})
+	return value
+}
+
+// statementLabel reserves labels across the entire file, including nested tag blocks.
+func (p *parser) statementLabel() string {
+	if p.index+1 >= len(p.tokens) || p.tokens[p.index+1].text != ":" {
+		return ""
+	}
+	label := p.next()
+	if !identifier(label) || p.labels[label] {
+		p.fail("invalid or duplicate label %q", label)
+	}
+	p.labels[label] = true
+	p.require(":")
+	return label
 }
 
 // skipBlock skips a test or verify block without interpreting its body.
@@ -434,62 +641,52 @@ func (p *parser) skipBlock(kind string) {
 	}
 }
 
-// isVerifyBlock reports whether the verify token at the cursor opens a
-// verify block rather than naming a predicate or labeled rule.
-func (p *parser) isVerifyBlock() bool {
-	return p.index+1 < len(p.tokens) && strings.HasPrefix(p.tokens[p.index+1].text, `"`)
-}
-
-// isAssumption reports whether the assume token at the cursor opens a skipped
-// assumption statement rather than a labeled rule or predicate clause named
-// assume. When assume is followed by "(", a valid trial assume(...) atom
-// counts as a clause head unless the next token continues an assumption
-// formula or comparison, so semicolon-optional facts such as
-// `assume(User:alice)` are clauses while parenthesized assumptions such as
-// `assume (a = b) if pair(a, b);` are skipped. The trial atom parse leaves
-// no side effects: the parser cursor and error state are restored.
+// isAssumption distinguishes a grouped formula from a predicate named assume.
 func (p *parser) isAssumption() bool {
-	if p.index+1 >= len(p.tokens) {
+	if p.index+1 >= len(p.tokens) || p.tokens[p.index+1].text != "(" {
 		return true
 	}
-	switch p.tokens[p.index+1].text {
-	case ":":
-		return false
-	case "(":
-		index, err, lookups, attributes := p.index, p.err, p.lookups, p.attributeIndex
-		p.atom()
-		head := p.err == nil && !assumptionContinuation(p.peek())
-		p.index, p.err, p.lookups, p.attributeIndex = index, err, lookups, attributes
-		return !head
-	}
-	return true
-}
-
-// assumptionContinuation reports whether the token following a trial
-// assume(...) atom continues an assumption formula or comparison, so the atom
-// names a skipped statement instead of a clause head.
-func assumptionContinuation(text string) bool {
-	switch text {
-	case "and", "or", "=", "==", "!=", "<", "<=", ">", ">=":
-		return true
+	for i, tok := range p.tokens[p.index+2:] {
+		switch tok.text {
+		case ")":
+			next := p.index + 3 + i
+			return next < len(p.tokens) && isComparison(p.tokens[next].text)
+		case ",", ";":
+			return false
+		case "(", "not", "and", "or", "=", "!=", "<", ">", "<=", ">=":
+			return true
+		}
 	}
 	return false
 }
 
-// skipAssume skips a top-level assume statement without interpreting it.
+// skipAssume parses discarded formulas without distributing their alternatives.
 func (p *parser) skipAssume() {
 	p.require("assume")
-	for p.err == nil {
-		switch text := p.next(); text {
-		case ";":
-			return
-		case "@database", "@profile":
-			p.fail("%s is only allowed at root scope", text)
-		case "":
-			p.fail("unterminated assume statement")
-		}
+	p.inBody = true
+	p.formula = discardedFormula
+	if p.peek() == "(" && p.index+3 < len(p.tokens) && p.tokens[p.index+2].text == ")" && isComparison(p.tokens[p.index+3].text) {
+		p.require("(")
+		p.term(false)
+		p.require(")")
+		p.next()
+		p.term(false)
+	} else {
+		p.disjunction(0)
+	}
+	if p.take("if") {
+		p.disjunction(0)
+	}
+	p.inBody, p.formula = false, ruleFormula
+	if !p.take(";") && p.peek() == "" {
+		p.fail("unterminated assume statement")
 	}
 }
+
+func isComparison(op string) bool {
+	return slices.Contains([]string{"=", "!=", "<", "<=", ">", ">="}, op)
+}
+
 func numeric(text string) bool {
 	text = strings.TrimPrefix(text, "-")
 	return text != "" && text[0] >= '0' && text[0] <= '9'
@@ -497,8 +694,8 @@ func numeric(text string) bool {
 
 func (p *parser) predicateName() string {
 	name := p.name()
-	if strings.HasPrefix(name, "_") {
-		p.fail("predicate names cannot begin with an underscore")
+	if !identifier(name) {
+		p.fail("invalid predicate name %q", name)
 	}
 	return name
 }
@@ -560,4 +757,37 @@ func (p *parser) fail(format string, args ...any) {
 	} else {
 		p.err = fmt.Errorf("end of program: %s", fmt.Sprintf(format, args...))
 	}
+}
+
+func identifier(s string) bool {
+	if s == "" || s[0] < 'a' || s[0] > 'z' {
+		return false
+	}
+	switch s {
+	case "if", "and", "or", "not", "true", "false":
+		return false
+	}
+	for i := 1; i < len(s); i++ {
+		if !nameByte(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+func (p *parser) clauseName() bool {
+	return p.index+1 < len(p.tokens) && (p.tokens[p.index+1].text == "(" || p.tokens[p.index+1].text == ":")
+}
+
+func (p *parser) qualifier() string {
+	typ := p.name()
+	switch typ {
+	case "int", "string", "boolean", "timestamptz":
+	default:
+		if typ == "" || typ[0] < 'A' || typ[0] > 'Z' {
+			p.fail("invalid qualifier %q", typ)
+		}
+		p.checkRuntimeIdentityType(typ)
+	}
+	return typ
 }

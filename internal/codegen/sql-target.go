@@ -20,14 +20,14 @@ type sqlTarget struct {
 	dirs       map[string]bool
 }
 
-func generateSQL(configPath, policyPath string, cfg sqlConfig, source []byte, files map[string][]byte, onWarning func(error)) error {
+func generateSQL(configPath, programPath string, cfg sqlConfig, source []byte, files map[string][]byte, onWarning func(error)) error {
 	generator, err := sqlgen.New(sqlgen.Config{
 		Policy: string(source), UseSearchPath: cfg.UseSearchPath,
 		DefensiveCollation: cfg.DefensiveCollation, SQLComments: cfg.SQLComments,
 		Lint: cfg.Lint, AllowWarnings: onWarning != nil, OnWarning: onWarning,
 	})
 	if err != nil {
-		return fmt.Errorf("%s: %w", policyPath, err)
+		return fmt.Errorf("%s: %w", programPath, err)
 	}
 	target := sqlTarget{
 		configPath: configPath, files: files, generator: generator,

@@ -8,7 +8,7 @@ import (
 	"useverdict.dev/go/verdict/internal/values"
 )
 
-func policyUUIDTags(plan *engine.Plan) map[string]bool {
+func programUUIDTags(plan *engine.Plan) map[string]bool {
 	mapped := make(map[string]bool)
 	mixed := make(map[string]bool)
 	for _, source := range plan.Sources() {

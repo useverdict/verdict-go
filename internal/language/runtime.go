@@ -55,7 +55,7 @@ func (p *parser) runtimeDeclaration(program *Program) {
 	p.require(":")
 	typ := p.name()
 	switch typ {
-	case "int", "string", "boolean":
+	case "int", "string", "boolean", "timestamptz":
 	default:
 		r, _ := utf8.DecodeRuneInString(typ)
 		if !unicode.IsUpper(r) {

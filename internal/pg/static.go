@@ -66,19 +66,19 @@ type StaticCompiler struct {
 	collation bool
 }
 
-func NewStaticCompiler(policy language.Program, useSearchPath, defensiveCollation bool) (*StaticCompiler, error) {
-	if policy.Profile != "" && policy.Profile != "authorization" {
+func NewStaticCompiler(program language.Program, useSearchPath, defensiveCollation bool) (*StaticCompiler, error) {
+	if program.Profile != "" && program.Profile != "authorization" {
 		return nil, engine.Invalid("profile-mismatch", "SQL generation requires the authorization profile")
 	}
 	if !useSearchPath {
-		policy.Sources = slices.Clone(policy.Sources)
-		for i := range policy.Sources {
-			if policy.Sources[i].Schema == "" {
-				policy.Sources[i].Schema = "public"
+		program.Sources = slices.Clone(program.Sources)
+		for i := range program.Sources {
+			if program.Sources[i].Schema == "" {
+				program.Sources[i].Schema = "public"
 			}
 		}
 	}
-	plan, err := engine.Build(policy, true, 64)
+	plan, err := engine.Build(program, true, 64)
 	if err != nil {
 		return nil, err
 	}

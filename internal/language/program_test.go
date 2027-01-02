@@ -1,6 +1,7 @@
 package language
 
 import (
+	"slices"
 	"strings"
 	"testing"
 
@@ -188,5 +189,35 @@ func TestPredicateArity(t *testing.T) {
 		if _, err := Parse(`@database("postgres") ` + source); err == nil || !strings.Contains(err.Error(), "arity") {
 			t.Errorf("expected arity error for %q, got %v", source, err)
 		}
+	}
+}
+
+func TestScopedTags(t *testing.T) {
+	program, err := Parse(`@database("sqlite") @tag(#z, #a:1) {
+ @tag(#a:1) { p(1) #a:"two words"; }
+ q(x) if p(x) #z;
+ } p(2);`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(program.FactTags[0], []StatementTag{{"a", "1"}, {"a", "two words"}, {"z", ""}}) || !slices.Equal(program.Rules[0].Tags, []StatementTag{{"a", "1"}, {"z", ""}}) || len(program.FactTags[1]) != 0 {
+		t.Fatal("incorrect tag inheritance")
+	}
+	if len(program.Facts) != 2 || len(program.Rules) != 1 {
+		t.Fatal("lost clauses")
+	}
+}
+
+func TestInvalidTags(t *testing.T) {
+	for _, tag := range []string{"# a", "#3", "#a :b", "#a: b", "#a:", `#a:""`} {
+		if _, err := Parse(`@database("sqlite") p(1) ` + tag); err == nil {
+			t.Errorf("accepted %q", tag)
+		}
+	}
+}
+
+func TestMappedCoverage(t *testing.T) {
+	if _, err := Parse(`@database("sqlite") declare p(int);`); err == nil {
+		t.Fatal("accepted unmapped declaration")
 	}
 }

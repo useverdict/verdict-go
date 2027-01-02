@@ -30,7 +30,7 @@ type Source struct {
 
 // WhereExpr describes a row filter with "and", "or", or "cmp" nodes.
 // An "and" or "or" node combines Left and Right. A "cmp" node uses Column and
-// Op ("==" or "!=") with either Null or Value. Value accepts a JSON string,
+// Op ("==", "!=", "<", "<=", ">", or ">=") with either Null or Value. Value accepts a JSON string,
 // boolean, integer, or an object with an "integer" string field.
 type WhereExpr struct {
 	Kind   string          `json:"kind"`

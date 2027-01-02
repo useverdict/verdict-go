@@ -15,7 +15,7 @@ import (
 )
 
 func main() {
-	frontend := flag.Bool("frontend-stdio", false, "run frontend conformance over stdin/stdout")
+	frontend := flag.Bool("frontend-stdio", false, "read frontend policy requests over stdin/stdout")
 	stdio := flag.Bool("stdio", false, "run persistent NDJSON Level 1/Level 2 conformance worker over stdin/stdout")
 	adapter := flag.String("adapter", AdapterPGX, "adapter for --stdio: pgx, stdsql, or sqlite")
 	sqlgenInline := flag.Bool("sqlgen-inline", false, "execute sql.exists and sql.enumerate via sqlgen.InlineSQL host queries on --stdio")

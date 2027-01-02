@@ -25,17 +25,23 @@ func ValidateArity(name string, arity int) error {
 	return nil
 }
 
+// StatementTag identifies a rule or fact. An empty value denotes a bare key.
+type StatementTag struct{ Key, Value string }
+
 // Program is a parsed program with source-order mappings and rules.
 type Program struct {
-	Database     string
-	Profile      string
-	RuntimeTypes map[string]string
-	Constants    map[string]values.GroundTerm
-	Sources      []Source
-	Context      []Context
-	Declarations []Context
-	Rules        []Rule
-	Facts        []values.Fact
+	DataInvariants []DataInvariant
+	invariants     []invariant
+	Database       string
+	Profile        string
+	RuntimeTypes   map[string]string
+	Constants      map[string]values.GroundTerm
+	Sources        []Source
+	Context        []Context
+	Declarations   []Context
+	Rules          []Rule
+	Facts          []values.Fact
+	FactTags       [][]StatementTag
 }
 
 // Source maps one typed predicate alternative onto a table or view.
@@ -72,6 +78,7 @@ type SignatureTerm struct {
 
 // Rule defines its head for each successful execution of the conjunctive body.
 type Rule struct {
+	Tags       []StatementTag
 	Synthetic  bool
 	Index      int
 	Head       values.Atom
@@ -94,7 +101,7 @@ type Goal struct {
 // Tag maps program type names to the term representation used by the engine.
 func Tag(name string) string {
 	switch name {
-	case "string", "boolean", "primitive", "any":
+	case "string", "boolean", "primitive", "any", "timestamptz":
 		return name
 	case "number", "int", "integer":
 		return "integer"

@@ -42,7 +42,7 @@ type slot struct {
 
 // NewCompiler assembles PostgreSQL preparation with program-scoped cache limits.
 func NewCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes int) *Compiler {
-	return &Compiler{plan: plan, contextUUIDTags: policyUUIDTags(plan), templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
+	return &Compiler{plan: plan, contextUUIDTags: programUUIDTags(plan), templates: engine.NewCache[template](entries, bytes), maxParameters: maxParameters, maxSQLBytes: maxSQLBytes}
 }
 
 func NewSQLiteCompiler(plan *engine.Plan, entries, bytes, maxParameters, maxSQLBytes int) *Compiler {

@@ -108,7 +108,11 @@ func newClient(cfg Config, authorization bool) (*GeneralClient, error) {
 }
 
 func prepareProgram(text string, input []Source, database, defaultSchema string, runtime *RuntimeOptions, key string, authorization, defensiveCollation bool) (*preparedProgram, error) {
-	program, err := language.Parse(text)
+	requestedProfile := "general"
+	if authorization {
+		requestedProfile = "authorization"
+	}
+	program, err := language.ParseMapped(text, requestedProfile)
 	if err != nil {
 		var arity *language.ArityError
 		if errors.As(err, &arity) {
@@ -126,10 +130,6 @@ func prepareProgram(text string, input []Source, database, defaultSchema string,
 	}
 	if program.Database != database {
 		return nil, engine.Invalid("database-mismatch", "File declares @database(%q), which conflicts with the %q backend", program.Database, database)
-	}
-	requestedProfile := "general"
-	if authorization {
-		requestedProfile = "authorization"
 	}
 	if program.Profile != "" && program.Profile != requestedProfile {
 		return nil, engine.Invalid("profile-mismatch", "File declares @profile(%q), which conflicts with the requested '%s' profile", program.Profile, requestedProfile)
