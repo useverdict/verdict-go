@@ -46,17 +46,14 @@ func decodeGraph(raw []json.RawMessage) ([]Step, error) {
 			continue
 		}
 		d := &derivation{steps: steps, head: key(steps[len(steps)-1])}
-		var parts []string
 		for _, step := range steps {
 			name := key(step)
-			parts = append(parts, name)
 			if step.RuleIndex == -2 {
 				children[name] = append(children[name], d)
 				d.missing++
 			}
 		}
-		order, _ := json.Marshal(parts)
-		d.order = utf16.Encode([]rune(string(order)))
+		d.order = premiseOrder(steps)
 		if d.missing == 0 {
 			frontier = append(frontier, d)
 		}
@@ -90,26 +87,56 @@ func decodeGraph(raw []json.RawMessage) ([]Step, error) {
 	}
 	var best []Step
 	var bestOrder []uint16
+	bestCount := 0
 	for _, goal := range goals {
 		roots, err := Decode(goal)
 		if err != nil {
 			return nil, err
 		}
 		steps := expand(roots, chosen)
-		if len(steps) == 0 || len(best) > 0 && len(steps) > len(best) {
+		if len(steps) == 0 {
 			continue
 		}
-		keys := make([]string, len(steps))
-		for i, step := range steps {
-			keys[i] = key(step)
+		count := 0
+		for _, step := range steps {
+			if step.Fact.Name != "" {
+				count++
+			}
 		}
-		data, _ := json.Marshal(keys)
-		order := utf16.Encode([]rune(string(data)))
-		if len(best) == 0 || len(steps) < len(best) || slices.Compare(order, bestOrder) < 0 {
-			best, bestOrder = steps, order
+		order := premiseOrder(steps)
+		if best == nil || count > 0 && (bestCount == 0 || count < bestCount) || count == bestCount && slices.Compare(order, bestOrder) < 0 {
+			best, bestOrder, bestCount = steps, order, count
 		}
 	}
 	return best, nil
+}
+
+// premiseOrder compares grounded tuples and their citations in UTF-16 order.
+func premiseOrder(steps []Step) []uint16 {
+	var parts []json.RawMessage
+	for _, step := range steps {
+		var tuple any
+		if step.Fact.Name == "" {
+			source, _ := json.Marshal(step.Assumption)
+			tuple = []string{"", string(source)}
+		} else if step.RuleIndex == -2 {
+			tuple = key(step)
+		} else {
+			fields := []string{step.Fact.Name}
+			for _, term := range step.Fact.Terms {
+				fields = append(fields, term.Tag(), term.Text())
+			}
+			tuple = fields
+		}
+		data, _ := json.Marshal(tuple)
+		parts = append(parts, data)
+		if step.Assumption.ID != "" {
+			data, _ := json.Marshal(step.Assumption)
+			parts = append(parts, data)
+		}
+	}
+	data, _ := json.Marshal(parts)
+	return utf16.Encode([]rune(string(data)))
 }
 
 func expand(roots []Step, chosen map[string]*derivation) []Step {
@@ -121,6 +148,10 @@ func expand(roots []Step, chosen map[string]*derivation) []Step {
 	for len(stack) > 0 {
 		step := stack[len(stack)-1]
 		stack = stack[:len(stack)-1]
+		if step.Fact.Name == "" {
+			result = append(result, step)
+			continue
+		}
 		name := key(step)
 		if seen[name] {
 			continue

@@ -286,14 +286,25 @@ func (c *GeneralClient) Query(ctx context.Context, q Query, opts ...QueryOption)
 
 // ProofStep is one grounded fact or derived claim in a successful witness.
 type ProofStep struct {
-	Fact      Fact
-	RuleIndex int
-	Supports  int
-	Bindings  map[string]GroundTerm
+	AssumedBy  string
+	Assumption ProofAssumption
+	Fact       Fact
+	RuleIndex  int
+	Supports   int
+	Bindings   map[string]GroundTerm
 }
 
 // ProofEvidence is a finite witness for a successful bound query.
-type ProofEvidence struct{ Steps []ProofStep }
+type ProofEvidence struct {
+	Steps       []ProofStep
+	Assumptions []ProofAssumption
+}
+
+// ProofWitness is the grounded evidence for a successful proof.
+type ProofWitness = ProofEvidence
+
+// ProofAssumption is the source declaration cited by a successful derivation.
+type ProofAssumption = language.Assumption
 
 // ProofContext records the inputs evaluated for a proof.
 type ProofContext struct {
@@ -345,16 +356,12 @@ func (c *GeneralClient) Prove(ctx context.Context, q Query, opts ...CallOption) 
 		if err := rows.Scan(&witness); err != nil {
 			return err
 		}
-		steps, err := proof.Decode(witness)
+		evidence, err := DecodeProofWitness(witness)
 		if err != nil {
 			return err
 		}
-		var evidence ProofEvidence
-		for _, step := range steps {
-			evidence.Steps = append(evidence.Steps, ProofStep(step))
-		}
 		result.Result = true
-		if len(evidence.Steps) == 0 {
+		if len(evidence.Steps) == 0 && len(evidence.Assumptions) == 0 {
 			result.Reason = "proof evidence is unavailable for negation or comparison"
 			return nil
 		}
@@ -394,6 +401,9 @@ func (c *GeneralClient) VerifyTables(ctx context.Context, opts ...CallOption) er
 // rejected on clients bound to a transaction so authorization decisions cannot
 // silently escape the caller's transaction.
 func (c *GeneralClient) bind(o options) (db.Session, error) {
+	if o.templateOnly {
+		return nil, engine.Invalid("invalid-argument", "template-only requests require offline SQL compilation")
+	}
 	if len(o.adapters) > 0 && aot.IsTransaction(c.backend.Adapter()) {
 		return nil, &PostgresBackendError{Code: "invalid-connection", Err: errors.New("cannot override adapter on a transaction-bound client")}
 	}
@@ -415,7 +425,7 @@ func (c *GeneralClient) bind(o options) (db.Session, error) {
 
 // evaluationRequest captures explicit runtime bindings for compilation and execution.
 func evaluationRequest(q Query, o options, mode pg.Mode) pg.Request {
-	return pg.Request{Query: q, Context: o.context, Runtime: maps.Clone(o.runtime), Mode: mode}
+	return pg.Request{Query: q, Context: o.context, ContextModes: o.contextModes, TemplateOnly: o.templateOnly, Runtime: maps.Clone(o.runtime), Mode: mode}
 }
 
 func (c *preparedProgram) prepare(request pg.Request) (pg.Statement, error) {
@@ -577,4 +587,18 @@ func requestLimit(o options) (int, error) {
 		return o.limit, nil
 	}
 	return o.limit + 1, nil
+}
+
+// DecodeProofWitness decodes a proof column returned by CompileProof.
+func DecodeProofWitness(witness string) (ProofWitness, error) {
+	steps, err := proof.Decode(witness)
+	if err != nil {
+		return ProofWitness{}, err
+	}
+	facts, assumptions := proof.Retain(steps)
+	evidence := ProofEvidence{Assumptions: assumptions}
+	for _, step := range facts {
+		evidence.Steps = append(evidence.Steps, ProofStep(step))
+	}
+	return evidence, nil
 }

@@ -53,6 +53,12 @@ func (r *planner) contextScan(definition *engine.Definition, alias string) (Expr
 		}
 	}
 	filter := strings.Join(positions, ",")
+	if len(definition.Logical) > 0 && r.plan.HasInvariants() {
+		tags := strings.Join(definition.Logical, ",")
+		if strings.Trim(tags, ",") != "" {
+			filter += "|" + tags
+		}
+	}
 	rows := (ContextInput{Relation: definition.Relation, Filter: filter}).Rows(r.request.Context)
 	var params []Expr
 	var columns []string
@@ -104,7 +110,9 @@ type ContextInput struct {
 // Each array must encode the same rows because unnest pairs columns by index.
 func (input ContextInput) Rows(facts []values.Fact) []values.Fact {
 	var positions []int
-	for part := range strings.SplitSeq(input.Filter, ",") {
+	indexes, signature, _ := strings.Cut(input.Filter, "|")
+	tags := strings.Split(signature, ",")
+	for part := range strings.SplitSeq(indexes, ",") {
 		if part != "" {
 			position, _ := strconv.Atoi(part)
 			positions = append(positions, position)
@@ -116,6 +124,14 @@ func (input ContextInput) Rows(facts []values.Fact) []values.Fact {
 			continue
 		}
 		valid := true
+		if signature != "" {
+			for i, tag := range tags {
+				if tag != "" && fact.Terms[i].Tag() != tag {
+					valid = false
+					break
+				}
+			}
+		}
 		for _, position := range positions {
 			if !db.ValidUUID(fact.Terms[position].Text()) {
 				valid = false

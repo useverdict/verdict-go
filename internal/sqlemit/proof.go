@@ -29,6 +29,17 @@ func (r Renderer) proofStep(step *sqlplan.ProofStep) string {
 		bindings = append(bindings, r.Expr(binding.Name), r.tuple([]sqlplan.ProofTerm{binding.Term}))
 	}
 	array := r.jsonFunction("array")
+	if step.Assumption != (sqlplan.Expr{}) {
+		premise := r.Expr(step.Assumption)
+		if len(step.Terms) > 0 {
+			fields := []string{r.Expr(step.Name)}
+			for _, term := range step.Terms {
+				fields = append(fields, r.Expr(term.Tag), r.Expr(term.Value))
+			}
+			premise += ", " + array + "(" + strings.Join(fields, ", ") + ")"
+		}
+		return array + "(" + array + "('', " + premise + "))"
+	}
 	return fmt.Sprintf("%s(%s(%s, %s, %d, %d, %s(%s)))", array, array,
 		r.Expr(step.Name), r.tuple(step.Terms), step.Rule, step.Children, r.jsonFunction("object"), strings.Join(bindings, ", "))
 }

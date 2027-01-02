@@ -57,6 +57,14 @@ func programLiterals(program language.Program) map[values.GroundTerm]bool {
 			}
 		}
 	}
+	for _, item := range program.InvariantBranches {
+		for _, goals := range [][]language.Goal{item.Premise, item.Conclusion} {
+			for _, g := range goals {
+				add(g.Atom.Terms...)
+				add(g.Left, g.Right)
+			}
+		}
+	}
 	for _, signature := range append(slices.Clone(program.Context), program.Declarations...) {
 		for _, term := range signature.Terms {
 			if term.Literal != nil {

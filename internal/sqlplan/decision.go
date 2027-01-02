@@ -598,9 +598,34 @@ func (d *decisionPlan) finish(b *binding, c engine.Clause) bool {
 		b.fields = append(b.fields, field)
 	}
 	if d.proof {
-		b.trace = d.trace(engine.Of(c.Head), b.fields, b.children, b.vars, c.Index)
-		if d.partialProof && c.Index != -1 && len(c.Tests)+len(c.LiteralFilters) > 0 {
-			b.trace = d.profile.Cast(null, "proof")
+		children := slices.Clone(b.children)
+		for _, item := range c.Evidence {
+			children = append(children, d.assumed(item, b.vars))
+		}
+		if c.Index == -1 {
+			for _, assumption := range d.plan.DenyEvidence {
+				children = append(children, d.assumed(language.Evidence{Assumption: assumption}, b.vars))
+			}
+		}
+		if d.request.Query.Name == "authorize" {
+			for _, assumption := range c.DenyEvidence {
+				children = append(children, d.assumed(language.Evidence{Assumption: assumption}, b.vars))
+			}
+		}
+		b.trace = d.trace(engine.Of(c.Head), b.fields, children, b.vars, c.Index)
+		if d.partialProof && c.Index != -1 && (len(c.LiteralFilters) > 0 || len(c.Tests) > 0 && (!d.plan.HasInvariants() || slices.ContainsFunc(c.Tests, func(t engine.Test) bool { return t.Goal.Negated }))) {
+			if d.plan.HasInvariants() {
+				var citations []Expr
+				for _, e := range c.Evidence {
+					citations = append(citations, d.assumed(language.Evidence{Assumption: e.Assumption}, b.vars))
+				}
+				b.trace = d.literal("[]")
+				if len(citations) > 0 {
+					b.trace = group(op(ProofAppend, citations...))
+				}
+			} else {
+				b.trace = d.profile.Cast(null, "proof")
+			}
 		}
 	}
 	return true

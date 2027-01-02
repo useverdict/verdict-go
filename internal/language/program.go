@@ -30,18 +30,19 @@ type StatementTag struct{ Key, Value string }
 
 // Program is a parsed program with source-order mappings and rules.
 type Program struct {
-	DataInvariants []DataInvariant
-	invariants     []invariant
-	Database       string
-	Profile        string
-	RuntimeTypes   map[string]string
-	Constants      map[string]values.GroundTerm
-	Sources        []Source
-	Context        []Context
-	Declarations   []Context
-	Rules          []Rule
-	Facts          []values.Fact
-	FactTags       [][]StatementTag
+	DataInvariants    []DataInvariant
+	InvariantBranches []InvariantBranch
+	invariants        []invariant
+	Database          string
+	Profile           string
+	RuntimeTypes      map[string]string
+	Constants         map[string]values.GroundTerm
+	Sources           []Source
+	Context           []Context
+	Declarations      []Context
+	Rules             []Rule
+	Facts             []values.Fact
+	FactTags          [][]StatementTag
 }
 
 // Source maps one typed predicate alternative onto a table or view.
@@ -78,12 +79,29 @@ type SignatureTerm struct {
 
 // Rule defines its head for each successful execution of the conjunctive body.
 type Rule struct {
-	Tags       []StatementTag
-	Synthetic  bool
-	Index      int
-	Head       values.Atom
-	Body       []Goal
-	Provenance *RuleProvenance
+	Evidence     []Evidence
+	DenyEvidence []Assumption
+	Tags         []StatementTag
+	Synthetic    bool
+	Index        int
+	Head         values.Atom
+	Body         []Goal
+	Provenance   *RuleProvenance
+}
+
+// Assumption identifies one source declaration cited by a proof.
+type Assumption struct {
+	ID        string `json:"id"`
+	Label     string `json:"label,omitempty"`
+	Rule      string `json:"rule"`
+	Rationale string `json:"rationale,omitempty"`
+}
+
+// Evidence records a citation and an optional fact omitted from the scan.
+type Evidence struct {
+	Premises   []Goal
+	Assumption Assumption
+	Atom       values.Atom
 }
 
 // Goal represents a predicate call, comparison, or folded literal test.
