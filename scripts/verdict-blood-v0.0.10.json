@@ -1,0 +1,9 @@
+{
+  "repository": "https://github.com/useverdict/verdict-blood",
+  "version": "v0.0.10",
+  "commit": "e6ac0523eb072ae45962c736788fc77b1ad3428f",
+  "archiveUrl": "https://github.com/useverdict/verdict-blood/releases/download/v0.0.10/verdict-blood-v0.0.10-wasm32.tar.gz",
+  "archiveSha256": "8fd0396d8b90628efe90424a0f44547c8730d37db60fa217eec727513cd52ab7",
+  "wasmEntry": "verdict-blood-v0.0.10-wasm32/verdict.wasm",
+  "wasmSha256": "cc14efc7ee4951a09f2ead118d3fe4bea13181c41147a85a816295308edf07e4"
+}

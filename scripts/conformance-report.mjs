@@ -622,6 +622,10 @@ export async function readArtifact(api, runId) {
       expected["frontend-pg"] = [289, [["go-frontend", 289]]];
       expected["frontend-sqlite"] = [289, [["go-frontend", 289]]];
     }
+    if (report.suites.some(s => s.id === "invariants-pg" || s.id === "invariants-sqlite")) {
+      expected["invariants-pg"] = [210, [["go-pgx", 210]]];
+      expected["invariants-sqlite"] = [210, [["go-sqlite", 210]]];
+    }
     const valid = Object.entries(expected).every(([id, [count, names]]) => {
       const suite = report.suites.find(s => s.id === id);
       const replay = ["level1", "level2-pg", "level1-sqlite", "level2-sqlite"].includes(id);
