@@ -326,3 +326,64 @@ func TestContractedWalk(t *testing.T) {
 		t.Fatal(pairs)
 	}
 }
+
+func TestInvariantTemplateOnlyRejectsExecution(t *testing.T) {
+	_, cfg := fixture(t)
+	cfg.Program = `@database("sqlite") @context declare tenant(User);
+ @data_invariant assume x = User:alice if tenant(x);
+ allowed(x) if tenant(x);`
+	client, err := verdict.NewGeneralClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = client.Check(t.Context(), verdict.Query{Name: "allowed", Terms: []verdict.Term{verdict.Identity("User", "alice")}}, verdict.WithContextModes(verdict.ContextModes{"tenant": "present"}), verdict.WithTemplateOnly())
+	if err == nil {
+		t.Fatal("executed a template-only request")
+	}
+}
+
+func TestInvariantProofAndAudit(t *testing.T) {
+	db, cfg := fixture(t)
+	cfg.Program = `@database("sqlite") @profile("general")
+ @table("grants",actor:"text") declare grant(User);
+ @table("roles",actor:"text") declare role(User);
+ @table("access",actor:"text") declare access(User);
+ @data_invariant role_grant: assume role(x) if grant(x);
+ @data_invariant role_access: assume access(x) if role(x);
+ eligible(x) if grant(x) and role(x) and access(x);`
+	ctx := t.Context()
+	if _, err := db.ExecContext(ctx, `CREATE TABLE grants(actor TEXT); CREATE TABLE roles(actor TEXT); CREATE TABLE access(actor TEXT);
+ INSERT INTO grants VALUES('alice'); INSERT INTO roles VALUES('alice'); INSERT INTO access VALUES('alice');`); err != nil {
+		t.Fatal(err)
+	}
+	client, err := verdict.NewGeneralClient(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	result, err := client.Prove(ctx, verdict.Query{Name: "eligible", Terms: []verdict.Term{verdict.Identity("User", "alice")}})
+	if err != nil || !result.Result || result.Evidence == nil {
+		t.Fatalf("%+v %v", result, err)
+	}
+	proof := result.Evidence
+	if len(proof.Assumptions) != 2 || len(proof.Steps) != 4 || proof.Steps[1].AssumedBy != "role_grant" || proof.Steps[2].AssumedBy != "role_access" {
+		t.Fatal(proof)
+	}
+	compiler, err := sqlite.NewSQLCompiler(sqlite.SQLCompilerConfig{Program: cfg.Program})
+	if err != nil {
+		t.Fatal(err)
+	}
+	audit, err := compiler.AuditInvariant("role_grant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var violation int
+	if err := db.QueryRowContext(ctx, audit.SQL, audit.Parameters...).Scan(&violation); !errors.Is(err, sql.ErrNoRows) {
+		t.Fatalf("expected no violation, got %v", err)
+	}
+	if _, err := db.ExecContext(ctx, "DELETE FROM roles"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, audit.SQL, audit.Parameters...).Scan(&violation); err != nil || violation != 1 {
+		t.Fatalf("violation %d: %v", violation, err)
+	}
+}

@@ -59,6 +59,8 @@ const (
 
 // SQLOptions supplies the caller's bind offset and captured inputs for a fragment.
 type SQLOptions struct {
+	ContextModes   ContextModes
+	TemplateOnly   bool
 	StartParameter int
 	// PhysicalType sets the output type or the type of a single outer column.
 	// SQLColumn.WithPhysicalType takes precedence for an outer column.
@@ -148,10 +150,11 @@ const (
 
 // SQLStatement contains a query and the positional values it binds.
 type SQLStatement struct {
-	SQL                   string   `json:"sql"`
-	Parameters            []any    `json:"parameters"`
-	ParameterOrigins      []string `json:"parameterOrigins,omitempty"`
-	ParameterPlaceholders []string `json:"parameterPlaceholders,omitempty"`
+	Optimizations         []Optimization `json:"optimizations,omitempty"`
+	SQL                   string         `json:"sql"`
+	Parameters            []any          `json:"parameters"`
+	ParameterOrigins      []string       `json:"parameterOrigins,omitempty"`
+	ParameterPlaceholders []string       `json:"parameterPlaceholders,omitempty"`
 }
 
 // Compile prepares the statement a client would use to evaluate the query.
@@ -187,7 +190,7 @@ func (c *SQLCompiler) Compile(q Query, mode CompileMode, opts ...CallOption) (SQ
 	if err != nil {
 		return SQLStatement{}, err
 	}
-	compiled := SQLStatement{
+	compiled := SQLStatement{Optimizations: statement.Optimizations,
 		SQL: statement.SQL, Parameters: append([]any{}, statement.Parameters...),
 		ParameterOrigins: slices.Clone(statement.Origins),
 	}
@@ -292,7 +295,7 @@ func (c SQLComposer) compile(args []EnumArg, references [3]SQLColumn, candidates
 		return SQLFragment{}, engine.Invalid("invalid-column", "SQL fragments require a logical type qualifier")
 	}
 	request := evaluationRequest(authorizationQuery(terms[0], terms[1], terms[2]), options{
-		context: opts.ContextFacts, runtime: opts.RuntimeBindings,
+		context: opts.ContextFacts, contextModes: opts.ContextModes, templateOnly: opts.TemplateOnly, runtime: opts.RuntimeBindings,
 	}, pg.Bindings)
 	mapping, err := c.program.parameterize(&request, opts.RuntimeParameters)
 	if err != nil {
@@ -512,4 +515,24 @@ func (c SQLComposer) physicalType(request pg.Request, tag, requested string) (st
 	}
 	return "", engine.Invalid("invalid-physical-type", "SQL type %q does not match %s (%s)",
 		requested, tag, fmt.Sprint(available))
+}
+
+// Optimization describes a rewrite justified by a declared data invariant.
+type Optimization = engine.Optimization
+
+// AuditInvariant compiles a query returning one row if the named assumption
+// is violated. It reads the original mappings without assuming any invariants.
+func (c *SQLCompiler) AuditInvariant(id string, opts ...CallOption) (SQLStatement, error) {
+	if id == "" {
+		return SQLStatement{}, engine.Invalid("invalid-audit", "empty invariant ID")
+	}
+	o := collect(opts)
+	request := evaluationRequest(Query{Name: engine.AuditPredicate}, o, pg.Check)
+	request.AuditID = id
+	request.DefensiveCollation = c.program.defensiveCollation
+	stmt, err := c.program.compiler.Prepare(request)
+	if err != nil {
+		return SQLStatement{}, err
+	}
+	return SQLStatement{SQL: stmt.SQL, Parameters: stmt.Parameters, ParameterOrigins: stmt.Origins}, nil
 }

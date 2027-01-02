@@ -27,10 +27,6 @@ func (program *Program) validateInvariants() error {
 			signatures[id] = append(signatures[id], tags)
 		}
 	}
-	contexts := map[relation]bool{}
-	for _, ctx := range program.Context {
-		contexts[relation{ctx.Predicate, len(ctx.Terms)}] = true
-	}
 	derived := map[relation]bool{}
 	for _, rule := range program.Rules {
 		derived[key(rule.Head)] = true
@@ -39,6 +35,9 @@ func (program *Program) validateInvariants() error {
 		predicates, contextNames := map[string]bool{}, map[string]bool{}
 		for _, premise := range item.premises {
 			atoms := append(slices.Clone(premise), item.conclusion...)
+			for i := range atoms {
+				atoms[i].Atom.Terms = slices.Clone(atoms[i].Atom.Terms)
+			}
 			bindings := premise
 			if len(bindings) == 0 {
 				bindings = atoms
@@ -56,9 +55,7 @@ func (program *Program) validateInvariants() error {
 						return fmt.Errorf("derived predicate in invariant")
 					}
 					predicates[id.name] = true
-					if contexts[id] {
-						contextNames[id.name] = true
-					}
+
 				} else if goal.Negated {
 					return fmt.Errorf("negated comparison in invariant")
 				}
@@ -87,8 +84,39 @@ func (program *Program) validateInvariants() error {
 					}
 				}
 			}
-			if err := matchInvariant(atoms, signatures, qualifiers); err != nil {
+			matches, err := matchInvariant(atoms, signatures, qualifiers)
+			if err != nil {
 				return err
+			}
+			for _, vars := range matches {
+				typed := slices.Clone(atoms)
+				for i := range typed {
+					typed[i].Atom.Terms = slices.Clone(typed[i].Atom.Terms)
+					for _, term := range goalTerms(&typed[i]) {
+						if v, ok := (*term).(values.Variable); ok {
+							v.Type = strings.TrimPrefix(vars[v.Name], "identity:")
+							*term = v
+						}
+					}
+				}
+				for _, g := range typed {
+					for _, ctx := range program.Context {
+						if ctx.Predicate != g.Atom.Name || len(ctx.Terms) != len(g.Atom.Terms) {
+							continue
+						}
+						matches := true
+						for i, t := range g.Atom.Terms {
+							if invariantType(t, vars) != ctx.Terms[i].Tag {
+								matches = false
+								break
+							}
+						}
+						if matches {
+							contextNames[ctx.Predicate] = true
+						}
+					}
+				}
+				program.InvariantBranches = append(program.InvariantBranches, InvariantBranch{item.source, typed[:len(premise)], typed[len(premise):], item.negated})
 			}
 		}
 		item.source.Predicates = append([]string{}, slices.Sorted(maps.Keys(predicates))...)
@@ -113,7 +141,7 @@ func goalTerms(goal *Goal) []*values.Term {
 
 // matchInvariant carries whole signatures through joins so overloaded columns
 // cannot be combined across unrelated declarations.
-func matchInvariant(atoms []Goal, signatures map[relation][][]string, qualifiers map[string]string) error {
+func matchInvariant(atoms []Goal, signatures map[relation][][]string, qualifiers map[string]string) ([]map[string]string, error) {
 	branches := []map[string]string{qualifiers}
 	for _, goal := range atoms {
 		if goal.Comparison != "" {
@@ -126,19 +154,23 @@ func matchInvariant(atoms []Goal, signatures map[relation][][]string, qualifiers
 				if matchSignature(goal.Atom, signature, candidate) {
 					next = append(next, candidate)
 					if len(next) > 4096 {
-						return fmt.Errorf("too many typed invariant alternatives")
+						return nil, fmt.Errorf("too many typed invariant alternatives")
 					}
 				}
 			}
 		}
 		branches = next
 	}
+	var matched []map[string]string
 	for _, branch := range branches {
 		if compatibleComparisons(atoms, branch) {
-			return nil
+			matched = append(matched, branch)
 		}
 	}
-	return fmt.Errorf("no matching invariant declaration")
+	if len(matched) == 0 {
+		return nil, fmt.Errorf("no matching invariant declaration")
+	}
+	return matched, nil
 }
 
 func matchSignature(atom values.Atom, signature []string, vars map[string]string) bool {

@@ -211,6 +211,12 @@ func (d *decisionPlan) query(root engine.Relation, inputs []termSQL) Expr {
 			body = body.Data.Args[0]
 		}
 		body.Data.Block.Distinct = distinct && len(positions) > 0
+		if body.Data.Block.Distinct && d.plan.HasInvariants() && len(d.request.Candidates) == 0 {
+			if unique, events := d.plan.UniqueProjection(root); unique {
+				body.Data.Block.Distinct = false
+				d.output.Optimizations = append(d.output.Optimizations, events...)
+			}
+		}
 		body.Data.Block.Limit = d.request.Limit
 		return arms[0]
 	}

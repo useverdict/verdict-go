@@ -23,7 +23,6 @@ import (
 	"useverdict.dev/go/verdict"
 	"useverdict.dev/go/verdict/internal/codegen"
 	"useverdict.dev/go/verdict/internal/language"
-	"useverdict.dev/go/verdict/internal/proof"
 )
 
 // AOTBatchResult holds the evaluated WorkerResponses for one verdict-gen sql_variants mode.
@@ -2200,11 +2199,7 @@ func decodeAOTProofs(bundle SemanticBundle, response WorkerResponse) error {
 			}
 			result := verdict.ProofResult{Result: *op.Result.Value}
 			if op.Result.Witness != "" {
-				steps, err := proof.Decode(op.Result.Witness)
-				var evidence verdict.ProofEvidence
-				for _, step := range steps {
-					evidence.Steps = append(evidence.Steps, verdict.ProofStep(step))
-				}
+				evidence, err := verdict.DecodeProofWitness(op.Result.Witness)
 				if err != nil {
 					return err
 				}

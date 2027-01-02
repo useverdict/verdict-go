@@ -60,6 +60,14 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 	}
 	key := shape(request)
+	invariantKey, err := c.plan.InvariantShape(request.Context, request.ContextModes, request.TemplateOnly, request.AuditID)
+	if err != nil {
+		return Statement{}, err
+	}
+	key += invariantKey
+	if request.AuditID != "" {
+		key += fmt.Sprintf("/audit:%q", request.AuditID)
+	}
 	request.ContextUUIDTags, request.FilterContextUUIDTags = c.contextUUIDShape(request)
 	for _, tag := range slices.Sorted(maps.Keys(request.ContextUUIDTags)) {
 		key += fmt.Sprintf("/context-uuid:%q", tag)
@@ -83,15 +91,21 @@ func (c *Compiler) Prepare(request Request) (Statement, error) {
 		}
 		return statement, err
 	}
-	statement, err := renderDialect(c.plan, request, c.maxParameters, c.maxSQLBytes, c.sqlite)
+	plan, err := c.plan.SpecializeInvariants(request.Context, request.ContextModes, request.TemplateOnly, request.AuditID, request.Query.Name == "authorize")
 	if err != nil {
 		return Statement{}, err
 	}
+	statement, err := renderDialect(plan, request, c.maxParameters, c.maxSQLBytes, c.sqlite)
+	if err != nil {
+		return Statement{}, err
+	}
+	statement.Optimizations = append(slices.Clone(plan.Optimizations), statement.Optimizations...)
 	cached := template{
 		statement: statement,
 		slots:     make([]slot, len(statement.Origins)),
 	}
 	cached.statement.Parameters = nil
+	cached.statement.Optimizations = slices.Clone(statement.Optimizations)
 	for i, origin := range statement.Origins {
 		cached.slots[i] = parameterSlot(origin, statement.Parameters[i])
 		cached.slots[i].uuid = slices.Contains(statement.UUIDParameters, i)
@@ -116,6 +130,7 @@ func (c *Compiler) VerifyFragment(sql string, start, parameters int) error {
 
 func (t template) bind(request Request) (Statement, error) {
 	result := t.statement
+	result.Optimizations = slices.Clone(result.Optimizations)
 	result.Parameters = make([]any, len(t.slots))
 	var contextRows map[sqlplan.ContextInput][]values.Fact
 	for i, slot := range t.slots {
@@ -165,7 +180,7 @@ func parameterSlot(origin string, value any) slot {
 		index, _ := strconv.Atoi(arg)
 		return slot{origin: kind, index: index}
 	case "context-array":
-		parts := strings.Split(arg, ":")
+		parts := strings.SplitN(arg, ":", 4)
 		arity, _ := strconv.Atoi(parts[1])
 		position, _ := strconv.Atoi(parts[2])
 		encoding, filter, _ := strings.Cut(parts[3], "/")

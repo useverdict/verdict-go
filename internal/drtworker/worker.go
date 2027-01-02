@@ -233,6 +233,7 @@ type Rules struct {
 }
 
 type GroundFact struct {
+	AssumedBy string        `json:"assumedBy,omitempty"`
 	Predicate string        `json:"predicate"`
 	Terms     []GroundValue `json:"terms"`
 }
@@ -289,26 +290,28 @@ type BundleRequest struct {
 }
 
 type SemanticBundle struct {
-	Version          int             `json:"version"`
-	Seed             string          `json:"seed"`
-	Level            string          `json:"level"`
-	Capabilities     []string        `json:"capabilities"`
-	Declarations     Declarations    `json:"declarations"`
-	Rules            Rules           `json:"rules"`
-	RenderedPolicyVd string          `json:"renderedPolicyVd"`
-	GroundFacts      []GroundFact    `json:"groundFacts"`
-	PhysicalTables   []PhysicalTable `json:"physicalTables,omitempty"`
-	Requests         []BundleRequest `json:"requests"`
+	Version          int                       `json:"version"`
+	Seed             string                    `json:"seed"`
+	Level            string                    `json:"level"`
+	Capabilities     []string                  `json:"capabilities"`
+	Declarations     Declarations              `json:"declarations"`
+	Rules            Rules                     `json:"rules"`
+	DataInvariants   []verdict.ProofAssumption `json:"dataInvariants"`
+	RenderedPolicyVd string                    `json:"renderedPolicyVd"`
+	GroundFacts      []GroundFact              `json:"groundFacts"`
+	PhysicalTables   []PhysicalTable           `json:"physicalTables,omitempty"`
+	Requests         []BundleRequest           `json:"requests"`
 }
 
 type OperationResult struct {
-	Witness string          `json:"witness,omitempty"`
-	Steps   []GroundFact    `json:"steps,omitempty"`
-	Kind    string          `json:"kind"`
-	Reason  string          `json:"reason,omitempty"`
-	Value   *bool           `json:"value,omitempty"`
-	Values  []GroundValue   `json:"values,omitempty"`
-	Tuples  [][]GroundValue `json:"tuples,omitempty"`
+	Assumptions []verdict.ProofAssumption `json:"assumptions,omitempty"`
+	Witness     string                    `json:"witness,omitempty"`
+	Steps       []GroundFact              `json:"steps,omitempty"`
+	Kind        string                    `json:"kind"`
+	Reason      string                    `json:"reason,omitempty"`
+	Value       *bool                     `json:"value,omitempty"`
+	Values      []GroundValue             `json:"values,omitempty"`
+	Tuples      [][]GroundValue           `json:"tuples,omitempty"`
 }
 
 // MarshalJSON ensures empty slices encode as [] rather than omitted or null.
@@ -316,10 +319,11 @@ func (r OperationResult) MarshalJSON() ([]byte, error) {
 	switch r.Kind {
 	case "proof":
 		return json.Marshal(struct {
-			Kind  string       `json:"kind"`
-			Value *bool        `json:"value"`
-			Steps []GroundFact `json:"steps"`
-		}{r.Kind, r.Value, r.Steps})
+			Kind        string                    `json:"kind"`
+			Value       *bool                     `json:"value"`
+			Steps       []GroundFact              `json:"steps"`
+			Assumptions []verdict.ProofAssumption `json:"assumptions,omitempty"`
+		}{r.Kind, r.Value, r.Steps, r.Assumptions})
 	case "unsupported":
 		if r.Reason == "" {
 			return nil, errors.New("unsupported operation requires a reason")
@@ -1152,11 +1156,12 @@ func executeProof(ctx context.Context, client queryClient, bundle SemanticBundle
 func proofResult(bundle SemanticBundle, proof verdict.ProofResult) (OperationResult, error) {
 	result := OperationResult{Kind: "proof", Value: &proof.Result, Steps: []GroundFact{}}
 	if proof.Evidence != nil {
+		result.Assumptions = proof.Evidence.Assumptions
 		for _, step := range proof.Evidence.Steps {
 			if name, synthetic := strings.CutPrefix(step.Fact.Name, "vconf_nullary_"); synthetic && slices.ContainsFunc(bundle.Declarations.Predicates, func(p PredicateDecl) bool { return p.Name == name && p.Kind == "fact" && len(p.ArgTypes) == 0 }) {
 				continue
 			}
-			fact := GroundFact{Predicate: step.Fact.Name, Terms: []GroundValue{}}
+			fact := GroundFact{AssumedBy: step.AssumedBy, Predicate: step.Fact.Name, Terms: []GroundValue{}}
 			for _, term := range step.Fact.Terms {
 				value, err := fromVerdictGroundTerm(term)
 				if err != nil {
@@ -2017,6 +2022,17 @@ func synthesizeLevel1(bundle SemanticBundle, isSQLite bool) (SynthesizedLevel1, 
 		lines = append(lines, "")
 	}
 
+	for _, item := range bundle.DataInvariants {
+		label := ""
+		if item.Label != "" {
+			label = item.Label + ": "
+		}
+		annotation := "@data_invariant"
+		if item.Rationale != "" {
+			annotation += "(" + renderVdString(item.Rationale) + ")"
+		}
+		lines = append(lines, annotation+" "+label+item.Rule+";")
+	}
 	for _, rule := range allRules {
 		rendered, err := renderRuleVd(rule)
 		if err != nil {

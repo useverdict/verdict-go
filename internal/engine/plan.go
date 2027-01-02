@@ -72,6 +72,10 @@ func (d *Definition) inputs() iter.Seq[*Relation] {
 
 // Plan retains immutable, dependency-ordered definitions for one captured program.
 type Plan struct {
+	program         language.Program
+	Optimizations   []Optimization
+	DenyEvidence    []language.Assumption
+	dependencies    []dependency
 	runtimeTypes    map[string]string
 	programLiterals map[values.GroundTerm]bool
 	authorization   bool
@@ -98,7 +102,12 @@ func (p *Plan) Literals() iter.Seq[values.GroundTerm] { return maps.Keys(p.progr
 
 // Build validates a parsed program and composes the authorization profile.
 func Build(program language.Program, authorization bool, cacheEntries int) (*Plan, error) {
+	return build(program, authorization, cacheEntries, nil)
+}
+
+func build(program language.Program, authorization bool, cacheEntries int, modes ContextModes) (*Plan, error) {
 	plan := &Plan{
+		program:         program,
 		authorization:   authorization,
 		runtimeTypes:    program.RuntimeTypes,
 		programLiterals: programLiterals(program),
@@ -132,7 +141,9 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 			return nil, err
 		}
 		definition := declare(Relation{Name: context.Predicate, Arity: len(context.Terms)})
-		definition.Context = append(definition.Context, context)
+		if modes[contextKey(context)] != "absent" {
+			definition.Context = append(definition.Context, context)
+		}
 	}
 	for _, rule := range program.Rules {
 		if !rule.Synthetic {
@@ -159,7 +170,7 @@ func Build(program language.Program, authorization bool, cacheEntries int) (*Pla
 		}
 		id := Relation{Name: declaration.Predicate, Arity: len(declaration.Terms)}
 		definition := plan.definitions[id]
-		if definition == nil || !coveredDeclaration(definition, declaration) {
+		if definition == nil || modes[contextKey(declaration)] != "absent" && !coveredDeclaration(definition, declaration) {
 			return nil, Invalid("unmapped-fact", "declaration %s/%d has no table mapping or context source", id.Name, id.Arity)
 		}
 	}
@@ -253,7 +264,7 @@ func (p *Plan) HasPositiveProducer(root Relation) bool {
 	if def == nil {
 		return false
 	}
-	if len(def.Sources)+len(def.Context)+len(def.Facts) > 0 {
+	if p.HasInvariants() || len(def.Sources)+len(def.Context)+len(def.Facts) > 0 {
 		return true
 	}
 	return slices.ContainsFunc(def.Clauses, func(c Clause) bool { return len(c.Tests)+len(c.LiteralFilters) == 0 })
@@ -546,6 +557,9 @@ func Impossible(definitions []*Definition, root Relation) bool {
 	}
 	return !nonempty[root]
 }
+
+// HasInvariants reports whether the program declares data assumptions.
+func (p *Plan) HasInvariants() bool { return len(p.program.InvariantBranches) > 0 }
 
 // PositiveProof reports whether all reachable clauses can yield positive evidence.
 func (p *Plan) PositiveProof(root Relation) bool {

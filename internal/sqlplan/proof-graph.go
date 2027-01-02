@@ -1,8 +1,11 @@
 package sqlplan
 
 import (
+	"encoding/json"
 	"slices"
 	"useverdict.dev/go/verdict/internal/engine"
+	"useverdict.dev/go/verdict/internal/language"
+	"useverdict.dev/go/verdict/internal/values"
 )
 
 // proofEdge replays a rule against the completed fixed point. The recursive
@@ -24,4 +27,21 @@ func (r *planner) witness(id engine.Relation, alias string) Expr {
 		terms[i] = r.relationTerm(id, alias, i)
 	}
 	return Expr{Op: ProofStepOp, Data: &Operands{Step: &ProofStep{Name: r.literal(id.Name), Terms: proofTerms(terms), Rule: -2}}}
+}
+
+// assumed emits a citation alone or a citation with a grounded premise.
+func (d *decisionPlan) assumed(item language.Evidence, bound map[string]termSQL) Expr {
+	data, _ := json.Marshal(item.Assumption)
+	step := ProofStep{Assumption: d.literal(string(data))}
+	if item.Atom.Name != "" {
+		step.Name = d.literal(item.Atom.Name)
+		for _, term := range item.Atom.Terms {
+			if v, ok := term.(values.Variable); ok && bound[v.Name].value.empty() {
+				d.err = engine.Invalid("invalid-proof", "unbound assumption premise %s", v.Name)
+				return Expr{}
+			}
+			step.Terms = append(step.Terms, proofTerm(d.expression(term, bound, "program")))
+		}
+	}
+	return Expr{Op: ProofStepOp, Data: &Operands{Step: &step}}
 }

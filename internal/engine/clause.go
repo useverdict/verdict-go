@@ -9,6 +9,8 @@ import (
 // Clause is a verified relational rule with ordered input joins, binding
 // assignments, and residual tests. The renderer maps these inputs to columns.
 type Clause struct {
+	Evidence       []language.Evidence
+	DenyEvidence   []language.Assumption
 	Head           values.Atom
 	Index          int
 	Provenance     *language.RuleProvenance
@@ -49,7 +51,7 @@ type Test struct {
 
 // lowerClause prepares bindings and checks comparisons before dependency planning.
 func lowerClause(rule language.Rule) (Clause, error) {
-	clause := Clause{Head: rule.Head, Index: rule.Index, Provenance: rule.Provenance}
+	clause := Clause{Evidence: rule.Evidence, DenyEvidence: rule.DenyEvidence, Head: rule.Head, Index: rule.Index, Provenance: rule.Provenance}
 	bound := make(map[string]bool)
 	for i, goal := range rule.Body {
 		if len(goal.Literals) != 0 {
